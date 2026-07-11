@@ -1,0 +1,61 @@
+"""定义 1688 相册上传、图片引用和商品发布参数的安全领域模型。"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ImageRole(StrEnum):
+    """表示图片在 1688 商品内容中的固定业务角色。"""
+
+    MAIN = "main"
+    DETAIL = "detail"
+    SKU = "sku"
+
+
+class UploadPlanEntry(BaseModel):
+    """表示一张已下载校验、等待上传或可复用的图片计划条目。"""
+
+    role: ImageRole
+    position: int = Field(ge=0)
+    source_url: str
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    size_bytes: int = Field(gt=0, le=2 * 1024 * 1024)
+    media_type: str = Field(pattern=r"^image/")
+    file_name: str = ""
+
+
+class UploadPlan(BaseModel):
+    """表示一个任务全部图片的稳定上传计划和版本化条目。"""
+
+    job_id: str
+    entries: list[UploadPlanEntry] = Field(default_factory=list)
+
+
+class UploadedImageReference(BaseModel):
+    """保存一张图片在 1688 相册中的可复用 ID 与地址。"""
+
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    image_id: str
+    image_url: str
+
+
+class PublishPayload(BaseModel):
+    """表示仅含业务数据、可供未来发布接口使用的 1688 参数文件。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cat_id: int = Field(gt=0)
+    scene: str = Field(min_length=1)
+    data_body: dict[str, object]
+
+
+class PayloadValidationIssue(BaseModel):
+    """表示最终资产或 Payload 校验中可展示和定位的问题。"""
+
+    code: str
+    field: str
+    message: str
+    severity: str = "error"

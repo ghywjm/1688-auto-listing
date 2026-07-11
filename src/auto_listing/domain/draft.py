@@ -1,0 +1,116 @@
+"""定义平台无关的内部商品草稿、属性、SKU 和图片分组模型。"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from pydantic import BaseModel, Field, JsonValue
+
+from auto_listing.domain.marketplace import SchemaOption
+
+
+class DraftCategory(BaseModel):
+    """保存人工确认类目及初始化时使用的实时 Schema 快照标识。"""
+
+    category_id: int
+    name: str
+    scene: str
+    schema_hash: str
+
+
+class DraftAttribute(BaseModel):
+    """保存一个普通属性的填写规则、合法选项和值与文本。"""
+
+    name: str
+    property_id: int
+    label: str
+    ui_type: str
+    field_type: str
+    required: bool
+    options: list[SchemaOption] = Field(default_factory=list)
+    value: JsonValue | None = None
+    text: str | None = None
+
+
+class DraftSaleValue(BaseModel):
+    """保存一个销售属性值以及可选 SKU 图片映射。"""
+
+    value: JsonValue
+    text: str
+    image_url: str | None = None
+
+
+class DraftSaleProperty(BaseModel):
+    """保存销售属性规则和用户当前选择的值列表。"""
+
+    name: str
+    property_id: int
+    label: str
+    required: bool
+    support_img: bool
+    options: list[SchemaOption] = Field(default_factory=list)
+    values: list[DraftSaleValue] = Field(default_factory=list)
+
+
+class DraftSku(BaseModel):
+    """保存一个销售属性组合及必须由用户提供的商业字段。"""
+
+    combination_key: str
+    sale_values: dict[str, JsonValue]
+    price: str | None = None
+    stock: int | None = Field(default=None, ge=0)
+    sku_code: str = ""
+    image_url: str | None = None
+
+
+class DraftImages(BaseModel):
+    """保存 Coze 连续结果切分后的主图、详情图和 SKU 图。"""
+
+    image_urls_id: list[str] = Field(default_factory=lambda: ["0", "0", "0"])
+    main_images: list[str] = Field(default_factory=list)
+    detail_images: list[str] = Field(default_factory=list)
+    sku_images: list[str] = Field(default_factory=list)
+
+
+class ProductDraft(BaseModel):
+    """作为页面编辑、重启恢复和后续 Payload 生成的内部唯一草稿。"""
+
+    job_id: str
+    revision: int = Field(default=0, ge=0)
+    category: DraftCategory
+    title_candidates: list[str] = Field(default_factory=list)
+    selected_title: str = ""
+    attributes: dict[str, DraftAttribute] = Field(default_factory=dict)
+    sale_properties: dict[str, DraftSaleProperty] = Field(default_factory=dict)
+    skus: list[DraftSku] = Field(default_factory=list)
+    images: DraftImages = Field(default_factory=DraftImages)
+    logistics: dict[str, JsonValue] = Field(default_factory=dict)
+    trade: dict[str, JsonValue] = Field(default_factory=dict)
+    confirmed: bool = False
+    created_at: datetime
+    updated_at: datetime
+
+
+class DraftValidationIssue(BaseModel):
+    """表示草稿中一个可定位、可展示且会阻止确认的校验问题。"""
+
+    code: str
+    field: str
+    message: str
+    severity: str = "error"
+
+
+def create_product_draft(
+    job_id: str,
+    category: DraftCategory,
+    **values: object,
+) -> ProductDraft:
+    """使用统一时间戳创建尚未确认的内部商品草稿。"""
+    now = datetime.now(UTC)
+    return ProductDraft(
+        job_id=job_id,
+        category=category,
+        created_at=now,
+        updated_at=now,
+        **values,
+    )

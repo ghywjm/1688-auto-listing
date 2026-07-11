@@ -1,0 +1,92 @@
+"""提供类目候选过滤、场景映射和人工选择业务规则。"""
+
+from typing import Protocol
+
+from auto_listing.domain.errors import (
+    CategorySelectionError,
+    UnsupportedCategoryTypeError,
+)
+from auto_listing.domain.marketplace import (
+    CategoryCandidate,
+    CategoryInfo,
+    CategorySelection,
+)
+
+
+CATEGORY_SCENES = {1: "cbu", 2: "industry", 3: "popular"}
+
+
+def scene_for_category_type(category_type: int) -> str:
+    """把官方类目类型映射为新版商品发布 scene。"""
+    try:
+        return CATEGORY_SCENES[category_type]
+    except KeyError as exc:
+        raise UnsupportedCategoryTypeError(
+            f"不支持的 1688 类目类型：{category_type}"
+        ) from exc
+
+
+class CategoryGateway(Protocol):
+    """声明类目服务所需的 1688 只读查询能力。"""
+
+    def search_categories(self, keyword: str) -> list[CategoryCandidate]:
+        """按关键词返回官方类目候选。"""
+        ...
+
+    def get_category(self, category_id: int) -> CategoryInfo:
+        """返回指定类目的完整官方信息。"""
+        ...
+
+    def get_schema(self, category_id: int, scene: str) -> dict[str, object]:
+        """返回指定类目和场景的实时发布 Schema。"""
+        ...
+
+
+class CategoryService:
+    """过滤类目搜索结果并验证用户的人工类目选择。"""
+
+    def __init__(self, gateway: CategoryGateway) -> None:
+        """保存只读类目网关依赖。"""
+        self.gateway = gateway
+
+    def search(self, keyword: str) -> list[CategoryCandidate]:
+        """查询并按首次出现顺序保留有效且唯一的叶子类目。"""
+        normalized_keyword = keyword.strip()
+        if not normalized_keyword:
+            raise ValueError("类目搜索关键词不能为空")
+
+        candidates = self.gateway.search_categories(normalized_keyword)
+        filtered: list[CategoryCandidate] = []
+        seen_ids: set[int] = set()
+        for candidate in candidates:
+            if (
+                not candidate.is_leaf
+                or not candidate.name.strip()
+                or candidate.category_id in seen_ids
+            ):
+                continue
+            seen_ids.add(candidate.category_id)
+            filtered.append(candidate)
+        return filtered
+
+    def select(
+        self,
+        category_id: int,
+        candidates: list[CategoryCandidate],
+    ) -> tuple[CategorySelection, dict[str, object]]:
+        """验证人工选择、确定 scene 并获取该类目的实时 Schema。"""
+        candidate_ids = {candidate.category_id for candidate in candidates}
+        if category_id not in candidate_ids:
+            raise CategorySelectionError("选择的类目不在当前候选列表中")
+
+        category_info = self.gateway.get_category(category_id)
+        if not category_info.is_leaf:
+            raise CategorySelectionError(f"类目 {category_id} 不是可发布的叶子类目")
+        scene = scene_for_category_type(category_info.category_type)
+        schema = self.gateway.get_schema(category_id, scene)
+        selection = CategorySelection(
+            category_id=category_id,
+            name=category_info.name,
+            scene=scene,
+        )
+        return selection, schema

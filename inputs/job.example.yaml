@@ -1,0 +1,22 @@
+# 本文件只保存业务入参，Token、密钥和 Access Token 必须填写在 .env。
+job_id: TEST-001
+
+category:
+  keyword: 保温杯
+
+coze:
+  enabled: true
+  category: 保温杯
+  main_image:
+    - D:/商品输入/main.jpg
+  detail_image: []
+  parameters: 容量500ml，银色
+  comimage: []
+  sku_info: []
+  platform: "1688"
+  Product_Name: 不锈钢保温杯
+  filename: cup-001
+  moban: D:/商品输入/template.jpg
+
+bailian:
+  enabled: false

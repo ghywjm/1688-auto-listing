@@ -1,0 +1,277 @@
+"""统一完成 1688 开放平台签名、HTTP 请求和业务响应解析。"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import time
+from collections.abc import Callable, Mapping
+
+import httpx
+
+from auto_listing.domain.errors import AlibabaApiError, AlibabaResponseError
+from auto_listing.domain.marketplace import CategoryCandidate, CategoryInfo
+
+
+def generate_signature(
+    url_path: str,
+    params: Mapping[str, object],
+    app_secret: str,
+) -> str:
+    """按照 1688 HMAC-SHA1 规则生成十六进制大写签名。"""
+    filtered_params = {
+        key: str(value)
+        for key, value in params.items()
+        if key != "_aop_signature" and value is not None
+    }
+    sign_text = url_path + "".join(
+        f"{key}{value}" for key, value in sorted(filtered_params.items())
+    )
+    return hmac.new(
+        app_secret.encode("utf-8"),
+        sign_text.encode("utf-8"),
+        hashlib.sha1,
+    ).hexdigest().upper()
+
+
+def _current_timestamp_ms() -> int:
+    """返回当前 Unix 毫秒时间戳供 1688 公共参数使用。"""
+    return int(time.time() * 1000)
+
+
+def _is_success(value: object) -> bool:
+    """兼容 1688 历史接口返回的布尔值和字符串成功标记。"""
+    return value is True or (isinstance(value, str) and value.lower() == "true")
+
+
+class Alibaba1688Client:
+    """统一完成 1688 开放平台签名、HTTP 请求和业务响应解析。"""
+
+    base_url = "https://gw.open.1688.com/openapi"
+    namespace = "com.alibaba.product"
+
+    def __init__(
+        self,
+        app_key: str,
+        app_secret: str,
+        access_token: str,
+        http_client: httpx.Client,
+        *,
+        timestamp_ms: Callable[[], int] = _current_timestamp_ms,
+        timeout_seconds: float = 30.0,
+    ) -> None:
+        """保存凭证和可注入 HTTP、时间依赖，便于无网络测试。"""
+        self.app_key = app_key
+        self._app_secret = app_secret
+        self._access_token = access_token
+        self._http_client = http_client
+        self._timestamp_ms = timestamp_ms
+        self._timeout_seconds = timeout_seconds
+
+    def search_categories(self, keyword: str) -> list[CategoryCandidate]:
+        """按关键词查询并标准化类目候选。"""
+        payload = self._call(
+            "alibaba.category.searchByKeyword",
+            {"keyword": keyword},
+        )
+        self._raise_top_level_error(payload)
+        products = payload.get("products")
+        if not isinstance(products, list):
+            raise AlibabaResponseError("类目搜索响应缺少 products 数组")
+        try:
+            return [CategoryCandidate.model_validate(item) for item in products]
+        except (TypeError, ValueError) as exc:
+            raise AlibabaResponseError("类目搜索 products 数据结构不合法") from exc
+
+    def get_category(self, category_id: int) -> CategoryInfo:
+        """获取单个类目的类型和叶子状态。"""
+        payload = self._call(
+            "alibaba.category.get",
+            {"categoryID": category_id},
+        )
+        self._raise_top_level_error(payload)
+        raw_category_info = payload.get("categoryInfo")
+        if isinstance(raw_category_info, Mapping):
+            candidates = [raw_category_info]
+        elif isinstance(raw_category_info, list):
+            candidates = raw_category_info
+        else:
+            raise AlibabaResponseError("类目详情响应缺少 categoryInfo")
+
+        try:
+            categories = [CategoryInfo.model_validate(item) for item in candidates]
+        except (TypeError, ValueError) as exc:
+            raise AlibabaResponseError("categoryInfo 数据结构不合法") from exc
+        for category in categories:
+            if category.category_id == category_id:
+                return category
+        raise AlibabaResponseError(f"categoryInfo 未返回请求的类目 {category_id}")
+
+    def get_schema(self, category_id: int, scene: str) -> dict[str, object]:
+        """获取并解码新版商品发布 Schema。"""
+        payload = self._call(
+            "alibaba.new.product.getSchema",
+            {"catId": category_id, "scene": scene},
+        )
+        return self._decode_business_data(payload, "getSchema")
+
+    def get_sub_schema(
+        self,
+        category_id: int,
+        scene: str,
+        data_body: dict[str, object],
+    ) -> dict[str, object]:
+        """获取并解码当前填写值触发的增量 Schema。"""
+        payload = self._call(
+            "alibaba.new.product.getSubSchema",
+            {
+                "catId": category_id,
+                "scene": scene,
+                "dataBody": json.dumps(
+                    data_body,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+            },
+        )
+        return self._decode_business_data(payload, "getSubSchema")
+
+    def upload_photo(
+        self,
+        album_name: str,
+        file_name: str,
+        image_bytes: bytes,
+    ) -> tuple[str, str]:
+        """查找或创建目标相册，上传单张图片并返回官方图片 ID 与 URL。"""
+        if not album_name.strip():
+            raise AlibabaResponseError("相册名称不能为空")
+        if not file_name.strip():
+            raise AlibabaResponseError("图片文件名不能为空")
+        if not image_bytes:
+            raise AlibabaResponseError("上传图片内容不能为空")
+        album_id = self._get_or_create_album(album_name.strip())
+        payload = self._call(
+            "alibaba.photobank.photo.add",
+            {
+                "albumID": album_id,
+                "name": file_name[:30],
+                "drawTxt": "false",
+                "webSite": "1688",
+            },
+            files={"imageBytes": (file_name[:30], image_bytes, "application/octet-stream")},
+        )
+        self._raise_top_level_error(payload)
+        image = payload.get("image")
+        if not isinstance(image, Mapping):
+            raise AlibabaResponseError("相册上传响应缺少 image")
+        image_id = image.get("id")
+        image_url = image.get("url")
+        if image_id in (None, "") or not isinstance(image_url, str) or not image_url:
+            raise AlibabaResponseError("相册上传响应缺少图片 ID 或 URL")
+        return str(image_id), image_url
+
+    def _get_or_create_album(self, album_name: str) -> str:
+        """按名称查询店铺相册，不存在时创建公开相册并返回 ID。"""
+        payload = self._call(
+            "alibaba.photobank.album.getList",
+            {"webSite": "1688"},
+        )
+        self._raise_top_level_error(payload)
+        album_infos = payload.get("albumInfos", [])
+        if not isinstance(album_infos, list):
+            raise AlibabaResponseError("相册列表响应 albumInfos 必须是数组")
+        for album in album_infos:
+            if isinstance(album, Mapping) and album.get("name") == album_name:
+                album_id = album.get("albumID")
+                if album_id not in (None, ""):
+                    return str(album_id)
+        created = self._call(
+            "alibaba.photobank.album.add",
+            {"name": album_name[:30], "authority": "1", "webSite": "1688"},
+        )
+        self._raise_top_level_error(created)
+        album_id = created.get("albumID")
+        if album_id in (None, ""):
+            raise AlibabaResponseError("创建相册响应缺少 albumID")
+        return str(album_id)
+
+    def _api_path(self, api_name: str) -> str:
+        """构造参与签名并附带 App Key 的 1688 API 相对路径。"""
+        return f"param2/1/{self.namespace}/{api_name}/{self.app_key}"
+
+    def _call(
+        self,
+        api_name: str,
+        business_params: Mapping[str, object],
+        *,
+        files: Mapping[str, tuple[str, bytes, str]] | None = None,
+    ) -> dict[str, object]:
+        """加入公共参数、签名并发送单次 1688 表单请求。"""
+        api_path = self._api_path(api_name)
+        params: dict[str, object] = {
+            **business_params,
+            "access_token": self._access_token,
+            "_aop_timestamp": str(self._timestamp_ms()),
+        }
+        params["_aop_signature"] = generate_signature(
+            api_path,
+            params,
+            self._app_secret,
+        )
+        try:
+            response = self._http_client.post(
+                f"{self.base_url}/{api_path}",
+                data=params,
+                files=files,
+                timeout=self._timeout_seconds,
+            )
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise AlibabaApiError(f"1688 HTTP 请求失败：{exc}") from exc
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise AlibabaResponseError("1688 响应不是有效 JSON") from exc
+        if not isinstance(payload, dict):
+            raise AlibabaResponseError("1688 响应根节点必须是对象")
+        return payload
+
+    def _raise_top_level_error(self, payload: Mapping[str, object]) -> None:
+        """把旧版类目接口的顶层错误字段转换为领域异常。"""
+        error_code = payload.get("errorCode")
+        success = payload.get("success", payload.get("succes"))
+        if error_code not in (None, "", "0", 0) or success is False or success == "false":
+            error_message = payload.get("errorMsg") or "未知错误"
+            raise AlibabaApiError(f"1688 接口失败：{error_code} {error_message}")
+
+    def _decode_business_data(
+        self,
+        payload: Mapping[str, object],
+        operation_name: str,
+    ) -> dict[str, object]:
+        """校验新版接口业务结果并解码字符串形式的 bizData。"""
+        result = payload.get("result")
+        if not isinstance(result, Mapping):
+            raise AlibabaResponseError(f"{operation_name} 响应缺少 result")
+        if not _is_success(result.get("success")):
+            biz_code = result.get("bizCode") or "UNKNOWN"
+            biz_message = result.get("bizMsg") or "未知错误"
+            raise AlibabaApiError(
+                f"{operation_name} 业务失败：{biz_code} {biz_message}"
+            )
+
+        biz_data = result.get("bizData")
+        if isinstance(biz_data, Mapping):
+            return dict(biz_data)
+        if not isinstance(biz_data, str):
+            raise AlibabaResponseError(f"{operation_name} 响应缺少 bizData")
+        try:
+            decoded = json.loads(biz_data)
+        except json.JSONDecodeError as exc:
+            raise AlibabaResponseError(
+                f"{operation_name} bizData 不是有效 JSON"
+            ) from exc
+        if not isinstance(decoded, dict):
+            raise AlibabaResponseError(f"{operation_name} bizData 根节点必须是对象")
+        return decoded

@@ -1,0 +1,2367 @@
+{
+    "data": {
+        "blockTradeInfo": {
+            "id": "blockTradeInfo",
+            "tag": "blockTradeInfo",
+            "type": "cbublock",
+            "fields": {
+                "label": "销售信息",
+                "uiType": "cbublock"
+            },
+            "position": "body"
+        },
+        "blockCrossBorder": {
+            "id": "blockCrossBorder",
+            "tag": "blockCrossBorder",
+            "type": "cbublock",
+            "fields": {
+                "label": "商品资质和其他服务",
+                "uiType": "cbublock",
+                "promote": {}
+            },
+            "position": "body"
+        },
+        "importProp": {
+            "id": "importProp",
+            "tag": "importProp",
+            "type": "cbu_import_prop",
+            "fields": {
+                "uiType": "cbu_import_prop",
+                "label": "进口属性",
+                "required": false,
+                "readonly": false,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "value": {
+                    "hasOriginCountryCert": "N",
+                    "isImportOffer": "N",
+                    "importWareHouse": "CustomsCleared",
+                    "importWareDate": "2",
+                    "isImportMember": false,
+                    "tpIsImportable": true,
+                    "isImportHighRiskCategory": false,
+                    "empty": false
+                }
+            },
+            "position": "body"
+        },
+        "batchSale": {
+            "id": "batchSale",
+            "tag": "batchSale",
+            "type": "cbu_batch_sale",
+            "fields": {
+                "uiType": "cbu_batch_sale",
+                "label": "售卖方式",
+                "required": false,
+                "readonly": false,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "sellUnitOptions": [
+                    "套",
+                    "箱"
+                ],
+                "unit": null
+            },
+            "position": "body"
+        },
+        "primaryVideo": {
+            "id": "primaryVideo",
+            "tag": "primaryVideo",
+            "type": "cbu_video",
+            "fields": {
+                "uiType": "cbu_video",
+                "label": "商品视频",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "visible": true,
+                "promote": {
+                    "top": "时长需≤60秒，尺寸建议为1:1。<em>建议突出商品核心卖点，主图视频有助于提高成交转化率</em><a target=\"_blank\" href=\"https://show.1688.com/item/common/redirect.html?name=videoManage\">管理视频</a>"
+                },
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "showType": "video",
+                "activeIntroVideo": true
+            },
+            "position": "body"
+        },
+        "customExtraService": {
+            "id": "customExtraService",
+            "tag": "customExtraService",
+            "type": "cbu_special_services",
+            "fields": {
+                "uiType": "cbu_special_services",
+                "label": "特色服务",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "visible": true,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false
+            },
+            "position": "body"
+        },
+        "assistBoard": {
+            "id": "assistBoard",
+            "tag": "assistBoard",
+            "type": "cbu_assist_board",
+            "fields": {
+                "uiType": "cbu_assist_board",
+                "label": "发布助手",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "isNewQualityModel": false
+            },
+            "position": "body"
+        },
+        "industrySelectVideo": {
+            "id": "industrySelectVideo",
+            "tag": "industrySelectVideo",
+            "type": "cbu_industry_select_videos",
+            "fields": {
+                "uiType": "cbu_industry_select_videos",
+                "label": "商品视频",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "visible": false,
+                "asyncCheck": false,
+                "useAiAgent": false
+            },
+            "position": "body"
+        },
+        "root_null": {
+            "tag": "root",
+            "type": "root"
+        },
+        "beginAmount": {
+            "id": "beginAmount",
+            "tag": "beginAmount",
+            "type": "cbu_begin_amount",
+            "fields": {
+                "uiType": "cbu_begin_amount",
+                "label": "最小起订量",
+                "required": false,
+                "readonly": false,
+                "size": "medium",
+                "promote": {},
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "referAmount": 1,
+                "requiredSevenDay": true
+            },
+            "position": "body"
+        },
+        "upshelfTime": {
+            "id": "upshelfTime",
+            "tag": "upshelfTime",
+            "type": "cbushelftime",
+            "fields": {
+                "uiType": "cbushelftime",
+                "label": "上架时间",
+                "info": {},
+                "required": true,
+                "readonly": false,
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "dataSource": [
+                    {
+                        "value": 1,
+                        "text": "立即上架"
+                    },
+                    {
+                        "value": 2,
+                        "text": "定时开售",
+                        "help": "选择定时开售的商品，开售前旺铺、搜索以及商品详情买家可见，商品开售以后正常售卖"
+                    }
+                ],
+                "value": {
+                    "value": 1,
+                    "extValue": null,
+                    "subText": null
+                }
+            },
+            "position": "body"
+        },
+        "quotationType": {
+            "id": "quotationType",
+            "tag": "quotationType",
+            "type": "cburadio",
+            "fields": {
+                "uiType": "cburadio",
+                "label": "报价方式",
+                "info": {},
+                "required": true,
+                "readonly": false,
+                "visible": true,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "dataSource": [
+                    {
+                        "value": 2,
+                        "text": "按产品数量报价",
+                        "help": "<img src=\"https://img.alicdn.com/tfs/TB1l_HWGeT2gK0jSZFvXXXnFXXa-1186-722.png\">可根据买家采购的不同数量设置不同价格。"
+                    },
+                    {
+                        "value": 1,
+                        "text": "按产品规格报价",
+                        "help": "<img src=\"https://img.alicdn.com/tfs/TB1sj2ZGeH2gK0jSZFEXXcqMpXa-1168-696.png\">可根据产品的不同规格设置不同的价格和数量。"
+                    }
+                ]
+            },
+            "position": "body"
+        },
+        "cbuSendAddress": {
+            "id": "cbuSendAddress",
+            "tag": "cbuSendAddress",
+            "type": "cbu_send_address",
+            "fields": {
+                "uiType": "cbu_send_address",
+                "label": "发货地址",
+                "required": true,
+                "readonly": false,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "dataSource": [
+                    {
+                        "value": 32358509,
+                        "text": "浙江省 金华市 义乌市 廿三里街道 春潮路5号2栋2楼"
+                    }
+                ],
+                "value": {
+                    "value": 32358509
+                }
+            },
+            "position": "body"
+        },
+        "blockLogistics": {
+            "id": "blockLogistics",
+            "tag": "blockLogistics",
+            "type": "cbublock",
+            "fields": {
+                "label": "物流信息",
+                "uiType": "cbublock",
+                "promote": {
+                    "right": "<a href='https://air.1688.com/app/ctf-page/logistics-center/official-logistics-center.html' target='_blank' data-click='BLOCK_LOGISTICS_PROMOTE_RIGHT'>领取50元立减官方物流新人发货红包</a>"
+                }
+            },
+            "position": "body"
+        },
+        "officialInspection": {
+            "id": "officialInspection",
+            "tag": "officialInspection",
+            "type": "cbu_quality_images",
+            "fields": {
+                "uiType": "cbu_quality_images",
+                "label": "品质背书",
+                "info": {},
+                "required": false,
+                "visible": false,
+                "size": "medium",
+                "asyncCheck": true,
+                "useAiAgent": false,
+                "showOfficialInspection": false,
+                "appearanceRequired": false,
+                "appearanceExampleImageUrls": [],
+                "showAppearance": false,
+                "showLabel": false,
+                "labelRequired": false,
+                "labelMaxImageCount": 0,
+                "labelSupportElectronic": false,
+                "labelSubTypes": [],
+                "electronicFieldDefs": [],
+                "sampleImagesByImageType": {},
+                "value": {
+                    "imageList": []
+                }
+            },
+            "position": "body"
+        },
+        "invReduce": {
+            "id": "invReduce",
+            "tag": "invReduce",
+            "type": "cburadio",
+            "fields": {
+                "uiType": "cburadio",
+                "label": "库存扣减设置",
+                "info": {},
+                "required": true,
+                "readonly": false,
+                "visible": true,
+                "size": "medium",
+                "promote": {
+                    "right": "部分场景库存扣减方式与产品设置无关，如：伙拼及疯狂店促固定为付款减库存"
+                },
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "dataSource": [
+                    {
+                        "value": "1",
+                        "text": "下单时扣减",
+                        "help": "下单时扣减，存在恶拍风险"
+                    },
+                    {
+                        "value": "2",
+                        "text": "支付时扣减",
+                        "help": "支付时扣减，影响买家体验，请慎重设置"
+                    }
+                ]
+            },
+            "position": "body"
+        },
+        "catNamer": {
+            "id": "catNamer",
+            "tag": "catNamer",
+            "type": "cbu_cat_namer",
+            "fields": {
+                "uiType": "cbu_cat_namer",
+                "label": "您选择的类目",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "value": {
+                    "chooseCategoryUrl": "https://offer.1688.com/offer/post/choose_category.htm",
+                    "pathList": [
+                        {
+                            "categoryId": 201547801,
+                            "name": "日用餐厨饮具"
+                        },
+                        {
+                            "categoryId": 10297,
+                            "name": "烘焙用具"
+                        },
+                        {
+                            "categoryId": 125748004,
+                            "name": "烘焙用纸"
+                        }
+                    ]
+                }
+            },
+            "position": "body"
+        },
+        "privacyCrowdOptions": {
+            "id": "privacyCrowdOptions",
+            "tag": "privacyCrowdOptions",
+            "type": "cbu_privacy_crowd_options",
+            "fields": {
+                "uiType": "cbu_privacy_crowd_options",
+                "label": "私密人群",
+                "required": false,
+                "readonly": false,
+                "visible": false,
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "dataSource": [
+                    {
+                        "prompt": "<a target=\"_blank\" href=\"https://work.1688.com/?_path_=sellerPro/2017Sellerbase_Customer/simishangpinquanxian\">私密权限设置</a>",
+                        "text": "店铺会员可见",
+                        "tag": 4130178
+                    },
+                    {
+                        "text": "平台高价值会员可见",
+                        "tagOptions": {
+                            "L4": 4368194,
+                            "L5": 4368258,
+                            "L6": 4368322,
+                            "L7": 4130242
+                        }
+                    }
+                ],
+                "value": {}
+            },
+            "position": "body"
+        },
+        "saleProp": {
+            "id": "saleProp",
+            "tag": "saleProp",
+            "type": "cbu_specs",
+            "fields": {
+                "uiType": "cbu_specs",
+                "label": "产品规格",
+                "info": {},
+                "required": false,
+                "promote": {
+                    "top": "请规范使用SKU属性，如有滥用的行为，商品会被处罚、降权等<a target=\"_blank\" href=\"https://show.1688.com/item/common/redirect.html?name=skuNamesNorm\">查看规范</a>"
+                },
+                "asyncCheck": false,
+                "useAiAgent": true,
+                "dataSource": [
+                    {
+                        "name": "p-1234",
+                        "uiType": "input",
+                        "label": "规格",
+                        "required": false,
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 1234,
+                        "fieldType": "string",
+                        "propType": "sale",
+                        "maxItems": 100,
+                        "maxCustomItems": 100,
+                        "customizable": true,
+                        "expandable": true,
+                        "supportImg": true,
+                        "maxLength": 50,
+                        "enumProp": true
+                    },
+                    {
+                        "name": "p-3216",
+                        "uiType": "checkbox",
+                        "label": "颜色",
+                        "required": false,
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 3216,
+                        "fieldType": "enum",
+                        "propType": "sale",
+                        "maxItems": 100,
+                        "maxCustomItems": 100,
+                        "customizable": true,
+                        "expandable": true,
+                        "supportImg": true,
+                        "maxLength": 50,
+                        "colorProp": true,
+                        "enumProp": true
+                    }
+                ],
+                "originDataSource": [],
+                "isSizeSpecification": false,
+                "value": {}
+            },
+            "position": "body"
+        },
+        "blockDescription": {
+            "id": "blockDescription",
+            "tag": "blockDescription",
+            "type": "cbublock",
+            "fields": {
+                "label": "详情信息",
+                "uiType": "cbublock",
+                "promote": {
+                    "right": "<em>详情图片文案避免字体侵权</em><a href='https://show.1688.com/item/common/redirect.html?name=marketDetailDescNorm' target='_blank'>查看规范</a>"
+                }
+            },
+            "position": "body"
+        },
+        "blockProps": {
+            "id": "blockProps",
+            "tag": "blockProps",
+            "type": "cbublock",
+            "fields": {
+                "label": "基础信息",
+                "uiType": "cbublock"
+            },
+            "position": "body"
+        },
+        "primaryPicture": {
+            "id": "primaryPicture",
+            "tag": "primaryPicture",
+            "type": "cbu_picture",
+            "fields": {
+                "uiType": "cbu_picture",
+                "label": "商品主图",
+                "info": {},
+                "required": true,
+                "size": "medium",
+                "promote": {
+                    "top": "建议您上传 750*750 像素以上的实拍大图，包含商品整体款式和商品细节 <em>最后一张发白底图可增加商品曝光机会，图片文案避免字体侵权</em> <a target=\"_blank\" href=\"https://show.1688.com/item/common/redirect.html?name=primaryPictureNorm\">查看规范</a>"
+                },
+                "asyncCheck": true,
+                "asyncCheckUrl": "/popular/asyncCheck.htm?optType=cbuPrimaryPictureCheck&catId=125748004",
+                "useAiAgent": true,
+                "showWlImage": false,
+                "recommendWl": false,
+                "isBeautyCat": false,
+                "maxItems": 5,
+                "extendsInfo": null
+            },
+            "position": "body"
+        },
+        "blockExtras": {
+            "id": "blockExtras",
+            "tag": "blockExtras",
+            "type": "cbublock",
+            "fields": {
+                "label": "服务与承诺",
+                "uiType": "cbublock"
+            },
+            "position": "body"
+        },
+        "deliveryTime": {
+            "id": "deliveryTime",
+            "tag": "deliveryTime",
+            "type": "cbuselect",
+            "fields": {
+                "uiType": "cbuselect",
+                "label": "发货时间",
+                "info": {},
+                "rules": [
+                    {
+                        "condition": "${buyerProtection.hasProtect}",
+                        "target": {
+                            "visible": false,
+                            "required": false
+                        }
+                    },
+                    {
+                        "condition": "!${buyerProtection.hasProtect}",
+                        "target": {
+                            "visible": true,
+                            "required": true
+                        }
+                    }
+                ],
+                "required": false,
+                "readonly": false,
+                "size": "small",
+                "promote": {
+                    "right": "<span class=\"warn\">现货类商品必须填写发货时间，如有买保发货服务的以买保为准</span>"
+                },
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "dataSource": [
+                    {
+                        "value": "3",
+                        "text": "三天发货"
+                    },
+                    {
+                        "value": "5",
+                        "text": "五天发货"
+                    },
+                    {
+                        "value": "7",
+                        "text": "七天发货"
+                    },
+                    {
+                        "value": "10",
+                        "text": "十天发货"
+                    },
+                    {
+                        "value": "15",
+                        "text": "十五天发货"
+                    }
+                ]
+            },
+            "position": "body"
+        },
+        "submit": {
+            "id": "submit",
+            "tag": "submit",
+            "type": "cbubutton",
+            "fields": {
+                "uiType": "cbubutton",
+                "info": {},
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "disabled": false,
+                "size": "large",
+                "text": "同意协议条款，我要发布",
+                "url": "submit.htm"
+            },
+            "position": "body"
+        },
+        "cbuUnit": {
+            "id": "cbuUnit",
+            "tag": "cbuUnit",
+            "type": "cbu_unit",
+            "fields": {
+                "uiType": "cbu_unit",
+                "label": "计量单位",
+                "info": {},
+                "required": true,
+                "readonly": false,
+                "visible": true,
+                "size": "small",
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "unitOptions": [
+                    "个",
+                    "套",
+                    "件",
+                    "箱"
+                ],
+                "standardUnitRates": [
+                    {
+                        "箱": 0.0
+                    },
+                    {
+                        "件": 0.0
+                    },
+                    {
+                        "套": 0.0
+                    },
+                    {
+                        "个": 0.0
+                    }
+                ],
+                "value": {
+                    "unit": "个"
+                }
+            },
+            "position": "body"
+        },
+        "freight": {
+            "id": "freight",
+            "tag": "freight",
+            "type": "cbu_freight",
+            "fields": {
+                "uiType": "cbu_freight",
+                "label": "运费",
+                "info": {},
+                "required": true,
+                "readonly": false,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "isShopFreeShipping": false,
+                "value": {
+                    "freightType": "T",
+                    "freightId": null,
+                    "canQuitTime": 0,
+                    "joinDate": null,
+                    "isOfferFreeShipping": null
+                },
+                "dataSource": [
+                    "T",
+                    "C",
+                    "F"
+                ]
+            },
+            "position": "body"
+        },
+        "privacy": {
+            "id": "privacy",
+            "tag": "privacy",
+            "type": "cbucheckbox",
+            "fields": {
+                "uiType": "cbucheckbox",
+                "label": "私密商品",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "visible": true,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "dataSource": [
+                    {
+                        "value": 18626,
+                        "text": "图片私密"
+                    },
+                    {
+                        "value": 18690,
+                        "text": "价格私密"
+                    }
+                ],
+                "multiple": false
+            },
+            "position": "body"
+        },
+        "description": {
+            "id": "description",
+            "tag": "description",
+            "type": "cbu_description",
+            "fields": {
+                "uiType": "cbu_description",
+                "label": "商品详情",
+                "info": {},
+                "required": true,
+                "readonly": false,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "supportSizeTable": false,
+                "value": {
+                    "detailList": [
+                        {
+                            "id": "0",
+                            "title": "图文详情",
+                            "content": null,
+                            "contentUrl": null,
+                            "isRequired": true
+                        }
+                    ],
+                    "smartDetail": {},
+                    "smartDesignInfo": {},
+                    "sizeTableDescriptionBlackIdList": "[1450687139247, 1, 1452144038967, 1452144144039, 1450686315823, 1450686097908, 1450686394303]"
+                }
+            },
+            "position": "body"
+        },
+        "officialLogistics": {
+            "id": "officialLogistics",
+            "tag": "officialLogistics",
+            "type": "cbu_official_logistics",
+            "fields": {
+                "uiType": "cbu_official_logistics",
+                "label": "件重尺",
+                "required": false,
+                "readonly": false,
+                "size": "medium",
+                "promote": {
+                    "top": "请填写准确的商品信息（含销售包装）用以运费计算 、商品详情页展示"
+                },
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "isOfficialLogisticsMember": true,
+                "isOfficialLogisticsCategory": true,
+                "showRequireMode": false,
+                "showGuideMode": false,
+                "showLogistics": true,
+                "logisticsRequired": true,
+                "boxSpecRequired": false,
+                "showBoxSpec": false,
+                "cartonSpecRequired": false,
+                "value": {
+                    "showLogisticsCategory": "item"
+                }
+            },
+            "position": "body"
+        },
+        "navStruct": {
+            "id": "navStruct",
+            "tag": "navStruct",
+            "type": "cbu_nav_struct",
+            "fields": {
+                "uiType": "cbu_nav_struct",
+                "label": "@",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false
+            },
+            "position": "body"
+        },
+        "lightCustom": {
+            "id": "lightCustom",
+            "tag": "lightCustom",
+            "type": "cburadio",
+            "fields": {
+                "uiType": "cburadio",
+                "label": "属性定制",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "visible": true,
+                "size": "medium",
+                "promote": {
+                    "right": "<em>在现款上加图案、加logo、改规格、换材质、换包装等，选择后可在标题上添加定制关键词</em>"
+                },
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "dataSource": [
+                    {
+                        "value": 2490754,
+                        "text": "支持"
+                    },
+                    {
+                        "value": -9999,
+                        "text": "不支持"
+                    }
+                ],
+                "value": {
+                    "text": "不支持",
+                    "value": -9999
+                }
+            },
+            "position": "body"
+        },
+        "title": {
+            "id": "title",
+            "tag": "title",
+            "type": "cbu_title",
+            "fields": {
+                "uiType": "cbu_title",
+                "label": "商品标题",
+                "info": {},
+                "required": true,
+                "readonly": false,
+                "visible": true,
+                "size": "large",
+                "promote": {
+                    "right": "<a href=\"https://show.1688.com/item/common/redirect.html?name=titleSuggestion\">填写建议</a>"
+                },
+                "asyncCheck": true,
+                "useAiAgent": false,
+                "showCounter": true,
+                "placeholder": "建议使用通俗的产品名称，突出商品特性、卖点和优惠，请勿使用“最、第一”等违规词汇。",
+                "maxLength": 60
+            },
+            "position": "body"
+        },
+        "crossBorderValueService": {
+            "id": "crossBorderValueService",
+            "tag": "crossBorderValueService",
+            "type": "cbu_cross_border_service",
+            "fields": {
+                "uiType": "cbu_cross_border_service",
+                "label": "跨境增值服务",
+                "required": false,
+                "readonly": false,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false
+            },
+            "position": "body"
+        },
+        "catProp": {
+            "id": "catProp",
+            "tag": "catProp",
+            "type": "cbu_cat_prop",
+            "fields": {
+                "uiType": "cbu_cat_prop",
+                "label": "产品属性",
+                "info": {},
+                "required": false,
+                "promote": {
+                    "top": "产品属性描述错误或不完整，可能会导致商品审核不通过，或搜索流量减少，请准确完整填写"
+                },
+                "asyncCheck": false,
+                "useAiAgent": true,
+                "customizable": true,
+                "maxCustomItems": 3,
+                "dataSource": [
+                    {
+                        "name": "p-287",
+                        "uiType": "checkbox",
+                        "label": "材质",
+                        "required": true,
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 287,
+                        "fieldType": "enum",
+                        "propType": "item",
+                        "maxItems": 0,
+                        "maxCustomItems": 3,
+                        "maxLength": 50,
+                        "pricePolicy": true,
+                        "buyerPolicy": true,
+                        "dataSource": [
+                            {
+                                "value": 134569280,
+                                "text": "食品级白卡纸"
+                            },
+                            {
+                                "value": 20372,
+                                "text": "纸质"
+                            },
+                            {
+                                "value": 406402988,
+                                "text": "食品级防油纸"
+                            },
+                            {
+                                "value": 93137428,
+                                "text": "植物纸浆"
+                            },
+                            {
+                                "value": 40593295,
+                                "text": "纸浆"
+                            },
+                            {
+                                "value": 98609165,
+                                "text": "牛皮淋膜纸"
+                            },
+                            {
+                                "value": 24173279,
+                                "text": "糯米纸"
+                            },
+                            {
+                                "value": 905976502,
+                                "text": "40g双面硅油纸"
+                            },
+                            {
+                                "value": 42219001,
+                                "text": "木浆纸"
+                            },
+                            {
+                                "value": 14379455723,
+                                "text": "单面铝复合纸"
+                            },
+                            {
+                                "value": 3737061,
+                                "text": "PE"
+                            },
+                            {
+                                "value": 381358944,
+                                "text": "PE淋膜纸"
+                            },
+                            {
+                                "value": 104451652,
+                                "text": "PP"
+                            },
+                            {
+                                "value": 3332292,
+                                "text": "PS"
+                            },
+                            {
+                                "value": 29228,
+                                "text": "PVC"
+                            },
+                            {
+                                "value": 80884038,
+                                "text": "原木浆"
+                            },
+                            {
+                                "value": 93644357,
+                                "text": "威化纸"
+                            },
+                            {
+                                "value": 3224556,
+                                "text": "无纺布"
+                            },
+                            {
+                                "value": 9895414,
+                                "text": "木浆"
+                            },
+                            {
+                                "value": 9330915,
+                                "text": "油纸"
+                            },
+                            {
+                                "value": 3501686,
+                                "text": "淀粉"
+                            },
+                            {
+                                "value": 8461597,
+                                "text": "牛皮纸"
+                            },
+                            {
+                                "value": 20446330,
+                                "text": "玻璃纤维"
+                            },
+                            {
+                                "value": 47120022,
+                                "text": "瓦楞纸"
+                            },
+                            {
+                                "value": 146029550,
+                                "text": "硅油纸"
+                            },
+                            {
+                                "value": 109098,
+                                "text": "硅胶"
+                            },
+                            {
+                                "value": 11700635,
+                                "text": "纯木浆"
+                            },
+                            {
+                                "value": 18471192,
+                                "text": "铝箔"
+                            },
+                            {
+                                "value": 8771117,
+                                "text": "锡纸"
+                            },
+                            {
+                                "value": 37026675,
+                                "text": "防油纸"
+                            },
+                            {
+                                "value": 700318582,
+                                "text": "食品级硅油纸"
+                            },
+                            {
+                                "value": 65959401,
+                                "text": "食品级硅胶"
+                            }
+                        ],
+                        "enumProp": true
+                    },
+                    {
+                        "name": "p-264373139",
+                        "uiType": "checkbox",
+                        "label": "涂层材质",
+                        "required": true,
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 264373139,
+                        "fieldType": "enum",
+                        "propType": "item",
+                        "maxItems": 0,
+                        "maxCustomItems": 3,
+                        "maxLength": 50,
+                        "pricePolicy": true,
+                        "buyerPolicy": true,
+                        "dataSource": [
+                            {
+                                "value": 18471192,
+                                "text": "铝箔"
+                            },
+                            {
+                                "value": 84635464,
+                                "text": "淋膜纸"
+                            },
+                            {
+                                "value": 65959401,
+                                "text": "食品级硅胶"
+                            },
+                            {
+                                "value": 413666913,
+                                "text": "食品级硅油"
+                            },
+                            {
+                                "value": 113705227,
+                                "text": "食品纸"
+                            },
+                            {
+                                "value": 8418832256,
+                                "text": "植物硅油"
+                            },
+                            {
+                                "value": 80884038,
+                                "text": "原木浆"
+                            },
+                            {
+                                "value": 6958015,
+                                "text": "硅"
+                            },
+                            {
+                                "value": 406402988,
+                                "text": "食品级防油纸"
+                            },
+                            {
+                                "value": 116935971,
+                                "text": "原木浆纸"
+                            },
+                            {
+                                "value": 119817919,
+                                "text": "无涂层"
+                            },
+                            {
+                                "value": 381358944,
+                                "text": "PE淋膜纸"
+                            },
+                            {
+                                "value": 67327456,
+                                "text": "食品级PE"
+                            },
+                            {
+                                "value": 702436667,
+                                "text": "食品级原木浆"
+                            },
+                            {
+                                "value": 8102975709,
+                                "text": "防油涂层"
+                            },
+                            {
+                                "value": 19004515682,
+                                "text": "食品级植物硅油"
+                            },
+                            {
+                                "value": 8771117,
+                                "text": "锡纸"
+                            },
+                            {
+                                "value": 109098,
+                                "text": "硅胶"
+                            },
+                            {
+                                "value": 10447534,
+                                "text": "纯硅胶"
+                            },
+                            {
+                                "value": 7346626,
+                                "text": "硅油"
+                            },
+                            {
+                                "value": 41122083022,
+                                "text": "无氟防油涂层"
+                            },
+                            {
+                                "value": 4345311,
+                                "text": "特氟龙"
+                            },
+                            {
+                                "value": 590964700,
+                                "text": "食品级有机硅"
+                            },
+                            {
+                                "value": 9097342,
+                                "text": "聚四氟乙烯"
+                            },
+                            {
+                                "value": 4363356,
+                                "text": "天然蜂蜡"
+                            }
+                        ],
+                        "enumProp": true
+                    },
+                    {
+                        "name": "p-1398",
+                        "uiType": "input",
+                        "label": "货号",
+                        "required": true,
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 1398,
+                        "fieldType": "string",
+                        "propType": "item",
+                        "maxItems": 0,
+                        "maxCustomItems": 1,
+                        "customizable": true,
+                        "maxLength": 50
+                    },
+                    {
+                        "name": "p-2176",
+                        "uiType": "select",
+                        "label": "品牌",
+                        "async": {
+                            "valueSearchUrl": "/popular/simpleAsyncQuery.json?optType=brandValueAsyncQuery",
+                            "childPropUrl": "/popular/simpleAsyncRender.htm?optType=cbuRender&catId=125748004"
+                        },
+                        "required": true,
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 2176,
+                        "fieldType": "enum",
+                        "propType": "item",
+                        "maxItems": 0,
+                        "maxCustomItems": 1,
+                        "customizable": true,
+                        "maxLength": 50,
+                        "supportLevelProp": true,
+                        "supportValueSearch": true,
+                        "buyerPolicy": true,
+                        "enumProp": true
+                    },
+                    {
+                        "name": "p-7665",
+                        "uiType": "input",
+                        "label": "每平米克重",
+                        "required": true,
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 7665,
+                        "fieldType": "string",
+                        "propType": "item",
+                        "maxItems": 0,
+                        "maxCustomItems": 1,
+                        "customizable": true,
+                        "maxLength": 50
+                    },
+                    {
+                        "name": "p-100124790",
+                        "uiType": "select",
+                        "label": "是否有专利",
+                        "async": {
+                            "childPropUrl": "/popular/simpleAsyncRender.htm?optType=cbuRender&catId=125748004"
+                        },
+                        "required": true,
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 100124790,
+                        "fieldType": "enum",
+                        "propType": "item",
+                        "maxItems": 0,
+                        "maxCustomItems": 1,
+                        "maxLength": 50,
+                        "supportLevelProp": true,
+                        "dataSource": [
+                            {
+                                "value": 21959,
+                                "text": "否"
+                            },
+                            {
+                                "value": 21958,
+                                "text": "是"
+                            }
+                        ],
+                        "enumProp": true
+                    },
+                    {
+                        "name": "p-101253396",
+                        "uiType": "select",
+                        "label": "原料是否进口",
+                        "required": true,
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 101253396,
+                        "fieldType": "enum",
+                        "propType": "item",
+                        "maxItems": 0,
+                        "maxCustomItems": 1,
+                        "maxLength": 50,
+                        "dataSource": [
+                            {
+                                "value": 21958,
+                                "text": "是"
+                            },
+                            {
+                                "value": 21959,
+                                "text": "否"
+                            }
+                        ],
+                        "enumProp": true
+                    },
+                    {
+                        "name": "p-7869",
+                        "uiType": "select",
+                        "label": "是否进口",
+                        "async": {
+                            "childPropUrl": "/popular/simpleAsyncRender.htm?optType=cbuRender&catId=125748004"
+                        },
+                        "required": true,
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 7869,
+                        "fieldType": "enum",
+                        "propType": "item",
+                        "maxItems": 0,
+                        "maxCustomItems": 1,
+                        "maxLength": 50,
+                        "supportLevelProp": true,
+                        "dataSource": [
+                            {
+                                "value": 21958,
+                                "text": "是"
+                            },
+                            {
+                                "value": 21959,
+                                "text": "否"
+                            }
+                        ],
+                        "enumProp": true
+                    },
+                    {
+                        "name": "p-1835",
+                        "uiType": "select",
+                        "label": "类别",
+                        "required": true,
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 1835,
+                        "fieldType": "enum",
+                        "propType": "item",
+                        "maxItems": 0,
+                        "maxCustomItems": 1,
+                        "maxLength": 50,
+                        "buyerPolicy": true,
+                        "dataSource": [
+                            {
+                                "value": 93662206,
+                                "text": "烘焙用纸"
+                            }
+                        ],
+                        "isCoreAttr": true,
+                        "enumProp": true
+                    },
+                    {
+                        "name": "p-973",
+                        "uiType": "select",
+                        "label": "风格",
+                        "required": true,
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 973,
+                        "fieldType": "enum",
+                        "propType": "item",
+                        "maxItems": 0,
+                        "maxCustomItems": 1,
+                        "maxLength": 50,
+                        "buyerPolicy": true,
+                        "dataSource": [
+                            {
+                                "value": 73880960,
+                                "text": "法式风"
+                            },
+                            {
+                                "value": 6252630,
+                                "text": "藏族风"
+                            },
+                            {
+                                "value": 10122,
+                                "text": "其它"
+                            },
+                            {
+                                "value": 3590205,
+                                "text": "瑞丽风"
+                            },
+                            {
+                                "value": 14806733,
+                                "text": "简约风"
+                            },
+                            {
+                                "value": 14474856,
+                                "text": "日式风"
+                            },
+                            {
+                                "value": 44329373,
+                                "text": "尼泊尔风"
+                            },
+                            {
+                                "value": 127876677,
+                                "text": "性感风"
+                            },
+                            {
+                                "value": 3436264,
+                                "text": "复古风"
+                            },
+                            {
+                                "value": 251880188,
+                                "text": "壮族风"
+                            },
+                            {
+                                "value": 5914865,
+                                "text": "现代简约"
+                            },
+                            {
+                                "value": 209154106,
+                                "text": "动物提花"
+                            },
+                            {
+                                "value": 130315,
+                                "text": "不规则"
+                            },
+                            {
+                                "value": 25491481,
+                                "text": "舒适"
+                            },
+                            {
+                                "value": 27424,
+                                "text": "西班牙"
+                            },
+                            {
+                                "value": 370288990,
+                                "text": "柳编风"
+                            },
+                            {
+                                "value": 1142862388,
+                                "text": "气质轻熟"
+                            },
+                            {
+                                "value": 9587170,
+                                "text": "韩式风"
+                            },
+                            {
+                                "value": 48816930,
+                                "text": "青春潮流"
+                            },
+                            {
+                                "value": 29919,
+                                "text": "淑女"
+                            },
+                            {
+                                "value": 11981050,
+                                "text": "中国传统"
+                            },
+                            {
+                                "value": 3882421,
+                                "text": "新中式"
+                            },
+                            {
+                                "value": 67956,
+                                "text": "美式"
+                            },
+                            {
+                                "value": 154080255,
+                                "text": "轻奢"
+                            }
+                        ],
+                        "enumProp": true
+                    },
+                    {
+                        "name": "p-10363196",
+                        "uiType": "checkbox",
+                        "label": "适用场景",
+                        "required": false,
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 10363196,
+                        "fieldType": "enum",
+                        "propType": "item",
+                        "maxItems": 0,
+                        "maxCustomItems": 3,
+                        "maxLength": 50,
+                        "dataSource": [
+                            {
+                                "value": 3287625,
+                                "text": "酒店"
+                            },
+                            {
+                                "value": 5772592,
+                                "text": "家庭"
+                            },
+                            {
+                                "value": 22094838,
+                                "text": "学校"
+                            },
+                            {
+                                "value": 397930917,
+                                "text": "烘焙店"
+                            }
+                        ],
+                        "enumProp": true
+                    },
+                    {
+                        "name": "p-193290003",
+                        "uiType": "select",
+                        "label": "有可授权的自有品牌",
+                        "required": false,
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 193290003,
+                        "fieldType": "enum",
+                        "propType": "item",
+                        "maxItems": 0,
+                        "maxCustomItems": 1,
+                        "maxLength": 50,
+                        "dataSource": [
+                            {
+                                "value": 21958,
+                                "text": "是"
+                            },
+                            {
+                                "value": 21959,
+                                "text": "否"
+                            }
+                        ],
+                        "enumProp": true
+                    },
+                    {
+                        "name": "p-182282223",
+                        "uiType": "select",
+                        "label": "是否跨境出口专供货源",
+                        "async": {
+                            "childPropUrl": "/popular/simpleAsyncRender.htm?optType=cbuRender&catId=125748004"
+                        },
+                        "required": false,
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 182282223,
+                        "fieldType": "enum",
+                        "propType": "item",
+                        "maxItems": 0,
+                        "maxCustomItems": 1,
+                        "maxLength": 50,
+                        "supportLevelProp": true,
+                        "dataSource": [
+                            {
+                                "value": 21958,
+                                "text": "是"
+                            },
+                            {
+                                "value": 21959,
+                                "text": "否"
+                            }
+                        ],
+                        "isCoreAttr": true,
+                        "enumProp": true
+                    },
+                    {
+                        "name": "p-282286243",
+                        "uiType": "input",
+                        "label": "全国工业生产许可证编号 ",
+                        "required": false,
+                        "unit": "",
+                        "promote": {},
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "propertyId": 282286243,
+                        "fieldType": "string",
+                        "propType": "item",
+                        "preComment": "",
+                        "maxItems": 0,
+                        "maxCustomItems": 1,
+                        "customizable": true,
+                        "maxLength": 50
+                    }
+                ],
+                "value": {
+                    "custom": [],
+                    "spuId": null
+                }
+            },
+            "position": "body"
+        },
+        "blockTradeInfoHidden": {
+            "id": "blockTradeInfoHidden",
+            "tag": "blockTradeInfoHidden",
+            "type": "cbu_expand_collapse",
+            "fields": {
+                "uiType": "cbu_expand_collapse",
+                "label": "更多设置",
+                "info": {},
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "dataSource": [
+                    {
+                        "value": "onlineTrade",
+                        "text": "网上订购"
+                    },
+                    {
+                        "value": "invReduce",
+                        "text": "库存扣减设置"
+                    },
+                    {
+                        "value": "batchSale",
+                        "text": "售卖方式"
+                    },
+                    {
+                        "value": "upshelfTime",
+                        "text": "上架时间"
+                    }
+                ]
+            },
+            "position": "body"
+        },
+        "userCategory": {
+            "id": "userCategory",
+            "tag": "userCategory",
+            "type": "cbuselecttree",
+            "fields": {
+                "uiType": "cbuselecttree",
+                "label": "自定义分类",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "visible": true,
+                "size": "small",
+                "promote": {
+                    "right": "<a target=\"_blank\" href=\"https://work.1688.com/?spm=a28888.itemToolIndex.0.0.53617c6du6fCOs&_path_=sellerPro/2017sellerbase_offer/orderSelfManage\">管理自定义分类</a>"
+                },
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "dataSource": [
+                    {
+                        "value": "213851108",
+                        "text": "捡漏专区"
+                    },
+                    {
+                        "value": "213476897",
+                        "text": "爆款推荐"
+                    },
+                    {
+                        "value": "215355463",
+                        "text": "开学季爆款"
+                    },
+                    {
+                        "value": "213476898",
+                        "text": "新品上架"
+                    },
+                    {
+                        "value": "213476899",
+                        "text": "收纳防尘"
+                    },
+                    {
+                        "value": "212067244",
+                        "text": "居家日用"
+                    },
+                    {
+                        "value": "213476900",
+                        "text": "家务清洁"
+                    },
+                    {
+                        "value": "213476901",
+                        "text": "整理收纳"
+                    },
+                    {
+                        "value": "213476902",
+                        "text": "衣服晾晒"
+                    },
+                    {
+                        "value": "213476903",
+                        "text": "厨房整理"
+                    },
+                    {
+                        "value": "213476904",
+                        "text": "厨房工具"
+                    },
+                    {
+                        "value": "213476905",
+                        "text": "旅行户外"
+                    },
+                    {
+                        "value": "213476906",
+                        "text": "浴室用品",
+                        "children": [
+                            {
+                                "value": "213476906:213210520",
+                                "text": "起泡袋"
+                            },
+                            {
+                                "value": "213476906:214295926",
+                                "text": "搓澡巾"
+                            },
+                            {
+                                "value": "213476906:214295927",
+                                "text": "搓澡球"
+                            },
+                            {
+                                "value": "213476906:211611766",
+                                "text": "鞋刷"
+                            },
+                            {
+                                "value": "213476906:211611767",
+                                "text": "漱口杯"
+                            },
+                            {
+                                "value": "213476906:213190455",
+                                "text": "搓澡手套"
+                            },
+                            {
+                                "value": "213476906:215075808",
+                                "text": "洗澡刷/硅胶刷/沐浴球"
+                            }
+                        ]
+                    },
+                    {
+                        "value": "213476907",
+                        "text": "个清/家清"
+                    },
+                    {
+                        "value": "213476908",
+                        "text": "帽子系列",
+                        "children": [
+                            {
+                                "value": "213476908:213476909",
+                                "text": "围脖一体帽"
+                            },
+                            {
+                                "value": "213476908:213220455",
+                                "text": "针织围脖"
+                            },
+                            {
+                                "value": "213476908:213220456",
+                                "text": "针织套头帽"
+                            },
+                            {
+                                "value": "213476908:213220457",
+                                "text": "土匪帽"
+                            }
+                        ]
+                    },
+                    {
+                        "value": "211661582",
+                        "text": "收纳置物架"
+                    },
+                    {
+                        "value": "213476910",
+                        "text": "冬季品类",
+                        "children": [
+                            {
+                                "value": "213476910:213476911",
+                                "text": "手套"
+                            },
+                            {
+                                "value": "213476910:213080416",
+                                "text": "围巾"
+                            },
+                            {
+                                "value": "213476910:212500900",
+                                "text": "蒙古帽"
+                            },
+                            {
+                                "value": "213476910:210251869",
+                                "text": "针织发带"
+                            },
+                            {
+                                "value": "213476910:212560979",
+                                "text": "护膝/护腰"
+                            },
+                            {
+                                "value": "213476910:213476912",
+                                "text": "面罩/耳罩/口罩"
+                            },
+                            {
+                                "value": "213476910:212650827",
+                                "text": "电瓶车把手套"
+                            },
+                            {
+                                "value": "213476910:213476913",
+                                "text": "暖宝宝/暖手贴/暖手宝"
+                            }
+                        ]
+                    },
+                    {
+                        "value": "215355464",
+                        "text": "防晒类推荐",
+                        "children": [
+                            {
+                                "value": "215355464:215355465",
+                                "text": "口罩"
+                            },
+                            {
+                                "value": "215355464:210932150",
+                                "text": "帽子"
+                            },
+                            {
+                                "value": "215355464:210932151",
+                                "text": "冰袖"
+                            }
+                        ]
+                    },
+                    {
+                        "value": "209982460",
+                        "text": "地垫"
+                    },
+                    {
+                        "value": "213210519",
+                        "text": "脂肪贴"
+                    },
+                    {
+                        "value": "213256987",
+                        "text": "服饰配件"
+                    },
+                    {
+                        "value": "213476914",
+                        "text": "一次性用品"
+                    },
+                    {
+                        "value": "209932002",
+                        "text": "摆摊小物件"
+                    },
+                    {
+                        "value": "212780980",
+                        "text": "节日百货"
+                    },
+                    {
+                        "value": "214745956",
+                        "text": "夏季品推荐"
+                    },
+                    {
+                        "value": "210132249",
+                        "text": "宠物用品",
+                        "children": [
+                            {
+                                "value": "210132249:210132250",
+                                "text": "除毛器/粘毛器"
+                            },
+                            {
+                                "value": "210132249:210132251",
+                                "text": "除毛手套"
+                            }
+                        ]
+                    },
+                    {
+                        "value": "212577670",
+                        "text": "春节用品"
+                    },
+                    {
+                        "value": "211362221",
+                        "text": "挂钩系列",
+                        "children": [
+                            {
+                                "value": "211362221:213080417",
+                                "text": "单钩"
+                            },
+                            {
+                                "value": "211362221:211362222",
+                                "text": "双钩"
+                            },
+                            {
+                                "value": "211362221:213040744",
+                                "text": "三钩以上"
+                            }
+                        ]
+                    },
+                    {
+                        "value": "214655946",
+                        "text": "工厂定制专区"
+                    }
+                ],
+                "multiple": true
+            },
+            "position": "body"
+        },
+        "supplyType": {
+            "id": "supplyType",
+            "tag": "supplyType",
+            "type": "cbu_supply_type",
+            "fields": {
+                "uiType": "cbu_supply_type",
+                "label": "供货方式",
+                "info": {},
+                "required": true,
+                "readonly": false,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "dataSource": [
+                    {
+                        "value": 1,
+                        "text": "现货",
+                        "help": "库存充足商品（现货商品享更多流量）"
+                    },
+                    {
+                        "value": 2,
+                        "text": "定制",
+                        "help": "支持基于现款的交期定制、属性定制、特色服务，可根据实际数量设置多档交期"
+                    }
+                ]
+            },
+            "position": "body"
+        },
+        "mixBatch": {
+            "id": "mixBatch",
+            "tag": "mixBatch",
+            "type": "cbucheckbox",
+            "fields": {
+                "uiType": "cbucheckbox",
+                "label": "混批",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "visible": true,
+                "size": "medium",
+                "promote": {
+                    "right": "<a target=\"_blank\" href=\"https://work.1688.com/home/page/index.htm?_path_=sellerPro/2017sellerbase_yingxiao/hunpi\">混批规则详情</a>"
+                },
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "dataSource": [
+                    {
+                        "value": 17026,
+                        "text": "支持混批"
+                    }
+                ],
+                "maxItems": 5,
+                "multiple": true
+            },
+            "position": "body"
+        },
+        "onlineTrade": {
+            "id": "onlineTrade",
+            "tag": "onlineTrade",
+            "type": "cburadio",
+            "fields": {
+                "uiType": "cburadio",
+                "label": "网上订购",
+                "info": {},
+                "required": true,
+                "readonly": false,
+                "visible": true,
+                "size": "medium",
+                "promote": {
+                    "right": "点此查看：网上订购功能变更公告（数字小店商品另行通知）<a href=\"https://rulechannel.1688.com/?spm=5144.14115934.0.0.136f4885AsGmqa&type=detail&ruleId=20008624&cId=3044#/rule/detail?ruleId=20008624&cId=3044\">链接</a>"
+                },
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "dataSource": [
+                    {
+                        "value": 17410,
+                        "text": "支持",
+                        "help": "您支持的收款方式有：支付宝担保交易收款；"
+                    },
+                    {
+                        "value": -1,
+                        "text": "不支持",
+                        "disabled": true,
+                        "readonly": true,
+                        "help": "买家更信任支持网上订购的卖家，建议根据产品实际情况，选择支持在线订购！"
+                    }
+                ]
+            },
+            "position": "body"
+        },
+        "detailVideo": {
+            "id": "detailVideo",
+            "tag": "detailVideo",
+            "type": "cbu_primary_video",
+            "fields": {
+                "uiType": "cbu_primary_video",
+                "label": "详情视频",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "showType": "button"
+            },
+            "position": "body"
+        },
+        "globalMessage": {
+            "id": "globalMessage",
+            "tag": "globalMessage",
+            "type": "cbu_message",
+            "fields": {
+                "uiType": "cbu_message",
+                "label": "错误提示",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false
+            },
+            "position": "body"
+        },
+        "skuTable": {
+            "id": "skuTable",
+            "tag": "skuTable",
+            "type": "cbu_sku_table",
+            "fields": {
+                "uiType": "cbu_sku_table",
+                "label": "规格报价",
+                "info": {},
+                "readonly": false,
+                "isZebra": true,
+                "requiredSevenDay": null,
+                "promote": {},
+                "column": [
+                    {
+                        "name": "sku_specId",
+                        "uiType": "cbuinput",
+                        "label": "specId",
+                        "info": {},
+                        "required": false,
+                        "readonly": true,
+                        "visible": false,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "showCounter": true
+                    },
+                    {
+                        "name": "sku_skuId",
+                        "uiType": "cbunumber",
+                        "label": "sku_skuId",
+                        "info": {},
+                        "required": false,
+                        "readonly": true,
+                        "visible": false,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "precision": 0
+                    },
+                    {
+                        "name": "sku_props",
+                        "uiType": "cbu_universal",
+                        "label": "规格属性",
+                        "info": {},
+                        "required": false,
+                        "readonly": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false
+                    },
+                    {
+                        "name": "sku_picture_url",
+                        "uiType": "cbu_universal",
+                        "label": "规格图片",
+                        "info": {},
+                        "required": false,
+                        "readonly": true,
+                        "visible": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false
+                    },
+                    {
+                        "name": "sku_price",
+                        "uiType": "cbunumber",
+                        "label": "单价",
+                        "info": {},
+                        "required": false,
+                        "readonly": false,
+                        "visible": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "precision": 2
+                    },
+                    {
+                        "name": "sku_amountOnSale",
+                        "uiType": "cbunumber",
+                        "label": "可售数量",
+                        "info": {},
+                        "required": false,
+                        "readonly": false,
+                        "visible": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "precision": 0
+                    },
+                    {
+                        "name": "sku_amountOrder",
+                        "uiType": "cbunumber",
+                        "label": "累计订购数量",
+                        "info": {},
+                        "required": false,
+                        "readonly": true,
+                        "visible": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "precision": 0
+                    },
+                    {
+                        "name": "sku_cargoNumber",
+                        "uiType": "cbuinput",
+                        "label": "单品货号",
+                        "info": {},
+                        "required": false,
+                        "readonly": false,
+                        "visible": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "showCounter": true
+                    },
+                    {
+                        "name": "sku_status",
+                        "uiType": "cbu_universal",
+                        "label": "是否上架",
+                        "info": {},
+                        "required": false,
+                        "readonly": false,
+                        "visible": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false
+                    }
+                ],
+                "value": [],
+                "dataInfo": [],
+                "itemTips": {}
+            },
+            "position": "body"
+        },
+        "totalSales": {
+            "id": "totalSales",
+            "tag": "totalSales",
+            "type": "cbunumber",
+            "fields": {
+                "uiType": "cbunumber",
+                "label": "可售总量",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "visible": true,
+                "size": "small",
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "precision": 0
+            },
+            "position": "body"
+        },
+        "standardPrice": {
+            "id": "standardPrice",
+            "tag": "standardPrice",
+            "type": "cbutext",
+            "fields": {
+                "uiType": "cbutext",
+                "label": "价格",
+                "info": {},
+                "required": false,
+                "readonly": true,
+                "visible": false,
+                "unit": "元",
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "dataSource": [
+                    {
+                        "value": 0
+                    }
+                ],
+                "maxItems": 5,
+                "multiple": true
+            },
+            "position": "body"
+        },
+        "blockPrimary": {
+            "id": "blockPrimary",
+            "tag": "blockPrimary",
+            "type": "cbublock",
+            "fields": {
+                "label": "主图视频",
+                "uiType": "cbublock"
+            },
+            "position": "body"
+        },
+        "buyerProtection": {
+            "id": "buyerProtection",
+            "tag": "buyerProtection",
+            "type": "cbubuyerprotection",
+            "fields": {
+                "uiType": "cbubuyerprotection",
+                "label": "买家保障",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "visible": true,
+                "asyncCheck": false,
+                "useAiAgent": false,
+                "hasProtect": true,
+                "stockOffer": true,
+                "processOffer": false,
+                "powerMerchant": false,
+                "categoryId": 125748004
+            },
+            "position": "body"
+        },
+        "plugin": {
+            "id": "plugin",
+            "tag": "plugin",
+            "type": "cbu_plugin",
+            "fields": {
+                "uiType": "cbu_plugin",
+                "label": "场景插件",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false
+            },
+            "position": "body"
+        },
+        "crossBorderQuality": {
+            "id": "crossBorderQuality",
+            "tag": "crossBorderQuality",
+            "type": "cbu_cross_border_quality",
+            "fields": {
+                "uiType": "cbu_cross_border_quality",
+                "label": "跨境资质关联",
+                "required": false,
+                "readonly": false,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false
+            },
+            "position": "body"
+        },
+        "processServiceTrade": {
+            "id": "processServiceTrade",
+            "tag": "processServiceTrade",
+            "type": "cbu_process_prop_custom",
+            "fields": {
+                "uiType": "cbu_process_prop_custom",
+                "label": "定制项",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "visible": true,
+                "size": "medium",
+                "asyncCheck": false,
+                "useAiAgent": false
+            },
+            "position": "body"
+        },
+        "priceRange": {
+            "id": "priceRange",
+            "tag": "priceRange",
+            "type": "cbu_interval_table",
+            "fields": {
+                "uiType": "cbu_interval_table",
+                "label": "区间报价",
+                "info": {},
+                "required": false,
+                "readonly": false,
+                "isZebra": true,
+                "requiredSevenDay": true,
+                "promote": {},
+                "column": [
+                    {
+                        "name": "pricerange_operation",
+                        "uiType": "cbuinput",
+                        "label": "操作",
+                        "info": {},
+                        "required": false,
+                        "readonly": true,
+                        "visible": false,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "showCounter": true
+                    },
+                    {
+                        "name": "pricerange_beginAmount",
+                        "uiType": "cbunumber",
+                        "label": "购买数量",
+                        "info": {},
+                        "required": false,
+                        "readonly": false,
+                        "visible": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "precision": 0
+                    },
+                    {
+                        "name": "pricerange_price",
+                        "uiType": "cbunumber",
+                        "label": "单价",
+                        "info": {},
+                        "required": false,
+                        "readonly": false,
+                        "visible": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "precision": 2
+                    },
+                    {
+                        "name": "pricerange_preview",
+                        "uiType": "cbuinput",
+                        "label": "预览（可根据买家采购的不同数量设置不同价格）",
+                        "info": {},
+                        "required": false,
+                        "readonly": true,
+                        "visible": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "showCounter": true
+                    }
+                ],
+                "value": [],
+                "dataInfo": [],
+                "itemTips": {}
+            },
+            "position": "body"
+        }
+    },
+    "hierarchy": {
+        "root": "root_null",
+        "structure": {
+            "blockTradeInfo": [
+                "aigcSupplyType",
+                "processSupportSkuDimensions",
+                "processSkuPropTable",
+                "saleProp",
+                "cbuSizeTable",
+                "onlineTrade",
+                "cbuUnit",
+                "quotationType",
+                "priceRange",
+                "skuTable",
+                "invReduce",
+                "totalSales",
+                "totalProcessSales",
+                "beginAmount",
+                "standardPrice",
+                "lightCustom",
+                "processServiceTrade",
+                "batchSale",
+                "mixBatch",
+                "upshelfTime",
+                "blockTradeInfoHidden"
+            ],
+            "blockCrossBorder": [
+                "crossBorderQuality",
+                "crossBorderValueService"
+            ],
+            "blockExtras": [
+                "wawQuickReturn",
+                "buyerProtection",
+                "customExtraService",
+                "deliveryTime",
+                "industryService",
+                "takeSample",
+                "commodityCustomization",
+                "warrantyService",
+                "onsiteService",
+                "tradeTemplate",
+                "privacy",
+                "privacyCrowd",
+                "privacyCrowdOptions",
+                "blockExtrasHidden"
+            ],
+            "blockLogistics": [
+                "cbuSendAddress",
+                "cbuReturnAddress",
+                "freight",
+                "officialLogistics",
+                "weight",
+                "aigcWeight"
+            ],
+            "blockDescription": [
+                "description",
+                "detailVideo",
+                "userCategory"
+            ],
+            "root_null": [
+                "globalMessage",
+                "navStruct",
+                "supplyType",
+                "catNamer",
+                "blockPrimary",
+                "blockProps",
+                "blockTradeInfo",
+                "blockExtras",
+                "blockLogistics",
+                "blockCrossBorder",
+                "blockDescription",
+                "submit",
+                "plugin",
+                "publishAgreement",
+                "assistBoard"
+            ],
+            "blockProps": [
+                "title",
+                "catProp",
+                "importProp",
+                "productDocument",
+                "industrySubjectiveProp"
+            ],
+            "blockPrimary": [
+                "primaryPicture",
+                "primaryVideo",
+                "industrySelectVideo",
+                "officialInspection",
+                "firstProtect"
+            ]
+        }
+    },
+    "global": {
+        "renderData": {
+            "isRequiredSevenDays": true,
+            "appType": "isv",
+            "isSupportQuickBackInventory": false,
+            "onlineTradeBindAlipay": true
+        },
+        "name": "icmp_global",
+        "systemParam": {
+            "memberTag": [
+                "TAG_ID_OPEN_SALE"
+            ],
+            "catId": 125748004,
+            "icmpPageName": "render",
+            "edit": false,
+            "isItemEdit": false,
+            "contextPath": "/popular",
+            "catNames": "日用餐厨饮具>烘焙用具>烘焙用纸",
+            "catIds": "201547801>10297>125748004"
+        }
+    },
+    "endpoint": {
+        "mode": "pc",
+        "osVersion": "9.9.9",
+        "protocolVersion": "3.0",
+        "ultronage": true,
+        "standard": true
+    },
+    "reload": false
+}

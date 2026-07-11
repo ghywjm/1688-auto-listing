@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "1688-auto-listing"
+version = "0.1.0"
+description = "1688 商品自动上架准备与人工审核工具"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.30,<1",
+  "pydantic>=2.10,<3",
+  "pydantic-settings>=2.7,<3",
+  "httpx>=0.28,<1",
+  "cozepy>=0.20,<1",
+  "PyYAML>=6,<7",
+  "Jinja2>=3.1,<4"
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8,<10",
+  "httpx2>=2.5,<3"
+]
+
+[project.scripts]
+auto-listing = "auto_listing.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+auto_listing = ["templates/*.html", "static/*.js", "static/*.css"]
+
+[tool.pytest.ini_options]
+addopts = "-q --import-mode=importlib --basetemp=.pytest-tmp"
+testpaths = ["tests"]
+pythonpath = ["src"]

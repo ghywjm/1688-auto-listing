@@ -1,0 +1,77 @@
+"""集中读取本地服务、任务目录和外部平台凭证配置。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic import AliasChoices, Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _default_project_root() -> Path:
+    """根据当前源码位置返回独立项目根目录。"""
+    return Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    """集中管理本地服务、任务目录和外部平台凭证。"""
+
+    model_config = SettingsConfigDict(
+        env_prefix="AUTO_LISTING_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    project_root: Path = Field(default_factory=_default_project_root)
+    output_dir: Path = Path("output")
+    host: str = "127.0.0.1"
+    port: int = Field(default=8765, ge=1, le=65535)
+
+    bailian_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("BAILIAN_API_KEY", "AUTO_LISTING_BAILIAN_API_KEY"),
+    )
+    bailian_app_id: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("BAILIAN_APP_ID", "AUTO_LISTING_BAILIAN_APP_ID"),
+    )
+    bailian_prompt: str = "根据我输入参数生成标题"
+    coze_access_token: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("COZE_ACCESS_TOKEN", "AUTO_LISTING_COZE_ACCESS_TOKEN"),
+    )
+    coze_workflow_id: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("COZE_WORKFLOW_ID", "AUTO_LISTING_COZE_WORKFLOW_ID"),
+    )
+    coze_base_url: str = "https://api.coze.cn"
+    coze_bot_id: str = ""
+    coze_app_id: str = ""
+    alibaba_app_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ALIBABA_APP_KEY", "AUTO_LISTING_ALIBABA_APP_KEY"),
+    )
+    alibaba_app_secret: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ALIBABA_APP_SECRET", "AUTO_LISTING_ALIBABA_APP_SECRET"),
+    )
+    alibaba_access_token: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ALIBABA_ACCESS_TOKEN", "AUTO_LISTING_ALIBABA_ACCESS_TOKEN"),
+    )
+    alibaba_album_name: str = "1688自动上架"
+
+    @property
+    def resolved_output_dir(self) -> Path:
+        """返回位于项目根目录内的绝对输出目录。"""
+        project_root = self.project_root.resolve()
+        candidate = self.output_dir
+        if not candidate.is_absolute():
+            candidate = project_root / candidate
+        resolved = candidate.resolve()
+
+        # 输出目录必须位于独立项目内，防止错误配置覆盖旧测试项目或系统文件。
+        if not resolved.is_relative_to(project_root):
+            raise ValueError("任务输出目录必须位于当前项目根目录内")
+        return resolved

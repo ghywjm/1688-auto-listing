@@ -1,0 +1,97 @@
+"""定义自动上架任务在领域层可识别和处理的异常。"""
+
+
+class AutoListingError(Exception):
+    """作为自动上架项目全部可预期领域异常的基类。"""
+
+
+class InvalidStateTransitionError(AutoListingError):
+    """表示任务尝试执行设计规格未允许的状态迁移。"""
+
+
+class RevisionConflictError(AutoListingError):
+    """表示保存任务时使用的 revision 已经过期。"""
+
+
+class JobNotFoundError(AutoListingError):
+    """表示指定任务在本地任务目录中不存在。"""
+
+
+class JobAlreadyExistsError(AutoListingError):
+    """表示尝试创建已经存在的任务标识。"""
+
+
+class InvalidJobIdError(AutoListingError):
+    """表示任务标识包含不安全字符或路径片段。"""
+
+
+class AlibabaApiError(AutoListingError):
+    """表示 1688 开放平台返回了明确的接口或业务失败。"""
+
+
+class AlibabaResponseError(AutoListingError):
+    """表示 1688 响应缺少字段或包含无法解析的数据。"""
+
+
+class UnsupportedCategoryTypeError(AutoListingError):
+    """表示类目类型无法映射到新版商品发布场景。"""
+
+
+class ArtifactPathError(AutoListingError):
+    """表示任务产物路径试图逃逸当前任务目录。"""
+
+
+class SchemaStructureError(AutoListingError):
+    """表示 Schema hierarchy 包含环或不合法的结构。"""
+
+
+class CategorySelectionError(AutoListingError):
+    """表示人工提交的类目不在候选中或无法用于商品发布。"""
+
+
+class ExternalConfigurationError(AutoListingError):
+    """表示外部平台凭证只配置了一部分或无法安全启用。"""
+
+
+class WorkflowOutputError(AutoListingError):
+    """表示百炼或 Coze 工作流输出不符合约定且不能安全猜测。"""
+
+
+class ExternalWorkflowError(AutoListingError):
+    """表示百炼或 Coze 的远程工作流提交、查询或文件上传失败。"""
+
+
+class YamlRunnerError(AutoListingError):
+    """表示单任务 YAML 交互运行器无法安全继续。"""
+
+
+class DraftNotFoundError(AutoListingError):
+    """表示指定任务尚未初始化内部商品草稿。"""
+
+
+class DraftAlreadyExistsError(AutoListingError):
+    """表示初始化动作试图覆盖已经存在的人工商品草稿。"""
+
+
+class DraftValidationError(AutoListingError):
+    """表示内部商品草稿包含一个或多个可定位的业务校验问题。"""
+
+    def __init__(self, issues: list[object]) -> None:
+        """保存结构化问题，并把问题消息连接为便于日志展示的异常文本。"""
+        self.issues = issues
+        messages = [str(getattr(issue, "message", issue)) for issue in issues]
+        super().__init__("；".join(messages) or "商品草稿校验失败")
+
+
+class AssetValidationError(AutoListingError):
+    """表示下载图片或准备相册上传时发现不可安全继续的资产问题。"""
+
+
+class PayloadValidationError(AutoListingError):
+    """表示最终发布参数存在阻断问题，不能进入可发布状态。"""
+
+    def __init__(self, issues: list[object]) -> None:
+        """保存结构化问题并形成便于本地页面显示的错误文本。"""
+        self.issues = issues
+        messages = [str(getattr(issue, "message", issue)) for issue in issues]
+        super().__init__("；".join(messages) or "发布参数校验失败")

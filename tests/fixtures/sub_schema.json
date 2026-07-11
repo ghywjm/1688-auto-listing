@@ -1,0 +1,138 @@
+{
+    "data": {
+        "skuTable": {
+            "id": "skuTable",
+            "tag": "skuTable",
+            "type": "cbu_sku_table",
+            "fields": {
+                "uiType": "cbu_sku_table",
+                "label": "规格报价",
+                "info": {},
+                "readonly": false,
+                "isZebra": true,
+                "requiredSevenDay": null,
+                "promote": {},
+                "column": [
+                    {
+                        "name": "sku_specId",
+                        "uiType": "cbuinput",
+                        "label": "specId",
+                        "info": {},
+                        "required": false,
+                        "readonly": true,
+                        "visible": false,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "showCounter": true
+                    },
+                    {
+                        "name": "sku_skuId",
+                        "uiType": "cbunumber",
+                        "label": "sku_skuId",
+                        "info": {},
+                        "required": false,
+                        "readonly": true,
+                        "visible": false,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "precision": 0
+                    },
+                    {
+                        "name": "sku_props",
+                        "uiType": "cbu_universal",
+                        "label": "规格属性",
+                        "info": {},
+                        "required": false,
+                        "readonly": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false
+                    },
+                    {
+                        "name": "sku_picture_url",
+                        "uiType": "cbu_universal",
+                        "label": "规格图片",
+                        "info": {},
+                        "required": false,
+                        "readonly": true,
+                        "visible": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false
+                    },
+                    {
+                        "name": "sku_price",
+                        "uiType": "cbunumber",
+                        "label": "单价",
+                        "info": {},
+                        "required": false,
+                        "readonly": false,
+                        "visible": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "precision": 2
+                    },
+                    {
+                        "name": "sku_amountOnSale",
+                        "uiType": "cbunumber",
+                        "label": "可售数量",
+                        "info": {},
+                        "required": false,
+                        "readonly": false,
+                        "visible": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "precision": 0
+                    },
+                    {
+                        "name": "sku_amountOrder",
+                        "uiType": "cbunumber",
+                        "label": "累计订购数量",
+                        "info": {},
+                        "required": false,
+                        "readonly": true,
+                        "visible": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "precision": 0
+                    },
+                    {
+                        "name": "sku_cargoNumber",
+                        "uiType": "cbuinput",
+                        "label": "单品货号",
+                        "info": {},
+                        "required": false,
+                        "readonly": false,
+                        "visible": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false,
+                        "showCounter": true
+                    },
+                    {
+                        "name": "sku_status",
+                        "uiType": "cbu_universal",
+                        "label": "是否上架",
+                        "info": {},
+                        "required": false,
+                        "readonly": false,
+                        "visible": true,
+                        "size": "medium",
+                        "asyncCheck": false,
+                        "useAiAgent": false
+                    }
+                ],
+                "value": [],
+                "dataInfo": [],
+                "itemTips": {}
+            },
+            "position": "body"
+        }
+    },
+    "reload": false
+}

@@ -1,0 +1,38 @@
+/* 本样式表用于本地商品草稿审核页的清晰分区、表单和图片预览。 */
+:root { color-scheme: light; font-family: "Microsoft YaHei", system-ui, sans-serif; background: #f3f5f7; color: #17202a; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { width: min(1180px, calc(100% - 32px)); margin: 28px auto 64px; }
+.hero, .panel { background: #fff; border: 1px solid #dfe4ea; border-radius: 8px; box-shadow: 0 8px 24px rgba(20, 34, 50, .06); }
+.hero { display: flex; justify-content: space-between; gap: 24px; padding: 28px; background: linear-gradient(135deg, #102a43, #235789); color: #fff; }
+.hero h1 { margin: 6px 0; font-size: 32px; }
+.eyebrow { margin: 0; color: #9fd3ff; letter-spacing: .12em; }
+.status-card { min-width: 220px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; align-content: center; }
+.panel { margin-top: 18px; padding: 24px; }
+.panel h2 { margin-top: 0; }
+.branch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.branch-grid div { padding: 12px; background: #f5f8fb; border-radius: 8px; display: flex; justify-content: space-between; gap: 8px; }
+.remote-ids { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; }
+textarea, input, select { width: 100%; margin-top: 7px; padding: 11px 12px; border: 1px solid #b8c4cf; border-radius: 8px; font: inherit; }
+textarea { min-height: 88px; resize: vertical; }
+button { border: 0; border-radius: 8px; padding: 10px 16px; background: #1769aa; color: #fff; cursor: pointer; }
+.candidate { margin: 8px 8px 8px 0; background: #e8f2fb; color: #174f7a; text-align: left; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-bottom: 18px; }
+.field em { margin-left: 6px; color: #b42318; font-style: normal; font-size: 12px; }
+.sale-field { border: 1px solid #dfe4ea; border-radius: 8px; padding: 12px; }
+.sale-field legend { padding: 0 6px; font-weight: 700; }
+.choice { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+.choice input { width: auto; margin: 0; }
+.table-wrap { overflow-x: auto; margin-top: 16px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 10px; border-bottom: 1px solid #e3e8ec; text-align: left; }
+.table-wrap input { min-width: 110px; }
+.image-editor, .terms-grid { display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 16px; }
+.terms-grid textarea { min-height: 140px; font-family: Consolas, "Microsoft YaHei", monospace; }
+.image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 12px; }
+figure { margin: 0; }
+figure img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; background: #eef1f4; }
+.action-panel { display: flex; align-items: center; justify-content: space-between; }
+.muted { color: #66788a; }
+#message { position: sticky; bottom: 18px; display: block; margin-top: 16px; padding: 12px 16px; background: #17202a; color: #fff; border-radius: 8px; }
+@media (max-width: 700px) { .hero, .action-panel { flex-direction: column; } .status-card { min-width: 0; } }
