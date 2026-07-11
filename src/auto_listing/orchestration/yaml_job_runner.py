@@ -9,10 +9,16 @@ from typing import Protocol
 
 import yaml
 
-from auto_listing.domain.errors import JobNotFoundError, YamlRunnerError
 from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
+from auto_listing.domain.errors import JobNotFoundError, YamlRunnerError
 from auto_listing.domain.job_input import JobYamlInput
-from auto_listing.domain.marketplace import CategoryCandidate
+from auto_listing.domain.marketplace import CategoryCandidate, NormalizedSchema
+from auto_listing.domain.states import BranchState
+from auto_listing.services.attribute_service import (
+    build_attribute_draft,
+    dump_attribute_draft,
+)
+from auto_listing.services.draft_service import build_initial_draft
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.job_store import JobStore
 
@@ -94,17 +100,27 @@ class YamlJobRunner:
         """准备类目、属性和草稿，后续版本在同一入口完成 AI 轮询。"""
         self._validate_local_inputs(value)
         self._create_or_load_job(value.job_id)
-        if not self.artifact_store.exists(value.job_id, "selected_category.json"):
+        if not self._category_bundle_complete(value.job_id):
             self._prepare_category(value)
         self._wait_for_attributes(value.job_id)
+        build_initial_draft(value.job_id, self.artifact_store)
         self._run_ai_workflows(value)
         self.draft_workflow.initialize(value.job_id)
         return value.job_id
 
-    @staticmethod
-    def _validate_local_inputs(value: JobYamlInput) -> None:
+    def _validate_local_inputs(self, value: JobYamlInput) -> None:
         """在创建任务前验证 Coze 将要上传的全部本地图片。"""
         if not value.coze.enabled:
+            return
+        if self.artifact_store.exists(
+            value.job_id, "images/groups.json"
+        ) or self.artifact_store.exists(value.job_id, "images/submission.json"):
+            return
+        try:
+            record = self.job_store.load(value.job_id)
+        except JobNotFoundError:
+            record = None
+        if record is not None and "coze_execute_id" in record.remote_ids:
             return
         paths = [
             *value.coze.main_image,
@@ -120,6 +136,17 @@ class YamlJobRunner:
             if path.stat().st_size == 0:
                 raise YamlRunnerError(f"Coze 图片文件为空：{path}")
 
+    def _category_bundle_complete(self, job_id: str) -> bool:
+        """选择、标准 Schema 和属性模板均存在时才视为类目准备完成。"""
+        return all(
+            self.artifact_store.exists(job_id, path)
+            for path in (
+                "selected_category.json",
+                "schema.normalized.json",
+                "attributes.yaml",
+            )
+        )
+
     def _create_or_load_job(self, job_id: str) -> None:
         """首次创建任务，中断恢复时复用已有任务。"""
         try:
@@ -131,9 +158,10 @@ class YamlJobRunner:
         """搜索、展示并验证一次人工类目选择。"""
         if self.category_workflow is None:
             raise YamlRunnerError("类目工作流尚未配置，请先填写完整 1688 凭证")
-        candidates = self.category_workflow.search_for_job(
-            value.job_id, value.category.keyword
-        )
+        if self.artifact_store.exists(value.job_id, "selected_category.json"):
+            self._recover_selected_category(value.job_id)
+            return
+        candidates = self._load_or_search_candidates(value)
         if not candidates:
             raise YamlRunnerError("类目搜索没有返回可选择的叶子类目")
         self.artifact_store.write_yaml(
@@ -156,6 +184,52 @@ class YamlJobRunner:
         self.write_output("请选择序号或类目 ID：")
         selected_id = self._resolve_category_choice(self.read_input(), candidates)
         self.category_workflow.select_for_job(value.job_id, selected_id)
+
+    def _recover_selected_category(self, job_id: str) -> None:
+        """修复选择已写入但 Schema 或属性模板未完整落盘的中断。"""
+        if self.artifact_store.exists(job_id, "schema.normalized.json"):
+            schema = NormalizedSchema.model_validate(
+                self.artifact_store.read_json(job_id, "schema.normalized.json")
+            )
+            self.artifact_store.write_yaml(
+                job_id,
+                "attributes.yaml",
+                dump_attribute_draft(build_attribute_draft(schema)),
+            )
+            return
+        selection = self.artifact_store.read_json(job_id, "selected_category.json")
+        if not isinstance(selection, dict) or not isinstance(
+            selection.get("category_id"), int
+        ):
+            raise YamlRunnerError("已保存的类目选择结构不合法")
+        if not self.artifact_store.exists(job_id, "category_candidates.json"):
+            raise YamlRunnerError("类目选择不完整且缺少候选列表，无法安全恢复")
+        assert self.category_workflow is not None
+        self.category_workflow.select_for_job(job_id, selection["category_id"])
+
+    def _load_or_search_candidates(
+        self, value: JobYamlInput
+    ) -> list[CategoryCandidate]:
+        """中断恢复时复用候选产物，首次运行才调用类目搜索。"""
+        if not self.artifact_store.exists(
+            value.job_id, "category_candidates.json"
+        ):
+            assert self.category_workflow is not None
+            return self.category_workflow.search_for_job(
+                value.job_id, value.category.keyword
+            )
+        raw_candidates = self.artifact_store.read_json(
+            value.job_id, "category_candidates.json"
+        )
+        if not isinstance(raw_candidates, list):
+            raise YamlRunnerError("已保存的类目候选文件必须是数组")
+        try:
+            return [
+                CategoryCandidate.model_validate(candidate)
+                for candidate in raw_candidates
+            ]
+        except (TypeError, ValueError) as exc:
+            raise YamlRunnerError("已保存的类目候选文件结构不合法") from exc
 
     @staticmethod
     def _resolve_category_choice(
@@ -206,6 +280,12 @@ class YamlJobRunner:
             self.write_output("百炼标题结果已经存在，跳过远程调用")
             return
         assert self.ai_workflow is not None
+        self._reconcile_remote_id(
+            value.job_id,
+            remote_key="bailian_task_id",
+            branch_name="title",
+            submission_path="title/submission.json",
+        )
         record = self.job_store.load(value.job_id)
         if "bailian_task_id" not in record.remote_ids:
             workflow_input = value.bailian.to_workflow_input()
@@ -224,6 +304,12 @@ class YamlJobRunner:
             self.write_output("Coze 图片结果已经存在，跳过远程调用")
             return
         assert self.ai_workflow is not None
+        self._reconcile_remote_id(
+            value.job_id,
+            remote_key="coze_execute_id",
+            branch_name="images",
+            submission_path="images/submission.json",
+        )
         record = self.job_store.load(value.job_id)
         if "coze_execute_id" not in record.remote_ids:
             workflow_input = value.coze.to_workflow_input()
@@ -234,6 +320,30 @@ class YamlJobRunner:
             label="Coze 图片",
             refresh=self.ai_workflow.refresh_images,
             artifact_path="images/groups.json",
+        )
+
+    def _reconcile_remote_id(
+        self,
+        job_id: str,
+        *,
+        remote_key: str,
+        branch_name: str,
+        submission_path: str,
+    ) -> None:
+        """从已落盘提交响应恢复尚未写入 job.json 的远程 ID。"""
+        record = self.job_store.load(job_id)
+        if remote_key in record.remote_ids or not self.artifact_store.exists(
+            job_id, submission_path
+        ):
+            return
+        result = RemoteRunResult.model_validate(
+            self.artifact_store.read_json(job_id, submission_path)
+        )
+        remote_ids = {**record.remote_ids, remote_key: result.remote_id}
+        branches = {**record.branches, branch_name: BranchState.RUNNING}
+        self.job_store.save(
+            record.model_copy(update={"remote_ids": remote_ids, "branches": branches}),
+            expected_revision=record.revision,
         )
 
     def _poll(

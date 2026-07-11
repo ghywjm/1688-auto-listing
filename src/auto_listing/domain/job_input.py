@@ -8,6 +8,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from auto_listing.domain.ai_workflows import ImageWorkflowInput, TitleWorkflowInput
+from auto_listing.domain.errors import YamlRunnerError
 
 
 class CategoryYamlInput(BaseModel):
@@ -111,7 +112,10 @@ class JobYamlInput(BaseModel):
 
 def load_job_input(path: Path) -> JobYamlInput:
     """安全读取 UTF-8 YAML 并返回经过严格校验的任务输入。"""
-    value = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if not isinstance(value, dict):
-        raise ValueError("任务 YAML 根节点必须是对象")
-    return JobYamlInput.model_validate(value)
+    try:
+        value = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError("任务 YAML 根节点必须是对象")
+        return JobYamlInput.model_validate(value)
+    except (OSError, UnicodeError, yaml.YAMLError, ValueError) as exc:
+        raise YamlRunnerError(f"读取任务 YAML 失败：{exc}") from exc

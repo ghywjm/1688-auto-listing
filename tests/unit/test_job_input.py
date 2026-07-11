@@ -3,8 +3,8 @@
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
 
+from auto_listing.domain.errors import YamlRunnerError
 from auto_listing.domain.job_input import load_job_input
 
 
@@ -80,7 +80,7 @@ bailian:
 """,
     )
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(YamlRunnerError, match="任务 YAML"):
         load_job_input(path)
 
 
@@ -100,5 +100,11 @@ bailian:
 """,
     )
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(YamlRunnerError, match="任务 YAML"):
         load_job_input(path)
+
+
+def test_load_job_input_wraps_missing_file_error(tmp_path: Path) -> None:
+    """输入文件不存在时返回 CLI 可统一处理的领域异常。"""
+    with pytest.raises(YamlRunnerError, match="读取任务 YAML 失败"):
+        load_job_input(tmp_path / "missing.yaml")

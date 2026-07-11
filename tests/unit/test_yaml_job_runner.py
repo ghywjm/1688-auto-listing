@@ -3,9 +3,10 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
 from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
-from auto_listing.domain.errors import YamlRunnerError
+from auto_listing.domain.errors import WorkflowOutputError, YamlRunnerError
 from auto_listing.domain.job_input import JobYamlInput
 from auto_listing.domain.marketplace import CategoryCandidate
 from auto_listing.orchestration.yaml_job_runner import YamlJobRunner
@@ -48,6 +49,20 @@ cat_prop: {}
 sale_prop: {}
 sku_table: []
 """,
+        )
+        self.artifacts.write_json(
+            job_id,
+            "schema.normalized.json",
+            {
+                "category_id": category_id,
+                "scene": "popular",
+                "context_path": "/popular",
+                "active_component_ids": [],
+                "components": [],
+                "item_properties": [],
+                "sale_properties": [],
+                "schema_hash": "test-hash",
+            },
         )
         return object()
 
@@ -227,6 +242,20 @@ sale_prop: {}
 sku_table: []
 """,
     )
+    artifacts.write_json(
+        "TEST-001",
+        "schema.normalized.json",
+        {
+            "category_id": 123456,
+            "scene": "popular",
+            "context_path": "/popular",
+            "active_component_ids": [],
+            "components": [],
+            "item_properties": [],
+            "sale_properties": [],
+            "schema_hash": "test-hash",
+        },
+    )
     return job_store, artifacts, FakeDraftWorkflow()
 
 
@@ -353,8 +382,10 @@ def test_runner_resumes_existing_coze_id_without_resubmission(tmp_path: Path) ->
         artifacts,
         image_results=[RemoteRunStatus.COMPLETED],
     )
+    value = _coze_job_input(tmp_path)
+    Path(value.coze.moban).unlink()
 
-    _runner(job_store, artifacts, draft, ai).prepare(_coze_job_input(tmp_path))
+    _runner(job_store, artifacts, draft, ai).prepare(value)
 
     assert ai.submit_images_calls == 0
     assert ai.refresh_images_calls == 1
@@ -363,7 +394,17 @@ def test_runner_resumes_existing_coze_id_without_resubmission(tmp_path: Path) ->
 def test_runner_skips_completed_coze_artifact(tmp_path: Path) -> None:
     """本地图片标准结果已存在时提交和刷新都跳过。"""
     job_store, artifacts, draft = _prepare_selected_job(tmp_path)
-    artifacts.write_json("TEST-001", "images/groups.json", {"completed": True})
+    artifacts.write_json(
+        "TEST-001",
+        "images/groups.json",
+        {
+            "image_urls": ["https://example.test/main.jpg"],
+            "image_urls_id": ["1", "0", "0"],
+            "main_images": ["https://example.test/main.jpg"],
+            "detail_images": [],
+            "sku_images": [],
+        },
+    )
     ai = FakeAiWorkflow(job_store, artifacts)
 
     _runner(job_store, artifacts, draft, ai).prepare(_coze_job_input(tmp_path))
@@ -463,3 +504,120 @@ def test_runner_rejects_missing_coze_file_before_creating_job(tmp_path: Path) ->
         runner.prepare(value)
 
     assert not (tmp_path / "output" / "TEST-MISSING").exists()
+
+
+def test_runner_recovers_partial_selected_category_bundle(tmp_path: Path) -> None:
+    """已写选择但缺少 Schema 时重做选择，不重复搜索或再次询问类目。"""
+    job_store = JobStore(tmp_path)
+    job_store.create("TEST-001")
+    artifacts = ArtifactStore(tmp_path)
+    artifacts.write_json(
+        "TEST-001",
+        "category_candidates.json",
+        [{"category_id": 123456, "name": "保温杯", "is_leaf": True}],
+    )
+    artifacts.write_json(
+        "TEST-001",
+        "selected_category.json",
+        {"category_id": 123456, "name": "保温杯", "scene": "popular"},
+    )
+    category = FakeCategoryWorkflow(artifacts)
+    answers = iter([""])
+    runner = YamlJobRunner(
+        job_store,
+        artifacts,
+        category_workflow=category,
+        ai_workflow=None,
+        draft_workflow=FakeDraftWorkflow(),
+        read_input=lambda: next(answers),
+        write_output=lambda _: None,
+    )
+
+    runner.prepare(_job_input())
+
+    assert category.search_keywords == []
+    assert category.selected_ids == [123456]
+    assert artifacts.exists("TEST-001", "schema.normalized.json")
+
+
+def test_runner_resume_with_remote_id_does_not_require_original_coze_file(
+    tmp_path: Path,
+) -> None:
+    """已提交的 Coze 任务只查询远程 ID，不重新检查已移动的原图。"""
+    job_store, artifacts, draft = _prepare_selected_job(tmp_path)
+    record = job_store.load("TEST-001")
+    job_store.save(
+        record.model_copy(update={"remote_ids": {"coze_execute_id": "exec-1"}}),
+        expected_revision=record.revision,
+    )
+    ai = FakeAiWorkflow(
+        job_store,
+        artifacts,
+        image_results=[RemoteRunStatus.COMPLETED],
+    )
+    value = JobYamlInput.model_validate(
+        {
+            "job_id": "TEST-001",
+            "category": {"keyword": "保温杯"},
+            "coze": {
+                "enabled": True,
+                "category": "保温杯",
+                "Product_Name": "测试商品",
+                "filename": "resume",
+                "moban": str(tmp_path / "moved.jpg"),
+            },
+            "bailian": {"enabled": False},
+        }
+    )
+
+    _runner(job_store, artifacts, draft, ai).prepare(value)
+
+    assert ai.submit_images_calls == 0
+    assert ai.refresh_images_calls == 1
+
+
+def test_runner_validates_attribute_schema_before_ai_submission(tmp_path: Path) -> None:
+    """属性版本不匹配时先失败，不能消耗远程工作流。"""
+    job_store, artifacts, draft = _prepare_selected_job(tmp_path)
+    attributes = artifacts.read_yaml("TEST-001", "attributes.yaml")
+    attributes["schema_hash"] = "stale-hash"
+    artifacts.write_yaml(
+        "TEST-001",
+        "attributes.yaml",
+        yaml.safe_dump(attributes, allow_unicode=True, sort_keys=False),
+    )
+    ai = FakeAiWorkflow(job_store, artifacts)
+
+    with pytest.raises(WorkflowOutputError, match="版本不一致"):
+        _runner(job_store, artifacts, draft, ai).prepare(_coze_job_input(tmp_path))
+
+    assert ai.submit_images_calls == 0
+
+
+def test_runner_recovers_remote_id_from_saved_submission_artifact(
+    tmp_path: Path,
+) -> None:
+    """提交响应已落盘但 job 未保存 ID 时先对账，不能再次提交。"""
+    job_store, artifacts, draft = _prepare_selected_job(tmp_path)
+    artifacts.write_json(
+        "TEST-001",
+        "images/submission.json",
+        {
+            "remote_id": "exec-recovered",
+            "status": "QUEUED",
+            "raw_response": {"execute_id": "exec-recovered"},
+            "error_message": None,
+        },
+    )
+    ai = FakeAiWorkflow(
+        job_store,
+        artifacts,
+        image_results=[RemoteRunStatus.COMPLETED],
+    )
+    value = _coze_job_input(tmp_path)
+    Path(value.coze.moban).unlink()
+
+    _runner(job_store, artifacts, draft, ai).prepare(value)
+
+    assert ai.submit_images_calls == 0
+    assert job_store.load("TEST-001").remote_ids["coze_execute_id"] == "exec-recovered"
