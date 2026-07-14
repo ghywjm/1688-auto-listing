@@ -17,17 +17,32 @@ from auto_listing.config import Settings
 from auto_listing.domain.errors import AutoListingError, ExternalConfigurationError
 from auto_listing.domain.job_input import load_job_input
 from auto_listing.domain.models import JobRecord
+from auto_listing.domain.draft import ProductDraft
 from auto_listing.orchestration.category_workflow import CategoryWorkflow
 from auto_listing.orchestration.ai_workflow import AiWorkflow
 from auto_listing.orchestration.draft_workflow import DraftWorkflow
 from auto_listing.orchestration.payload_workflow import PayloadWorkflow
+from auto_listing.orchestration.publish_workflow import PublishWorkflow
 from auto_listing.orchestration.yaml_job_runner import YamlJobRunner
 from auto_listing.services.category_service import CategoryService
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.job_store import JobStore
 from auto_listing.storage.draft_store import DraftStore
 from auto_listing.storage.upload_store import UploadStore
+from auto_listing.services.file_draft_service import apply_editable_draft_document
+from auto_listing.services.title_image_asset_service import TitleImageAssetService
 from auto_listing.web.server import create_app
+
+
+MAX_WORKFLOW_TIMEOUT_SECONDS = 3600.0
+
+
+def _workflow_timeout_seconds(value: str) -> float:
+    """将 CLI 等待时间转换为不超过一小时的正秒数。"""
+    seconds = float(value)
+    if not 0 < seconds <= MAX_WORKFLOW_TIMEOUT_SECONDS:
+        raise argparse.ArgumentTypeError("--timeout 必须大于 0 且不超过 3600 秒")
+    return seconds
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -53,11 +68,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=3.0,
         help="异步状态查询间隔秒数",
     )
+
+    continue_parser = subparsers.add_parser("continue", help="读取并校验人工填写的商品 YAML")
+    continue_parser.add_argument("--job", required=True, help="任务标识")
+
+    payload_parser = subparsers.add_parser("prepare-payload", help="上传相册图片并生成待发布参数")
+    payload_parser.add_argument("--job", required=True, help="任务标识")
+
+    publish_parser = subparsers.add_parser("publish", help="经人工确认后正式发布 1688 商品")
+    publish_parser.add_argument("--job", required=True, help="任务标识")
     run_parser.add_argument(
         "--timeout",
-        type=float,
-        default=600.0,
-        help="单次等待异步工作流的最长秒数",
+        type=_workflow_timeout_seconds,
+        default=MAX_WORKFLOW_TIMEOUT_SECONDS,
+        help="单次等待异步工作流的最长秒数（最大 3600 秒）",
     )
 
     return parser
@@ -76,6 +100,52 @@ def create_empty_job(settings: Settings, job_id: str) -> JobRecord:
 def show_status(settings: Settings, job_id: str) -> JobRecord:
     """读取指定任务的当前状态记录。"""
     return _create_store(settings).load(job_id)
+
+
+def continue_file_job(settings: Settings, job_id: str) -> ProductDraft:
+    """读取 product_draft.yaml 并原子回写内部草稿，供后续发布准备使用。"""
+    artifact_store = ArtifactStore(settings.resolved_output_dir)
+    draft_store = DraftStore(settings.resolved_output_dir)
+    draft = draft_store.load(job_id)
+    document = artifact_store.read_yaml(job_id, "product_draft.yaml")
+    updated = apply_editable_draft_document(draft, document)
+    saved = draft_store.save(updated, expected_revision=draft.revision)
+    workflow = DraftWorkflow(_create_store(settings), draft_store, artifact_store)
+    confirmed = workflow.approve(job_id, saved.revision)
+    artifact_store.write_json(job_id, "product_draft.validation.json", [])
+    return confirmed
+
+
+def prepare_file_payload(settings: Settings, job_id: str) -> object:
+    """使用已确认内部草稿上传相册图片并生成待发布参数文件。"""
+    job_store = _create_store(settings)
+    http_client = httpx.Client()
+    try:
+        draft_workflow = DraftWorkflow(
+            job_store, DraftStore(settings.resolved_output_dir), ArtifactStore(settings.resolved_output_dir)
+        )
+        payload_workflow = build_payload_workflow(settings, job_store, draft_workflow, http_client)
+        if payload_workflow is None:
+            raise ExternalConfigurationError("准备发布参数需要完整的 1688 App Key、App Secret 和 Access Token")
+        return payload_workflow.prepare(job_id)
+    finally:
+        http_client.close()
+
+
+def publish_job(settings: Settings, job_id: str, confirmation: str) -> dict[str, object]:
+    """使用当前授权账号提交已准备好的最终商品发布参数。"""
+    app_key = _secret_value(settings.alibaba_app_key)
+    app_secret = _secret_value(settings.alibaba_app_secret)
+    access_token = _secret_value(settings.alibaba_access_token)
+    if not all((app_key, app_secret, access_token)):
+        raise ExternalConfigurationError("正式发布需要完整的 1688 App Key、App Secret 和 Access Token")
+    http_client = httpx.Client()
+    try:
+        store = _create_store(settings)
+        client = Alibaba1688Client(app_key, app_secret, access_token, http_client)
+        return PublishWorkflow(store, ArtifactStore(settings.resolved_output_dir), client).publish(job_id, confirmation)
+    finally:
+        http_client.close()
 
 
 def build_category_workflow(
@@ -196,6 +266,27 @@ def build_payload_workflow(
     )
 
 
+def build_title_image_asset_service(
+    settings: Settings,
+    http_client: httpx.Client,
+) -> TitleImageAssetService | None:
+    """在 1688 凭证完整时装配百炼标题目录图片的相册准备服务。"""
+    app_key = _secret_value(settings.alibaba_app_key)
+    app_secret = _secret_value(settings.alibaba_app_secret)
+    access_token = _secret_value(settings.alibaba_access_token)
+    if not any((app_key, app_secret, access_token)):
+        return None
+    if not all((app_key, app_secret, access_token)):
+        raise ExternalConfigurationError(
+            "百炼目录图片需要同时配置 1688 App Key、App Secret 和 Access Token"
+        )
+    return TitleImageAssetService(
+        ArtifactStore(settings.resolved_output_dir),
+        Alibaba1688Client(app_key, app_secret, access_token, http_client),
+        settings.alibaba_album_name,
+    )
+
+
 def run_yaml_job(
     settings: Settings,
     input_path: Path,
@@ -214,6 +305,7 @@ def run_yaml_job(
             http_client,
         )
         ai_workflow = build_ai_workflow(settings, job_store, http_client)
+        title_image_assets = build_title_image_asset_service(settings, http_client)
         draft_workflow = DraftWorkflow(
             job_store,
             DraftStore(settings.resolved_output_dir),
@@ -225,8 +317,10 @@ def run_yaml_job(
             category_workflow=category_workflow,
             ai_workflow=ai_workflow,
             draft_workflow=draft_workflow,
+            title_image_assets=title_image_assets,
             poll_interval_seconds=poll_interval_seconds,
             timeout_seconds=timeout_seconds,
+            http_client=http_client,
         )
         return runner.prepare(value)
     finally:
@@ -293,10 +387,28 @@ def main(
                 args.timeout,
             )
             print(
-                "审核页面："
-                f"http://{active_settings.host}:{active_settings.port}/jobs/{job_id}"
+                "已生成可编辑草稿："
+                f"{active_settings.resolved_output_dir / job_id / 'product_draft.yaml'}"
             )
-            run_server(active_settings, host=None, port=None)
+            input("请填写并保存 product_draft.yaml，完成后按 Enter 继续校验和上传相册图片...")
+            continue_file_job(active_settings, job_id)
+            print("草稿校验通过，开始逐张上传 1688 相册图片...")
+            prepare_file_payload(active_settings, job_id)
+            print(f"发布参数已生成：{active_settings.resolved_output_dir / job_id / 'publish_payload.json'}")
+            print(f"下一步发布命令：python -m auto_listing.app publish --job {job_id}")
+            return 0
+        if args.command == "continue":
+            saved = continue_file_job(active_settings, args.job)
+            print(f"已读取并保存 product_draft.yaml，revision={saved.revision}")
+            return 0
+        if args.command == "prepare-payload":
+            prepare_file_payload(active_settings, args.job)
+            print(f"发布参数已生成：output/{args.job}/publish_payload.json")
+            return 0
+        if args.command == "publish":
+            confirmation = input(f"即将向授权 1688 店铺发布商品。输入 PUBLISH-{args.job} 确认：")
+            result = publish_job(active_settings, args.job, confirmation)
+            print(f"发布成功：itemId={result['item_id']}，链接={result['product_url']}")
             return 0
         if args.command == "create":
             record = create_empty_job(active_settings, args.job)

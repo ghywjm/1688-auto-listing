@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +40,7 @@ class CozeAsyncClient:
         self,
         parameters: dict[str, object],
     ) -> dict[str, object]:
-        """上传五类本地图片，并使用已验证的 JSON 字符串格式替换路径。"""
+        """上传五类本地图片，并以 Coze 原生图片对象替换路径。"""
         result = dict(parameters)
         for field in IMAGE_ARRAY_FIELDS:
             if field not in result:
@@ -50,12 +49,12 @@ class CozeAsyncClient:
             if not isinstance(paths, list):
                 raise ExternalWorkflowError(f"Coze 参数 {field} 必须是图片路径数组")
             uploaded = [self._upload_file(Path(str(path))) for path in paths]
-            result[field] = json.dumps(uploaded, ensure_ascii=False)
+            result[field] = uploaded
         for field in SINGLE_IMAGE_FIELDS:
             if field not in result:
                 continue
             uploaded = self._upload_file(Path(str(result[field])))
-            result[field] = json.dumps(uploaded, ensure_ascii=False)
+            result[field] = uploaded
         return result
 
     def submit(

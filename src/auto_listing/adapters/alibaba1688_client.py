@@ -12,6 +12,7 @@ import httpx
 
 from auto_listing.domain.errors import AlibabaApiError, AlibabaResponseError
 from auto_listing.domain.marketplace import CategoryCandidate, CategoryInfo
+from auto_listing.domain.payload import PublishPayload
 
 
 def generate_signature(
@@ -170,6 +171,30 @@ class Alibaba1688Client:
         if image_id in (None, "") or not isinstance(image_url, str) or not image_url:
             raise AlibabaResponseError("相册上传响应缺少图片 ID 或 URL")
         return str(image_id), image_url
+
+    def publish_product(self, payload: PublishPayload) -> dict[str, object]:
+        """调用新版商品发布接口并解码 itemId 等发布结果。"""
+        raw = self._call(
+            "alibaba.new.product.add",
+            {"catId": payload.cat_id, "scene": payload.scene, "dataBody": json.dumps(payload.data_body, ensure_ascii=False, separators=(",", ":"))},
+        )
+        result = raw.get("result")
+        if not isinstance(result, Mapping) or not _is_success(result.get("success")):
+            raise AlibabaApiError("新版商品发布业务失败")
+        biz_data = result.get("bizData")
+        if not isinstance(biz_data, Mapping):
+            raise AlibabaResponseError("新版商品发布响应缺少 bizData")
+        data_json = biz_data.get("dataJson")
+        if isinstance(data_json, str):
+            try:
+                value = json.loads(data_json)
+            except json.JSONDecodeError as exc:
+                raise AlibabaResponseError("新版商品发布 dataJson 不是有效 JSON") from exc
+        else:
+            value = data_json
+        if not isinstance(value, dict):
+            raise AlibabaResponseError("新版商品发布结果结构不合法")
+        return value
 
     def _get_or_create_album(self, album_name: str) -> str:
         """按名称查询店铺相册，不存在时创建公开相册并返回 ID。"""

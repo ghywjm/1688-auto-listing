@@ -238,6 +238,13 @@ class AiWorkflow:
         job_state = current.state
         if branch_state is BranchState.FAILED and current.state is not JobState.FAILED:
             job_state = transition_job_state(current.state, JobState.FAILED)
+        elif (
+            branch_state is BranchState.SUCCEEDED
+            and current.state is JobState.FAILED
+            and all(state is not BranchState.FAILED for state in branches.values())
+        ):
+            # 远程任务已完成而本地解析曾失败时，修复解析器后允许复用同一远程结果恢复。
+            job_state = transition_job_state(current.state, JobState.WAITING_ATTRIBUTES)
         updated = current.model_copy(
             update={
                 "branches": branches,

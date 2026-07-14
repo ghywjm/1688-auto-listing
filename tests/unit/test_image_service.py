@@ -47,24 +47,78 @@ def test_build_coze_parameters_keeps_formal_field_names() -> None:
 
 
 def test_parse_image_groups_splits_three_contiguous_groups() -> None:
-    """验证字符串计数数组按主图、详情图、SKU 图顺序连续切分。"""
+    """验证字符串计数数组按详情图、主图、SKU 图顺序连续切分。"""
     urls = [f"https://example.com/{index}.jpg" for index in range(1, 7)]
     output = {"image_urls": urls, "image_urls_id": ["2", "3", "1"]}
 
     result = parse_image_groups(output)
 
     assert result.image_urls_id == ["2", "3", "1"]
-    assert result.main_images == urls[:2]
-    assert result.detail_images == urls[2:5]
+    assert result.detail_images == urls[:2]
+    assert result.main_images == urls[2:5]
     assert result.sku_images == urls[5:]
 
 
 def test_parse_image_groups_accepts_double_encoded_coze_json() -> None:
     """验证 Coze 历史记录中可能出现的双层 JSON 字符串可以解析。"""
-    value = {"image_urls": ["https://example.com/1.jpg"], "image_urls_id": ["1", "0", "0"]}
+    value = {"image_urls": ["https://example.com/1.jpg"], "image_urls_id": ["0", "1", "0"]}
     result = parse_image_groups(json.dumps(json.dumps(value)))
 
     assert result.main_images == ["https://example.com/1.jpg"]
+
+
+def test_parse_image_groups_accepts_formal_coze_output_wrapper() -> None:
+    """验证正式 Coze 历史记录的 Output 字符串包装会继续解码为图片结果。"""
+    inner = {
+        "image_urls": [
+            "https://example.com/detail-1.png",
+            "https://example.com/main-1.png",
+            "https://example.com/main-2.png",
+        ],
+        "image_urls_id": ["1", "2", "0"],
+    }
+    output = json.dumps({"node_status": "{}", "Output": json.dumps(inner)})
+
+    result = parse_image_groups(output)
+
+    assert result.detail_images == inner["image_urls"][:1]
+    assert result.main_images == inner["image_urls"][1:]
+
+
+def test_parse_image_groups_splits_by_per_image_labels() -> None:
+    """验证逐图类别标签格式（与 image_urls 一一对应）按前缀分组，不要求固定三元素计数。"""
+    urls = [f"https://example.com/{index}.jpg" for index in range(1, 6)]
+    labels = ["详情图6", "详情图7", "主图1", "详情图11", "SKU图2"]
+    output = {"image_urls": urls, "image_urls_id": labels}
+
+    result = parse_image_groups(output)
+
+    assert result.image_urls_id == labels
+    assert result.detail_images == [urls[0], urls[1], urls[3]]
+    assert result.main_images == [urls[2]]
+    assert result.sku_images == [urls[4]]
+
+
+def test_parse_image_groups_rejects_missing_main_label() -> None:
+    """验证逐图标签里一张主图都没有时报错，而不是把主图当作可选分组。"""
+    output = {
+        "image_urls": ["https://example.com/1.jpg", "https://example.com/2.jpg"],
+        "image_urls_id": ["详情图1", "详情图2"],
+    }
+
+    with pytest.raises(WorkflowOutputError, match="主图"):
+        parse_image_groups(output)
+
+
+def test_parse_image_groups_rejects_unknown_label() -> None:
+    """验证逐图标签出现无法识别的类别前缀时报错，而不是猜测归属。"""
+    output = {
+        "image_urls": ["https://example.com/1.jpg", "https://example.com/2.jpg"],
+        "image_urls_id": ["主图1", "营销图1"],
+    }
+
+    with pytest.raises(WorkflowOutputError, match="无法识别"):
+        parse_image_groups(output)
 
 
 @pytest.mark.parametrize(

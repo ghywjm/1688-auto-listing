@@ -32,7 +32,24 @@ pytest
 Copy-Item inputs/job.example.yaml inputs/TEST-001.yaml
 ```
 
-编辑 `inputs/TEST-001.yaml`，填写类目关键词、Coze 本地图片路径和需要启用的 AI 分支。Token、App Secret 和 Access Token 仍只填写在 `.env`，不要写进任务 YAML。
+编辑 `inputs/TEST-001.yaml`，填写类目关键词、商品信息和需要启用的 AI 分支。Token、App Secret 和 Access Token 仍只填写在 `.env`，不要写进任务 YAML。
+
+Coze 默认通过一个目录批量读取图片。模板中的 `input_directory: ./TEST-001-images` 相对于当前 YAML 所在的 `inputs` 目录解析，因此图片应按下面结构放置：
+
+```text
+inputs/TEST-001-images/
+  main/          # 至少 1 张，递归读取
+  detail_image/  # 至少 1 张，递归读取
+  comimage/      # 至少 1 张，递归读取
+  sku/           # 可选，可为空或不存在
+  moban/         # 必须恰好 1 张
+```
+
+支持 `.jpg`、`.jpeg`、`.png` 和 `.webp`，扩展名不区分大小写。每组会按相对路径稳定排序；零字节文件会在远程提交前被拒绝。`input_directory` 不能与 `main_image`、`detail_image`、`comimage`、`sku_info`、`moban` 手工字段同时填写。确实需要逐张指定时可以删除 `input_directory`，改回这五个手工字段。
+
+百炼标题支持两种图片输入方式。推荐填写 `bailian.input_directory: ./TEST-001-images`：程序会读取该目录的 `main/` 主图，上传到 `.env` 中授权 1688 账号的 `ALIBABA_ALBUM_NAME` 相册，取得公开 HTTP(S) 图片 URL 后自动传给百炼。该操作只创建或复用相册图片，不会创建或发布商品；成功映射保存在 `output/<JOB-ID>/title_image_uploads.json`，相同文件重跑时按 SHA-256 复用，不重复上传。
+
+目录模式需要完整的 1688 App Key、App Secret 和 Access Token。`bailian.input_directory` 不能与 `bailian.image_url` 同时填写。若你已经有可公开访问的商品图 URL，也可以删除 `input_directory`，继续手工填写 `image_url` 数组。
 
 然后只执行一次：
 
@@ -48,7 +65,8 @@ python -m auto_listing.app run --input inputs/TEST-001.yaml
 → 输入候选序号或 category_id
 → 获取实时 Schema 并生成 attributes.yaml
 → 等待人工填写属性文件并按 Enter
-→ 提交一次已启用的 AI 工作流
+→ 百炼分支先将 main 主图上传或复用到 1688 相册，再提交异步标题任务
+→ 提交一次已启用的 Coze 图片工作流
 → 使用同一远程 ID 自动查询状态
 → 初始化 draft.json
 → 启动本地审核服务
@@ -63,7 +81,11 @@ python -m auto_listing.app run `
   --timeout 300
 ```
 
-自动查询不会重复提交百炼或 Coze。命令中断或本地等待超时后，再次执行同一命令会读取 `job.json` 中保存的远程 ID并继续查询。
+自动查询不会重复提交百炼或 Coze。命令中断或本地等待超时后，再次执行同一命令会读取 `job.json` 中保存的远程 ID 并继续查询。百炼目录主图已成功上传时会从 `title_image_uploads.json` 复用 URL；已经存在 Coze 远程 ID、提交响应、提交意图或完成结果时，恢复流程不会重新扫描可能已经移动的原始图片目录。
+
+当百炼或 Coze 返回明确的 `FAILED`、`CANCELLED` 状态时，程序会自动清理该失败分支的远程 ID、提交记录和运行产物；修复对应工作流后再次执行同一命令即可提交新任务。网络中断、Ctrl+C、提交响应丢失等远程状态不确定的情况不会自动清理，避免重复消耗外部工作流额度。
+
+程序会在远程提交前写入 `title/submission_intent.json` 或 `images/submission_intent.json`。如果网络在提交瞬间中断，导致无法确认平台是否已经接受请求，下一次运行会拒绝自动重提，避免重复消耗 Token。此时应先到对应平台确认任务状态，再根据保存的提交产物人工处理，不要直接删除任务目录。
 
 类目确定后，程序会提示真实属性文件路径，例如：
 
@@ -74,6 +96,12 @@ D:\自动上架\1688-auto-listing\output\TEST-001\attributes.yaml
 填写完成后回到终端按 Enter。不要修改其中的 `schema_hash`、`category_id` 和 `scene`。程序生成 `draft.json` 后，后续修改请使用审核页；再次编辑 `attributes.yaml` 不会自动覆盖已经存在的草稿。
 
 `.pytest-tmp` 下的 `job.json`、`draft.json` 和其他文件都是自动测试临时数据，不能作为真实任务输入。真实任务始终保存在 `output/<JOB-ID>/`。
+
+## 运行日志与 Coze 图片资产
+
+每次执行 YAML 任务都会在终端输出带阶段编号的进度，并追加保存到 `output/{job_id}/run.log`。日志会显示当前分支、远程任务 ID 缩写、轮询次数、累计等待时间和失败操作，不会写入 API Key 或访问令牌。
+
+Coze 完成后，程序会立即下载图片到 `output/{job_id}/images/original/`，并生成 `images/local_groups.json`。审核页面优先预览这些本地图片，不依赖可能过期的 Coze 临时 URL。若下载出现 HTTP 404、不是图片或超过 2MB，任务会在“图片资产”阶段停止并写入明确日志；此时应重新生成 Coze 图片，不能继续使用失效 URL。
 
 ## 基础命令
 
@@ -200,7 +228,7 @@ POST http://127.0.0.1:8765/api/jobs/JOB-001/workflows/title/refresh
 
 ### 提交 Coze 图片任务
 
-图片字段填写服务所在电脑可读取的本地路径。四个数组字段会逐文件上传，`moban` 是单个模板图片：
+HTTP 接口仍接受服务所在电脑可读取的手工本地路径。四个数组字段会逐文件上传，`moban` 是单个模板图片：
 
 ```text
 POST http://127.0.0.1:8765/api/jobs/JOB-001/workflows/images/submit
@@ -220,6 +248,8 @@ Content-Type: application/json
 }
 ```
 
+上传完成后，四个 `Array<Image>` 字段会以原生 `[{'file_id': '...'}]` 数组提交给 Coze，`moban` 会以原生 `{'file_id': '...'}` 对象提交，不会再编码成 JSON 字符串。
+
 之后按需查询一次：
 
 ```text
@@ -228,7 +258,12 @@ POST http://127.0.0.1:8765/api/jobs/JOB-001/workflows/images/refresh
 
 这不是把整个程序分三次重新运行。`submit` 和后续一个或多个 `refresh` 都属于同一个 `JOB-001`，远程 ID 已写入 `output/JOB-001/job.json`；关闭后端再启动也会沿用同一 ID，不会重复提交。
 
-Coze 正式结束字段保持为 `image_urls` 和 `image_urls_id`。其中 `image_urls_id` 必须是三个字符串计数，固定表示主图、详情图、SKU 图，例如 `["5", "10", "3"]`。系统会按计数从连续的 `image_urls` 中切分；数量不等、不是三个元素或元素不是字符串时会停止处理，不猜测图片角色。
+Coze 正式结束字段保持为 `image_urls` 和 `image_urls_id`，兼容两种 `image_urls_id` 格式：
+
+1. **三元素字符串计数**（旧格式），固定表示详情图、主图、SKU 图数量，例如 `["10", "5", "3"]`。系统按计数从连续的 `image_urls` 中切分。
+2. **逐图类别标签**（新格式），与 `image_urls` 一一对应，每项以 `详情图`/`主图`/`SKU图` 为前缀（例如 `"详情图6"`），系统按前缀把对应图片归入相应分组。
+
+两种格式的判定依据是数组元素是否带有已知中文前缀：出现任一已知前缀即按逐图标签解析，否则按三元素计数解析。无论哪种格式，主图至少需要 1 张，标签无法识别、计数与 `image_urls` 数量或长度不一致、元素类型不是字符串时都会停止处理，不猜测图片角色。
 
 ### AI 任务产物
 

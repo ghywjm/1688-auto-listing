@@ -20,7 +20,8 @@ ALLOWED_TRANSITIONS: dict[JobState, frozenset[JobState]] = {
         {JobState.READY_FOR_PUBLISH, JobState.DRAFT_REVIEW, JobState.FAILED}
     ),
     JobState.READY_FOR_PUBLISH: frozenset({JobState.DRAFT_REVIEW, JobState.FAILED}),
-    JobState.FAILED: frozenset(),
+    # 仅当已保存远程结果被成功重新解析时，编排器会把失败任务恢复到人工属性阶段。
+    JobState.FAILED: frozenset({JobState.WAITING_ATTRIBUTES}),
 }
 
 

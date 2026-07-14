@@ -49,6 +49,18 @@ class ArtifactStore:
         """将已经序列化且带中文说明的 YAML 原文原子写入。"""
         return self._write_text(job_id, relative_path, text)
 
+    def write_bytes(self, job_id: str, relative_path: str, value: bytes) -> Path:
+        """将图片等二进制任务产物原子写入当前任务目录。"""
+        target = self._resolve_path(job_id, relative_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path = target.with_name(f"{target.name}.tmp")
+        try:
+            temporary_path.write_bytes(value)
+            os.replace(temporary_path, target)
+        finally:
+            temporary_path.unlink(missing_ok=True)
+        return target
+
     def _resolve_path(self, job_id: str, relative_path: str) -> Path:
         """校验任务和相对路径后返回不会逃逸任务目录的绝对路径。"""
         if not SAFE_JOB_ID_PATTERN.fullmatch(job_id):

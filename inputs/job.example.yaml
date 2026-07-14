@@ -2,21 +2,26 @@
 job_id: TEST-001
 
 category:
-  keyword: 保温杯
+  keyword: 遮阳帽
 
 coze:
   enabled: true
-  category: 保温杯
-  main_image:
-    - D:/商品输入/main.jpg
-  detail_image: []
-  parameters: 容量500ml，银色
-  comimage: []
-  sku_info: []
+  # 相对路径以本 YAML 文件所在目录为基准。
+  input_directory: ./TEST-001-images
+  category: 遮阳帽
+  parameters: 颜色：彩虹渐变、蓝色渐变、紫色渐变
   platform: "1688"
-  Product_Name: 不锈钢保温杯
-  filename: cup-001
-  moban: D:/商品输入/template.jpg
+  Product_Name: 新款交叉式空顶遮阳帽
+  filename: hat-001
 
 bailian:
   enabled: false
+  # 启用后从 input_directory/main 自动读取主图并上传到 1688 相册。
+  input_directory: ./TEST-001-images
+  product_info: 遮阳帽
+  current_title: ""
+  task_type: generate
+  max_results: 10
+  top_k: 8
+  candidate_count: 8
+  brand_name: ""

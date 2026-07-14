@@ -18,6 +18,7 @@ from auto_listing.services.payload_validation_service import validate_payload
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.job_store import JobStore
 from auto_listing.storage.upload_store import UploadStore
+from auto_listing.storage.upload_event_store import UploadEventStore
 
 
 class DraftReaderProtocol(Protocol):
@@ -49,6 +50,7 @@ class PayloadWorkflow:
         self.album_client = album_client
         self.http_client = http_client
         self.album_name = album_name
+        self.upload_events = UploadEventStore(artifact_store.root)
 
     def prepare(self, job_id: str) -> PublishPayload:
         """上传缺失图片、生成最终参数并在零错误时推进到可发布准备状态。"""
@@ -69,13 +71,23 @@ class PayloadWorkflow:
         try:
             plan = build_upload_plan(job_id, draft.images, self.http_client)
             self.upload_store.save_plan(plan)
-            references = upload_missing_images(
-                plan,
-                self.album_name,
-                self.album_client,
-                self.upload_store.load_references(job_id),
-                self.http_client,
-            )
+            references = self.upload_store.load_references(job_id)
+            for entry in plan.entries:
+                if entry.sha256 in references:
+                    continue
+                self.upload_events.append(job_id, event="album_upload_started", role=entry.role.value, index=entry.position + 1, file_name=entry.file_name)
+                try:
+                    updated = upload_missing_images(
+                        type(plan)(job_id=plan.job_id, entries=[entry]),
+                        self.album_name, self.album_client, references, self.http_client,
+                    )
+                except Exception as exc:
+                    self.upload_events.append(job_id, event="album_upload_failed", role=entry.role.value, index=entry.position + 1, file_name=entry.file_name, reason=str(exc))
+                    raise
+                references = updated
+                reference = references[entry.sha256]
+                self.upload_store.save_references(job_id, references)
+                self.upload_events.append(job_id, event="album_upload_succeeded", role=entry.role.value, index=entry.position + 1, file_name=entry.file_name, image_id=reference.image_id, image_url=reference.image_url)
             self.upload_store.save_references(job_id, references)
             schema = NormalizedSchema.model_validate(
                 self.artifact_store.read_json(job_id, "schema.normalized.json")

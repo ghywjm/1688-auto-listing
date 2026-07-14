@@ -95,3 +95,7 @@ class PayloadValidationError(AutoListingError):
         self.issues = issues
         messages = [str(getattr(issue, "message", issue)) for issue in issues]
         super().__init__("；".join(messages) or "发布参数校验失败")
+
+
+class PublishUnknownError(AutoListingError):
+    """表示发布未确认或远程写入结果不确定，禁止自动重试。"""

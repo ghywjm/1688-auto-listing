@@ -138,7 +138,7 @@
         <textarea id="sku-images">{{ draft.images.sku_images | join('\n') }}</textarea>
       </div>
       <button type="button" id="save-image-groups">保存图片分组</button>
-      {% for label, images in [('主图', draft.images.main_images), ('详情图', draft.images.detail_images), ('SKU 图', draft.images.sku_images)] %}
+      {% for label, images in [('主图', local_groups.main_images or draft.images.main_images), ('详情图', local_groups.detail_images or draft.images.detail_images), ('SKU 图', local_groups.sku_images or draft.images.sku_images)] %}
       <h3>{{ label }} · {{ images | length }}</h3><div class="image-grid">
         {% for image in images %}<figure><img src="{{ image }}" alt="{{ label }} {{ loop.index }}"><figcaption>{{ loop.index }}</figcaption></figure>
         {% else %}<p class="muted">暂无{{ label }}</p>{% endfor %}

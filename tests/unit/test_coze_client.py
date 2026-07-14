@@ -1,6 +1,5 @@
 """验证 Coze 文件上传、异步提交和运行历史标准化适配器。"""
 
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -60,7 +59,7 @@ def _client() -> tuple[CozeAsyncClient, SimpleNamespace]:
 
 
 def test_upload_parameters_encodes_arrays_and_single_image(tmp_path: Path) -> None:
-    """验证四类数组图片与单图模板按已跑通的 JSON 字符串方式上传。"""
+    """验证四类数组图片与单图模板按 Coze 节点原生类型上传。"""
     names = ["main", "detail", "common", "sku", "template"]
     paths = [tmp_path / f"{name}.jpg" for name in names]
     for path in paths:
@@ -79,11 +78,11 @@ def test_upload_parameters_encodes_arrays_and_single_image(tmp_path: Path) -> No
     )
 
     assert sdk.files.paths == paths
-    assert json.loads(result["main_image"]) == [{"file_id": "file-main"}]
-    assert json.loads(result["detail_image"]) == [{"file_id": "file-detail"}]
-    assert json.loads(result["comimage"]) == [{"file_id": "file-common"}]
-    assert json.loads(result["sku_info"]) == [{"file_id": "file-sku"}]
-    assert json.loads(result["moban"]) == {"file_id": "file-template"}
+    assert result["main_image"] == [{"file_id": "file-main"}]
+    assert result["detail_image"] == [{"file_id": "file-detail"}]
+    assert result["comimage"] == [{"file_id": "file-common"}]
+    assert result["sku_info"] == [{"file_id": "file-sku"}]
+    assert result["moban"] == {"file_id": "file-template"}
     assert result["category"] == "杯子"
 
 

@@ -60,6 +60,22 @@ def test_build_parser_accepts_yaml_run_command() -> None:
     assert args.timeout == 30
 
 
+def test_build_parser_uses_one_hour_timeout_by_default() -> None:
+    """验证 YAML 运行命令默认最多等待一小时。"""
+    args = build_parser().parse_args(["run", "--input", "inputs/job.yaml"])
+
+    assert args.timeout == 3600.0
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "3600.1"])
+def test_build_parser_rejects_timeout_outside_one_hour(value: str) -> None:
+    """验证 YAML 运行命令拒绝非正数和超过一小时的等待时间。"""
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(
+            ["run", "--input", "inputs/job.yaml", "--timeout", value]
+        )
+
+
 def test_create_empty_job_and_show_status(tmp_path: Path) -> None:
     """验证命令处理函数能够创建并重新读取本地任务。"""
     settings = Settings(
@@ -92,10 +108,10 @@ def test_main_create_and_status_print_json(tmp_path: Path, capsys: object) -> No
     assert status_output["state"] == "CREATED"
 
 
-def test_main_run_prepares_yaml_job_before_starting_server(
+def test_main_run_prepares_yaml_job_and_prints_file_continue_instruction(
     tmp_path: Path, monkeypatch: object, capsys: object
 ) -> None:
-    """验证 run 命令先完成交互准备，再启动现有审核服务。"""
+    """验证 run 命令生成可编辑文件并结束，不再自动启动网页服务。"""
     settings = Settings(project_root=tmp_path, _env_file=None)
     calls: list[tuple[object, ...]] = []
 
@@ -123,10 +139,23 @@ def test_main_run_prepares_yaml_job_before_starting_server(
         """记录服务启动顺序而不监听端口。"""
         calls.append(("serve", active_settings, host, port))
 
+    def fake_continue(active_settings: Settings, job_id: str) -> object:
+        """记录文件草稿校验动作并避免依赖真实任务文件。"""
+        calls.append(("continue", active_settings, job_id))
+        return object()
+
+    def fake_prepare(active_settings: Settings, job_id: str) -> object:
+        """记录相册参数准备动作并避免调用外部接口。"""
+        calls.append(("prepare_payload", active_settings, job_id))
+        return object()
+
     monkeypatch.setattr(  # type: ignore[attr-defined]
         "auto_listing.app.run_yaml_job", fake_run_yaml_job, raising=False
     )
     monkeypatch.setattr("auto_listing.app.run_server", fake_run_server)  # type: ignore[attr-defined]
+    monkeypatch.setattr("auto_listing.app.continue_file_job", fake_continue)  # type: ignore[attr-defined]
+    monkeypatch.setattr("auto_listing.app.prepare_file_payload", fake_prepare)  # type: ignore[attr-defined]
+    monkeypatch.setattr("builtins.input", lambda _: "")  # type: ignore[attr-defined]
 
     result = main(
         [
@@ -144,9 +173,10 @@ def test_main_run_prepares_yaml_job_before_starting_server(
     assert result == 0
     assert calls[0][0] == "prepare"
     assert calls[0][2] == Path("inputs/job.yaml")
-    assert calls[1] == ("serve", settings, None, None)
+    assert [call[0] for call in calls] == ["prepare", "continue", "prepare_payload"]
     output = capsys.readouterr().out  # type: ignore[attr-defined]
-    assert "http://127.0.0.1:8765/jobs/TEST-001" in output
+    assert "product_draft.yaml" in output
+    assert "下一步发布命令" in output
 
 
 def test_run_server_uses_settings_defaults(tmp_path: Path, monkeypatch: object) -> None:

@@ -180,8 +180,8 @@ def test_submit_and_refresh_images_persists_three_groups(tmp_path: Path) -> None
             "execute_status": "Success",
             "output": {
                 "image_urls": [
-                    "https://example.com/main.jpg",
                     "https://example.com/detail.jpg",
+                    "https://example.com/main.jpg",
                     "https://example.com/sku.jpg",
                 ],
                 "image_urls_id": ["1", "1", "1"],
@@ -218,3 +218,34 @@ def test_failed_remote_run_marks_branch_and_job_failed(tmp_path: Path) -> None:
     assert record.branches["title"] is BranchState.FAILED
     assert record.state is JobState.FAILED
     assert record.last_error == "标题节点失败"
+
+
+def test_completed_image_refresh_recovers_a_previous_local_parse_failure(tmp_path: Path) -> None:
+    """验证修复本地解析器后可复用同一 Coze 结果恢复任务，不重复提交图片。"""
+    workflow, _, coze = _workflow(tmp_path)
+    workflow.submit_images("JOB-1", _image_input())
+    coze.result = RemoteRunResult(
+        remote_id="exec-1",
+        status=RemoteRunStatus.COMPLETED,
+        raw_response={"output": {"wrong": "shape"}},
+    )
+
+    try:
+        workflow.refresh_images("JOB-1")
+    except Exception:
+        pass
+
+    coze.result = RemoteRunResult(
+        remote_id="exec-1",
+        status=RemoteRunStatus.COMPLETED,
+        raw_response={
+            "output": '{"Output":"{\\"image_urls\\":[\\"https://example.com/main.jpg\\"],\\"image_urls_id\\":[\\"0\\",\\"1\\",\\"0\\"]}"}'
+        },
+    )
+
+    workflow.refresh_images("JOB-1")
+
+    record = workflow.job_store.load("JOB-1")
+    assert record.state is JobState.WAITING_ATTRIBUTES
+    assert record.branches["images"] is BranchState.SUCCEEDED
+    assert workflow.artifact_store.exists("JOB-1", "images/groups.json")

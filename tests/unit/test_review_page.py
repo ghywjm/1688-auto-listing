@@ -151,3 +151,23 @@ def test_review_page_returns_404_for_missing_job(tmp_path: Path) -> None:
     response = client.get("/jobs/MISSING")
 
     assert response.status_code == 404
+
+
+def test_review_page_prefers_persisted_local_images(tmp_path: Path) -> None:
+    """存在本地化图片时，审核页预览必须走受限本地图片路由。"""
+    store = JobStore(tmp_path)
+    store.create("JOB-1")
+    image_path = tmp_path / "JOB-1" / "images" / "original" / "main-01.png"
+    image_path.parent.mkdir(parents=True)
+    image_path.write_bytes(b"image")
+    (tmp_path / "JOB-1" / "images" / "local_groups.json").write_text(
+        '{"main_images": ["images/original/main-01.png"], "detail_images": [], "sku_images": []}',
+        encoding="utf-8",
+    )
+    client = TestClient(create_app(store, draft_workflow=PageDraftWorkflow()))
+
+    response = client.get("/jobs/JOB-1")
+
+    assert response.status_code == 200
+    assert '/jobs/JOB-1/images/main-01.png' in response.text
+    assert client.get('/jobs/JOB-1/images/main-01.png').status_code == 200
