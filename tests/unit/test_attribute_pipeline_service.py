@@ -199,9 +199,5 @@ def test_attribute_pipeline_uses_completed_title_and_image_workflows(
 
     assert draft.title_candidates == ["生成标题"]
     assert draft.selected_title == "生成标题"
-    assert draft.images.main_images == [
-        "https://example.com/generated-main.jpg"
-    ]
-    assert draft.images.detail_images == [
-        "https://example.com/generated-detail.jpg"
-    ]
+    assert draft.images.main_images == ["https://example.com/generated-main.jpg"]
+    assert draft.images.detail_images == ["https://example.com/generated-detail.jpg"]

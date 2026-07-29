@@ -148,9 +148,7 @@ class AttributePipelineService:
             raise DraftValidationError(["Coze 图片工作流尚未完成"])
 
         title_candidates = (
-            reader.load_title_result(task_id).candidates
-            if reader.has_title_result(task_id)
-            else []
+            reader.load_title_result(task_id).candidates if reader.has_title_result(task_id) else []
         )
         if not reader.has_image_groups(task_id):
             return workflow_input, title_candidates

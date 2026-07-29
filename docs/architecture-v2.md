@@ -26,7 +26,7 @@ storage ──┴─ 实现 application/ports，不被领域层反向依赖
 | `application` | 版本化跨进程契约与依赖倒置端口 | 流程编排和平台实现 |
 | `services` | Schema 解析、结果组装、图片校验、Payload 映射 | 任务状态持久化和路由 |
 | `orchestration` | 幂等、恢复、状态推进和发布安全边界 | FastAPI 请求对象 |
-| `adapters` | 1688、聚水潭和属性工作流 HTTP 实现 | 任务生命周期决策 |
+| `adapters` | 百炼、Coze、1688、聚水潭和属性工作流实现 | 任务生命周期决策 |
 | `storage` | SQLite 元数据、JSON 审计产物和原子文件写入 | 业务状态跳转规则 |
 | `web` | HTTP 契约、认证和错误码映射 | 直接实现业务规则 |
 
@@ -37,6 +37,8 @@ storage ──┴─ 实现 application/ports，不被领域层反向依赖
 
 ```text
 CREATED
+  ├─ 百炼标题：提交 → 查询 → 规范化候选
+  ├─ Coze 图片：上传 → 提交 → 查询 → 三类图片
   → CONTEXT_READY
   → WORKFLOWS_RUNNING
   → RESULTS_READY
@@ -49,7 +51,11 @@ CREATED
       └─→ PUBLISH_UNKNOWN
 ```
 
+- 百炼和 Coze 分别通过 `BailianGateway`、`CozeGateway` 隔离供应商 SDK 与 HTTP 契约。
+- 远程提交前先写 `submission_intent.json`；意图存在但提交结果缺失时禁止自动重发。
+- 标题和图片输入、远程 ID、状态、原始响应及规范化结果保存在任务目录，支持进程恢复。
 - 属性工作流输入与输出保存在 `pipeline/*.v1.json`，重复调用必须与已锁定输入一致。
+- 已配置的标题或图片分支未完成时禁止组装草稿，避免静默丢失核心能力。
 - 草稿通过 `revision` 乐观锁保护；属性结果组装成功后由流水线自动确认。
 - 图片只在 `TemporaryImageWorkspace` 中短暂存在，正常和异常路径都会释放。
 - 发布参数由草稿 revision、Schema hash 和 Payload SHA-256 三重绑定。
@@ -62,6 +68,8 @@ CREATED
 output/
   .state/tasks.sqlite3       # 任务元数据、revision、状态事件、保留期限
   <task-id>/
+    title/                   # 百炼输入、提交意图、远程状态和标题候选
+    images/                  # Coze 输入、上传参数、远程状态和图片分组
     pipeline/                # v1 输入与输出契约快照
     draft.json               # 平台无关商品草稿
     schema*.json             # Schema 审计快照
@@ -72,8 +80,9 @@ output/
     publish_*.json           # 发布意图与结果
 ```
 
-SQLite 是任务状态的唯一真相来源；JSON 文件只保存草稿、可恢复业务产物和审计证据。清理
-必须先由数据库筛选已过期任务，再删除经过任务 ID 校验的对应目录。
+SQLite 是顶层任务状态的唯一真相来源；平台远程 ID、分支状态和规范化结果属于可恢复业务
+产物，以 JSON 原子保存。清理必须先由数据库筛选已过期任务，再删除经过任务 ID 校验的
+对应目录。
 
 ## 扩展规则
 

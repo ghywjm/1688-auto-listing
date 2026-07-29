@@ -44,17 +44,13 @@ def test_build_coze_parameters_keeps_formal_field_names() -> None:
 def test_parse_image_groups_accepts_counts_labels_and_wrappers() -> None:
     """计数、逐图标签和 Output 包装均应正确解析。"""
     urls = [f"https://example.com/{index}.jpg" for index in range(1, 7)]
-    counted = parse_image_groups(
-        {"image_urls": urls, "image_urls_id": ["2", "3", "1"]}
-    )
+    counted = parse_image_groups({"image_urls": urls, "image_urls_id": ["2", "3", "1"]})
     assert counted.detail_images == urls[:2]
     assert counted.main_images == urls[2:5]
     assert counted.sku_images == urls[5:]
 
     labels = ["详情图6", "详情图7", "主图1", "详情图11", "SKU图2"]
-    labelled = parse_image_groups(
-        {"image_urls": urls[:5], "image_urls_id": labels}
-    )
+    labelled = parse_image_groups({"image_urls": urls[:5], "image_urls_id": labels})
     assert labelled.detail_images == [urls[0], urls[1], urls[3]]
     assert labelled.main_images == [urls[2]]
     assert labelled.sku_images == [urls[4]]
@@ -69,9 +65,7 @@ def test_parse_image_groups_accepts_counts_labels_and_wrappers() -> None:
             )
         }
     )
-    assert parse_image_groups(wrapped).main_images == [
-        "https://example.com/main.jpg"
-    ]
+    assert parse_image_groups(wrapped).main_images == ["https://example.com/main.jpg"]
 
 
 @pytest.mark.parametrize(

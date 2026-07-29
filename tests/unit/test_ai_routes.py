@@ -106,11 +106,5 @@ def test_ai_routes_report_missing_configuration_and_task(tmp_path: Path) -> None
     unavailable = _client(tmp_path / "unavailable", None)
     missing = _client(tmp_path / "missing", MissingTaskAiWorkflow())
 
-    assert (
-        unavailable.post("/api/jobs/JOB-1/workflows/title/refresh").status_code
-        == 503
-    )
-    assert (
-        missing.post("/api/jobs/UNKNOWN/workflows/title/refresh").status_code
-        == 404
-    )
+    assert unavailable.post("/api/jobs/JOB-1/workflows/title/refresh").status_code == 503
+    assert missing.post("/api/jobs/UNKNOWN/workflows/title/refresh").status_code == 404

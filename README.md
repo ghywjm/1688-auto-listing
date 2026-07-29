@@ -1,13 +1,16 @@
 # 1688 商品自动上架服务
 
-本项目通过版本化属性工作流生成商品草稿，使用 1688 实时 Schema 校验和组装发布参数，
-并在显式确认后执行正式发布。任务状态保存在 SQLite，业务产物按任务隔离保存；不再包含
-YAML 输入、人工编辑等待、本地审核页面、百炼/Coze 专用客户端或历史异步任务状态机。
+本项目通过百炼生成标题、通过 Coze 处理商品图片，再由版本化属性工作流生成商品草稿，
+使用 1688 实时 Schema 校验和组装发布参数，并在显式确认后执行正式发布。任务状态保存
+在 SQLite，远程工作流 ID 和规范化结果按任务隔离保存；不再依赖 YAML、人工编辑等待或
+本地审核页面。
 
 ## 环境要求
 
 - Python 3.11+
 - 可访问的属性工作流 HTTP 端点
+- 生成标题时需要百炼 API Key 与应用 ID
+- 处理图片时需要 Coze Access Token 与 Workflow ID
 - 需要查询 Schema、上传图片或发布时，配置完整的 1688 开放平台凭证
 - 可选：聚水潭开放平台凭证
 
@@ -24,6 +27,10 @@ cp .env.example .env
 AUTO_LISTING_API_KEY=replace-me
 AUTO_LISTING_ATTRIBUTE_WORKFLOW_URL=https://workflow.example.com/attributes
 ATTRIBUTE_WORKFLOW_API_KEY=
+BAILIAN_API_KEY=
+BAILIAN_APP_ID=
+COZE_ACCESS_TOKEN=
+COZE_WORKFLOW_ID=
 ```
 
 1688 能力要求以下三项同时存在，缺少任意一项时服务会拒绝以半配置状态启动：
@@ -61,7 +68,16 @@ Content-Type: application/json
 {"task_id":"JOB-001"}
 ```
 
-随后调用：
+标题和图片工作流保持原有异步接口，提交后按业务调度频率查询一次状态：
+
+```text
+POST /api/jobs/JOB-001/workflows/title/submit
+POST /api/jobs/JOB-001/workflows/title/refresh
+POST /api/jobs/JOB-001/workflows/images/submit
+POST /api/jobs/JOB-001/workflows/images/refresh
+```
+
+两条分支完成后继续调用：
 
 ```text
 POST /api/v2/tasks/JOB-001/attribute-workflow/run
@@ -70,6 +86,10 @@ POST /api/v2/tasks/JOB-001/publish
 GET  /api/v2/tasks/JOB-001
 GET  /api/v2/tasks/JOB-001/events
 ```
+
+百炼标题和 Coze 图片可以独立启用。只要某个分支已经配置，属性流水线就要求该分支完成，
+不会静默退化为商品名或占位图片。Coze 本地输入目录结构、请求字段和状态恢复规则见
+[标题与图片工作流](docs/ai-workflows.md)。
 
 属性接口请求体必须严格符合
 [`AttributeWorkflowInputV1`](src/auto_listing/application/contracts.py)，外部端点响应必须严格
@@ -136,5 +156,6 @@ pytest --cov=auto_listing --cov-report=term-missing --cov-fail-under=80
 
 - [v2 架构与依赖规则](docs/architecture-v2.md)
 - [从旧版迁移到 v2](docs/migration-v2.md)
+- [百炼标题与 Coze 图片工作流](docs/ai-workflows.md)
 - [属性工作流 v1 接入](docs/attribute-workflow-v1.md)
 - [任务与中间产物保留策略](docs/retention-policy.md)

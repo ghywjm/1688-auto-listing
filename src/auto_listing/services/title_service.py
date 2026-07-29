@@ -52,9 +52,7 @@ def parse_title_candidates(raw_text: str) -> TitleResult:
     """兼容 JSON 和纯文本输出，稳定提取并去重标题候选。"""
     parsed_candidates = _extract_json_candidates(raw_text)
     candidates: list[object] = (
-        parsed_candidates
-        if parsed_candidates is not None
-        else list(raw_text.splitlines())
+        parsed_candidates if parsed_candidates is not None else list(raw_text.splitlines())
     )
 
     normalized: list[str] = []

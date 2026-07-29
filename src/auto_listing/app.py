@@ -125,9 +125,7 @@ def build_ai_workflow(
     bailian_api_key = _secret_value(settings.bailian_api_key)
     bailian_app_id = _secret_value(settings.bailian_app_id)
     if bool(bailian_api_key) != bool(bailian_app_id):
-        raise ExternalConfigurationError(
-            "启用百炼标题工作流需要同时配置 API Key 和应用 ID"
-        )
+        raise ExternalConfigurationError("启用百炼标题工作流需要同时配置 API Key 和应用 ID")
 
     coze_token = _secret_value(settings.coze_access_token)
     coze_workflow_id = _secret_value(settings.coze_workflow_id)

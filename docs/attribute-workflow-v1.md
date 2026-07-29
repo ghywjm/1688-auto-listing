@@ -11,6 +11,10 @@ ATTRIBUTE_WORKFLOW_API_KEY=
 并要求响应严格符合 `AttributeWorkflowOutputV1`。未知字段、旧 Schema 摘要、未决属性、
 非法选项和有歧义的销售属性图片绑定都会阻断草稿生成。
 
+如果百炼标题或 Coze 图片已经配置，应用会在调用属性端点前读取对应任务的规范化结果：
+Coze 图片覆盖请求中的占位 `image_result`，百炼候选在草稿组装时写入标题字段。已配置但
+尚未完成的分支会阻断本次属性调用，不会静默退化。
+
 调用顺序：
 
 1. `POST /api/v2/tasks` 创建任务。

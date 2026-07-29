@@ -78,9 +78,7 @@ class CozeAsyncClient:
         try:
             response = self.sdk.workflows.runs.create(**kwargs)
         except Exception as exc:
-            raise ExternalWorkflowError(
-                f"Coze 异步提交失败：{type(exc).__name__}"
-            ) from exc
+            raise ExternalWorkflowError(f"Coze 异步提交失败：{type(exc).__name__}") from exc
         execute_id = str(getattr(response, "execute_id", "") or "").strip()
         if not execute_id:
             raise ExternalWorkflowError("Coze 异步响应缺少 execute_id")
@@ -98,9 +96,7 @@ class CozeAsyncClient:
                 execute_id=execute_id,
             )
         except Exception as exc:
-            raise ExternalWorkflowError(
-                f"Coze 运行历史查询失败：{type(exc).__name__}"
-            ) from exc
+            raise ExternalWorkflowError(f"Coze 运行历史查询失败：{type(exc).__name__}") from exc
         raw_status = getattr(history, "execute_status", "")
         status_text = str(getattr(raw_status, "value", raw_status) or "")
         status_mapping = {

@@ -56,6 +56,7 @@ def test_retrieve_normalizes_remote_status(
     expected: RemoteRunStatus,
 ) -> None:
     """百炼生命周期状态必须映射为统一状态。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         """返回指定远程状态。"""
         assert request.url.path.endswith("/responses/resp-123")
@@ -80,9 +81,7 @@ def test_retrieve_extracts_error_and_never_leaks_api_key() -> None:
     with httpx.Client(
         transport=httpx.MockTransport(lambda request: httpx.Response(200, json=response))
     ) as http_client:
-        result = BailianAsyncClient("secret-key", "app", http_client).retrieve(
-            "resp-123"
-        )
+        result = BailianAsyncClient("secret-key", "app", http_client).retrieve("resp-123")
     assert result.error_message == "节点执行失败"
 
     with httpx.Client(

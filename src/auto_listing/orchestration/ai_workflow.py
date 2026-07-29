@@ -250,9 +250,7 @@ class AiWorkflow:
     ) -> None:
         """已有未知提交意图时禁止自动重发远程任务。"""
         if self.artifact_store.exists(job_id, path):
-            raise ExternalWorkflowError(
-                f"{label}已有提交意图但结果不确定，禁止自动重复提交"
-            )
+            raise ExternalWorkflowError(f"{label}已有提交意图但结果不确定，禁止自动重复提交")
 
     def _write_submission_intent(self, job_id: str, path: str) -> None:
         """在远程写入前保存保守提交意图。"""
@@ -313,9 +311,7 @@ class AiWorkflow:
             return None
         if not self.artifact_store.exists(job_id, status_path):
             raise WorkflowOutputError(f"{normalized_path} 缺少对应状态快照")
-        result = RemoteRunResult.model_validate(
-            self.artifact_store.read_json(job_id, status_path)
-        )
+        result = RemoteRunResult.model_validate(self.artifact_store.read_json(job_id, status_path))
         if result.status is not RemoteRunStatus.COMPLETED:
             raise WorkflowOutputError(f"{normalized_path} 与远程状态不一致")
         return result

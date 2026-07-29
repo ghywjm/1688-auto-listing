@@ -59,10 +59,7 @@ class BailianAsyncClient:
     def _responses_url(self) -> str:
         """构造当前应用的官方 Responses API 地址。"""
         safe_app_id = quote(self.app_id, safe="")
-        return (
-            f"{BAILIAN_API_ROOT}/api/v2/apps/agent/{safe_app_id}"
-            "/compatible-mode/v1/responses"
-        )
+        return f"{BAILIAN_API_ROOT}/api/v2/apps/agent/{safe_app_id}/compatible-mode/v1/responses"
 
     def _request(
         self,
@@ -83,9 +80,7 @@ class BailianAsyncClient:
                 json=json_body,
             )
         except httpx.HTTPError as exc:
-            raise ExternalWorkflowError(
-                f"百炼网络请求失败：{type(exc).__name__}"
-            ) from exc
+            raise ExternalWorkflowError(f"百炼网络请求失败：{type(exc).__name__}") from exc
         if not response.is_success:
             raise ExternalWorkflowError(f"百炼接口返回 HTTP {response.status_code}")
         try:

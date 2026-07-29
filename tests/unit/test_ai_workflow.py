@@ -158,13 +158,7 @@ def test_refresh_title_persists_normalized_result_and_resumes(tmp_path: Path) ->
         raw_response={
             "id": "resp-1",
             "status": "completed",
-            "output": [
-                {
-                    "content": [
-                        {"type": "output_text", "text": '{"titles":["标题甲"]}'}
-                    ]
-                }
-            ],
+            "output": [{"content": [{"type": "output_text", "text": '{"titles":["标题甲"]}'}]}],
         },
     )
 

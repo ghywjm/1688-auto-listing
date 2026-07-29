@@ -64,11 +64,7 @@ def parse_image_groups(output: object) -> ImageGroups:
 
 def _is_label_format(labels: list[str]) -> bool:
     """判断 image_urls_id 是否采用逐图语义标签格式。"""
-    return any(
-        item.startswith(prefix)
-        for item in labels
-        for prefix, _ in _LABEL_PREFIXES
-    )
+    return any(item.startswith(prefix) for item in labels for prefix, _ in _LABEL_PREFIXES)
 
 
 def _split_by_counts(
@@ -100,9 +96,7 @@ def _split_by_labels(
             None,
         )
         if category is None:
-            raise WorkflowOutputError(
-                f"image_urls_id 存在无法识别的图片类别标签：{label}"
-            )
+            raise WorkflowOutputError(f"image_urls_id 存在无法识别的图片类别标签：{label}")
         groups[category].append(url)
     return groups["main"], groups["detail"], groups["sku"]
 
@@ -115,9 +109,7 @@ def _decode_json_layers(output: object) -> object:
             try:
                 value = json.loads(value)
             except json.JSONDecodeError as exc:
-                raise WorkflowOutputError(
-                    f"Coze 图片输出不是有效 JSON：{exc}"
-                ) from exc
+                raise WorkflowOutputError(f"Coze 图片输出不是有效 JSON：{exc}") from exc
             continue
         if isinstance(value, dict) and "image_urls" not in value and "Output" in value:
             value = value["Output"]
