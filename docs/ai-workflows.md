@@ -24,14 +24,15 @@ COZE_WORKFLOW_ID=
 AUTO_LISTING_COZE_BASE_URL=https://api.coze.cn
 AUTO_LISTING_COZE_BOT_ID=
 AUTO_LISTING_COZE_APP_ID=
+AUTO_LISTING_INPUT_DIR=inputs
 ```
 
 百炼和 Coze 可以独立启用，但同一平台的必需配置必须完整。Coze 的 `bot_id` 与 `app_id`
 不能同时配置。密钥只存在于进程配置，不写入任务产物。
 
-## Coze 本地图片目录
+## 本地图片目录
 
-调用图片提交接口前，调用方可使用 `discover_coze_input_images()` 发现下列目录：
+目录提交接口从 `AUTO_LISTING_INPUT_DIR` 下解析安全的相对 `input_ref`，并自动发现：
 
 ```text
 <product>/
@@ -44,6 +45,10 @@ AUTO_LISTING_COZE_APP_ID=
 
 支持 `.jpg`、`.jpeg`、`.png`、`.webp`，递归发现、忽略其他格式并按相对路径稳定排序。
 空文件和缺失的必需分类会在上传前被拒绝。
+
+百炼标题只读取 `main/`。本地主图经 Pillow 校验后，仅在当前请求内存中转换为
+Base64 Data URL；不会上传 1688 相册，也不会把 Base64 写入任务产物或日志。Coze 会把
+目录中的本地图片上传为平台文件对象后再提交工作流。
 
 ## 接口
 
@@ -94,6 +99,40 @@ Content-Type: application/json
 }
 ```
 
+从目录提交百炼标题：
+
+```http
+POST /api/v2/tasks/JOB-001/workflows/title/submit-from-directory
+Content-Type: application/json
+
+{
+  "input_ref": "TEST-001-images",
+  "product_info": "不锈钢保温杯，500ml",
+  "current_title": "",
+  "task_type": "generate",
+  "max_results": 10,
+  "top_k": 8,
+  "candidate_count": 8,
+  "brand_name": ""
+}
+```
+
+从同一目录提交 Coze 图片：
+
+```http
+POST /api/v2/tasks/JOB-001/workflows/images/submit-from-directory
+Content-Type: application/json
+
+{
+  "input_ref": "TEST-001-images",
+  "category": "保温杯",
+  "parameters": "500ml，银色",
+  "platform": "1688",
+  "Product_Name": "不锈钢保温杯",
+  "filename": "cup-001"
+}
+```
+
 查询一次状态：
 
 ```text
@@ -120,6 +159,7 @@ title|images/
 
 - 相同输入重复提交会返回已保存远程 ID，不重复创建平台任务。
 - 已保存输入与新输入不一致时拒绝覆盖。
+- 目录提交的输入快照保存 `input_ref` 和业务字段，不保存 Base64 或机器相关绝对路径。
 - 远程提交前先保存意图；若只有意图而没有远程 ID，结果视为不确定并禁止自动重发。
 - 完成结果经过严格解析后保存，进程重启后继续复用。
 - Coze 输出同时兼容三元素计数和逐图中文标签，至少必须包含一张主图。

@@ -59,7 +59,7 @@ def _get_ai_workflow(request: Request) -> AiWorkflowProtocol:
     return workflow
 
 
-def _raise_http_error(exc: Exception) -> None:
+def raise_ai_workflow_http_error(exc: Exception) -> None:
     """把核心工作流领域错误转换成稳定 HTTP 状态。"""
     if isinstance(exc, TaskNotFoundError):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -92,7 +92,7 @@ def create_ai_router() -> APIRouter:
         except HTTPException:
             raise
         except Exception as exc:
-            _raise_http_error(exc)
+            raise_ai_workflow_http_error(exc)
             raise AssertionError("异常转换函数必须抛出异常") from exc
 
     @router.post("/title/refresh", response_model=RemoteRunResult)
@@ -103,7 +103,7 @@ def create_ai_router() -> APIRouter:
         except HTTPException:
             raise
         except Exception as exc:
-            _raise_http_error(exc)
+            raise_ai_workflow_http_error(exc)
             raise AssertionError("异常转换函数必须抛出异常") from exc
 
     @router.post("/images/submit", response_model=RemoteRunResult)
@@ -118,7 +118,7 @@ def create_ai_router() -> APIRouter:
         except HTTPException:
             raise
         except Exception as exc:
-            _raise_http_error(exc)
+            raise_ai_workflow_http_error(exc)
             raise AssertionError("异常转换函数必须抛出异常") from exc
 
     @router.post("/images/refresh", response_model=RemoteRunResult)
@@ -129,7 +129,7 @@ def create_ai_router() -> APIRouter:
         except HTTPException:
             raise
         except Exception as exc:
-            _raise_http_error(exc)
+            raise_ai_workflow_http_error(exc)
             raise AssertionError("异常转换函数必须抛出异常") from exc
 
     return router

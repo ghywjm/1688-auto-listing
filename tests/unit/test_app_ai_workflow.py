@@ -6,7 +6,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from auto_listing.app import build_ai_workflow
+from auto_listing.app import build_ai_workflow, build_directory_ai_workflow
 from auto_listing.config import Settings
 from auto_listing.domain.errors import ExternalConfigurationError
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
@@ -63,3 +63,26 @@ def test_build_ai_workflow_enables_bailian_independently(tmp_path: Path) -> None
     assert workflow is not None
     assert workflow.bailian_client is not None
     assert workflow.coze_client is None
+
+
+def test_build_directory_ai_workflow_returns_none_without_ai_workflow(
+    tmp_path: Path,
+) -> None:
+    """未启用任何 AI 平台时不应装配无效目录入口。"""
+    settings = _settings(tmp_path)
+
+    assert build_directory_ai_workflow(settings, None) is None
+
+
+def test_build_directory_ai_workflow_uses_resolved_input_root(
+    tmp_path: Path,
+) -> None:
+    """目录适配层必须受配置解析后的项目内输入根目录约束。"""
+    settings = _settings(tmp_path, input_dir=Path("workflow-inputs"))
+    target = object()
+
+    workflow = build_directory_ai_workflow(settings, target)
+
+    assert workflow is not None
+    assert workflow.ai_workflow is target
+    assert workflow.input_resolver.root == tmp_path / "workflow-inputs"

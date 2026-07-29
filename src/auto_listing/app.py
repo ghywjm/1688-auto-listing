@@ -24,6 +24,7 @@ from auto_listing.domain.errors import AutoListingError, ExternalConfigurationEr
 from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.orchestration.ai_workflow import AiWorkflow
+from auto_listing.orchestration.directory_ai_workflow import DirectoryAiWorkflow
 from auto_listing.orchestration.payload_workflow import PayloadWorkflow
 from auto_listing.orchestration.publish_workflow import PublishWorkflow
 from auto_listing.services.category_service import CategoryService
@@ -164,6 +165,16 @@ def build_ai_workflow(
     )
 
 
+def build_directory_ai_workflow(
+    settings: Settings,
+    ai_workflow: AiWorkflow | None,
+) -> DirectoryAiWorkflow | None:
+    """在任一 AI 分支启用时装配受限本地目录输入适配层。"""
+    if ai_workflow is None:
+        return None
+    return DirectoryAiWorkflow(ai_workflow, settings.resolved_input_dir)
+
+
 def build_attribute_pipeline(
     settings: Settings,
     task_repository: SQLiteTaskRepository,
@@ -259,6 +270,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         app = create_app(
             task_repository=task_repository,
             ai_workflow=ai_workflow,
+            directory_ai_workflow=build_directory_ai_workflow(settings, ai_workflow),
             payload_workflow=build_payload_workflow(
                 settings,
                 task_repository,

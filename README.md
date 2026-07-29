@@ -31,6 +31,7 @@ BAILIAN_API_KEY=
 BAILIAN_APP_ID=
 COZE_ACCESS_TOKEN=
 COZE_WORKFLOW_ID=
+AUTO_LISTING_INPUT_DIR=inputs
 ```
 
 1688 能力要求以下三项同时存在，缺少任意一项时服务会拒绝以半配置状态启动：
@@ -76,6 +77,17 @@ POST /api/jobs/JOB-001/workflows/title/refresh
 POST /api/jobs/JOB-001/workflows/images/submit
 POST /api/jobs/JOB-001/workflows/images/refresh
 ```
+
+如果图片位于服务端项目内的输入目录，可让服务自动扫描文件；调用方只传相对于
+`AUTO_LISTING_INPUT_DIR` 的安全引用：
+
+```text
+POST /api/v2/tasks/JOB-001/workflows/title/submit-from-directory
+POST /api/v2/tasks/JOB-001/workflows/images/submit-from-directory
+```
+
+百炼主图只在请求内存中编码为 Base64 Data URL，不上传 1688 相册，也不会把 Base64
+写入任务产物。Coze 继续通过官方文件接口上传目录图片。
 
 两条分支完成后继续调用：
 
