@@ -12,6 +12,7 @@ coverage.xml
 .DS_Store
 .idea/
 .vscode/
+.worktrees/
 logs/
 output/*
 !output/.gitkeep
