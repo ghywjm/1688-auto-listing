@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from datetime import UTC, datetime
 
 import httpx
@@ -9,6 +10,7 @@ import httpx
 from auto_listing.application.ports import (
     ArtifactRepository,
     DraftWorkflowReader,
+    ImageWorkspaceFactory,
     JobStateRepository,
     ListingMapper,
     SchemaAlbumGateway,
@@ -48,6 +50,7 @@ class PayloadWorkflow:
         upload_store: UploadRepository,
         upload_events: UploadEventRepository,
         listing_mapper: ListingMapper,
+        image_workspace_factory: ImageWorkspaceFactory,
         album_client: SchemaAlbumGateway,
         http_client: httpx.Client,
         album_name: str,
@@ -59,6 +62,7 @@ class PayloadWorkflow:
         self.upload_store = upload_store
         self.upload_events = upload_events
         self.listing_mapper = listing_mapper
+        self.image_workspace_factory = image_workspace_factory
         self.album_client = album_client
         self.http_client = http_client
         self.album_name = album_name
@@ -79,13 +83,17 @@ class PayloadWorkflow:
         record = self.job_store.load(job_id)
         if record.state is JobState.DRAFT_REVIEW:
             self._save_job_state(record, JobState.ASSET_PREPARING, BranchState.RUNNING)
+        workspace_stack = ExitStack()
         try:
-            local_images = None
+            workspace = workspace_stack.enter_context(self.image_workspace_factory())
             if self.artifact_store.exists(job_id, "images/local_groups.json"):
                 local_images = DraftImages.model_validate(
                     self.artifact_store.read_json(job_id, "images/local_groups.json")
                 )
-            local_root = self.artifact_store.root / job_id
+                local_root = self.artifact_store.root / job_id
+            else:
+                local_images = workspace.localize(draft.images)
+                local_root = workspace.root
             plan = build_upload_plan(
                 job_id,
                 draft.images,
@@ -181,6 +189,8 @@ class PayloadWorkflow:
             if latest.state is JobState.ASSET_PREPARING:
                 self._save_job_state(latest, JobState.ASSET_PREPARING, BranchState.FAILED)
             raise
+        finally:
+            workspace_stack.close()
 
     def _refresh_dynamic_schema(
         self,

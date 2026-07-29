@@ -20,6 +20,7 @@ from auto_listing.storage.job_store import JobStore
 from auto_listing.storage.upload_store import UploadStore
 from auto_listing.storage.upload_event_store import UploadEventStore
 from auto_listing.services.schema_service import parse_schema
+from auto_listing.services.temporary_image_workspace import TemporaryImageWorkspace
 
 
 class FakeDraftWorkflow:
@@ -98,6 +99,11 @@ def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path:
             "schema_hash": "a" * 64,
         },
     )
+    http_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, content=b"image", headers={"content-type": "image/jpeg"})
+        )
+    )
     workflow = PayloadWorkflow(
         jobs,
         FakeDraftWorkflow(),
@@ -105,14 +111,9 @@ def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path:
         UploadStore(tmp_path),
         UploadEventStore(tmp_path),
         AlibabaListingMapper(),
+        lambda: TemporaryImageWorkspace(http_client, base_directory=tmp_path),
         FakeAlbumClient(),
-        httpx.Client(
-            transport=httpx.MockTransport(
-                lambda _: httpx.Response(
-                    200, content=b"image", headers={"content-type": "image/jpeg"}
-                )
-            )
-        ),
+        http_client,
         "自动上架",
     )
 
@@ -128,6 +129,7 @@ def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path:
     assert manifest.draft_revision == 0
     assert manifest.schema_hash == "a" * 64
     assert manifest.payload_sha256 == compute_payload_sha256(payload)
+    assert list(tmp_path.glob("auto-listing-images-*")) == []
 
 
 def test_prepare_uses_current_values_to_refresh_sub_schema(tmp_path: Path) -> None:
@@ -151,6 +153,11 @@ def test_prepare_uses_current_values_to_refresh_sub_schema(tmp_path: Path) -> No
     artifacts.write_json("JOB-1", "schema.raw.json", raw_schema)
     artifacts.write_json("JOB-1", "schema.normalized.json", normalized.model_dump(mode="json"))
     client = DynamicSchemaClient()
+    http_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, content=b"image", headers={"content-type": "image/jpeg"})
+        )
+    )
     workflow = PayloadWorkflow(
         jobs,
         FakeDraftWorkflow(),
@@ -158,14 +165,9 @@ def test_prepare_uses_current_values_to_refresh_sub_schema(tmp_path: Path) -> No
         UploadStore(tmp_path),
         UploadEventStore(tmp_path),
         AlibabaListingMapper(),
+        lambda: TemporaryImageWorkspace(http_client, base_directory=tmp_path),
         client,
-        httpx.Client(
-            transport=httpx.MockTransport(
-                lambda _: httpx.Response(
-                    200, content=b"image", headers={"content-type": "image/jpeg"}
-                )
-            )
-        ),
+        http_client,
         "自动上架",
     )
 
@@ -175,3 +177,4 @@ def test_prepare_uses_current_values_to_refresh_sub_schema(tmp_path: Path) -> No
     assert client.sub_requests
     assert set(client.sub_requests[0]) == {"global", "data"}
     assert artifacts.exists("JOB-1", "schema.resolved.normalized.json")
+    assert list(tmp_path.glob("auto-listing-images-*")) == []

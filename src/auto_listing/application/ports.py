@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Protocol
+from types import TracebackType
+from typing import Protocol, Self
 
 from auto_listing.application.contracts import (
     AttributeWorkflowInputV1,
     AttributeWorkflowOutputV1,
 )
 from auto_listing.domain.ai_workflows import RemoteRunResult
-from auto_listing.domain.draft import ProductDraft
+from auto_listing.domain.draft import DraftImages, ProductDraft
 from auto_listing.domain.models import JobRecord
 from auto_listing.domain.marketplace import NormalizedSchema
 from auto_listing.domain.payload import (
@@ -285,3 +286,32 @@ class ListingMapper(Protocol):
     ) -> PublishPayload:
         """把已验证草稿和相册引用映射为发布参数。"""
         ...
+
+
+class ImageWorkspace(Protocol):
+    """声明单轮图片本地化和生命周期清理能力。"""
+
+    @property
+    def root(self) -> Path:
+        """返回当前作用域内的本地图片根目录。"""
+        ...
+
+    def __enter__(self) -> Self:
+        """进入本轮图片工作区。"""
+        ...
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """退出并释放本轮图片工作区。"""
+        ...
+
+    def localize(self, images: DraftImages) -> DraftImages:
+        """把远程图片下载为当前工作区内的相对路径。"""
+        ...
+
+
+ImageWorkspaceFactory = Callable[[], ImageWorkspace]

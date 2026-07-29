@@ -10,9 +10,9 @@ from PIL import Image
 from auto_listing.domain.draft import DraftImages
 from auto_listing.domain.errors import AssetValidationError
 from auto_listing.services.image_persistence_service import (
-    _fit_image_to_limit,
     persist_image_groups,
 )
+from auto_listing.services.image_processing_service import fit_image_to_limit
 from auto_listing.storage.artifact_store import ArtifactStore
 
 
@@ -77,7 +77,7 @@ def test_fit_image_to_limit_compresses_oversized_image_to_jpeg() -> None:
     image.save(buffer, format="PNG")
     assert len(buffer.getvalue()) > 2 * 1024 * 1024
 
-    result, suffix, details = _fit_image_to_limit(buffer.getvalue())
+    result, suffix, details = fit_image_to_limit(buffer.getvalue())
 
     assert suffix == ".jpg"
     assert len(result) <= 2 * 1024 * 1024
