@@ -137,6 +137,9 @@ http://127.0.0.1:4060/api/jobs/JOB-001
 启动服务前必须在 `.env` 设置 `AUTO_LISTING_API_KEY`。API 请求使用
 `Authorization: Bearer <key>` 或 `X-API-Key: <key>`；审核页面可使用浏览器 HTTP Basic，用户名固定为 `api`、密码为该 Key。服务已关闭 `/docs` 和 `/openapi.json`。通过 cpolar 暴露服务时无需额外配置 Host 白名单，但必须妥善保管 API Key。
 
+新流水线使用 `/api/v2/tasks` 结构化接口和 SQLite 状态仓储；任务、状态事件及目录产物的
+默认保留期限与安全清理方式见 [任务与中间产物保留策略](docs/retention-policy.md)。
+
 百炼按关键词直接获取 1688 叶子类目时使用无状态接口，不需要提前创建本地任务：
 
 ```http

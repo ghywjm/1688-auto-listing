@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
 from pathlib import Path, PureWindowsPath
 
@@ -60,6 +61,19 @@ class ArtifactStore:
         finally:
             temporary_path.unlink(missing_ok=True)
         return target
+
+    def delete_task_artifacts(self, job_id: str) -> None:
+        """安全删除一个任务目录；目录不存在时保持幂等。"""
+        if not SAFE_JOB_ID_PATTERN.fullmatch(job_id):
+            raise InvalidJobIdError("任务标识只能包含英文字母、数字、短横线和下划线")
+        task_directory = self.root / job_id
+        if task_directory.is_symlink():
+            raise ArtifactPathError("任务目录不能是符号链接")
+        resolved = task_directory.resolve()
+        if not resolved.is_relative_to(self.root):
+            raise ArtifactPathError("任务目录不能逃逸输出根目录")
+        if resolved.is_dir():
+            shutil.rmtree(resolved)
 
     def _resolve_path(self, job_id: str, relative_path: str) -> Path:
         """校验任务和相对路径后返回不会逃逸任务目录的绝对路径。"""

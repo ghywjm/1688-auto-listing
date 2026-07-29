@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from datetime import datetime
 from pathlib import Path
 from types import TracebackType
 from typing import Protocol, Self
@@ -77,7 +78,15 @@ class DraftWorkflowReader(Protocol):
         ...
 
 
-class ArtifactRepository(Protocol):
+class TaskArtifactCleaner(Protocol):
+    """声明按任务删除文件产物的最小能力。"""
+
+    def delete_task_artifacts(self, job_id: str) -> None:
+        """删除一个已确认过期任务的全部文件产物。"""
+        ...
+
+
+class ArtifactRepository(TaskArtifactCleaner, Protocol):
     """声明编排层读写非结构化审计产物所需的最小能力。"""
 
     root: Path
@@ -253,7 +262,19 @@ class AttributeWorkflowGateway(Protocol):
         ...
 
 
-class TaskRepository(Protocol):
+class ExpiredTaskRepository(Protocol):
+    """声明过期任务枚举与条件删除的最小维护能力。"""
+
+    def list_expired(self, now: datetime, *, limit: int = 100) -> list[ListingTask]:
+        """读取截止指定时刻可安全清理的任务。"""
+        ...
+
+    def delete_expired(self, task_id: str, now: datetime) -> bool:
+        """仅在任务仍已过期且非发布保护状态时删除。"""
+        ...
+
+
+class TaskRepository(ExpiredTaskRepository, Protocol):
     """声明新流水线任务的创建、CAS 保存和状态事件读取能力。"""
 
     def create(self, task_id: str) -> ListingTask:

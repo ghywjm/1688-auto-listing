@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,6 +15,7 @@ from auto_listing.domain.errors import (
     TaskAlreadyExistsError,
     TaskNotFoundError,
 )
+from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.domain.task import (
     ListingTask,
     TaskState,
@@ -24,14 +26,23 @@ from auto_listing.domain.task import (
 
 SAFE_TASK_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 SCHEMA_VERSION = 1
+PROTECTED_CLEANUP_STATES = (TaskState.PUBLISHING, TaskState.PUBLISH_UNKNOWN)
 
 
 class SQLiteTaskRepository:
     """以短连接事务提供可跨进程恢复的任务状态仓储。"""
 
-    def __init__(self, database_path: Path) -> None:
+    def __init__(
+        self,
+        database_path: Path,
+        *,
+        retention_policy: TaskRetentionPolicy | None = None,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
         """初始化数据库目录、WAL 模式和第一版表结构。"""
         self.database_path = Path(database_path).resolve()
+        self.retention_policy = retention_policy or TaskRetentionPolicy()
+        self.clock = clock or (lambda: datetime.now(UTC))
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
@@ -45,7 +56,8 @@ class SQLiteTaskRepository:
     def create(self, task_id: str) -> ListingTask:
         """创建任务并在同一事务写入 CREATED 初始事件。"""
         self._validate_task_id(task_id)
-        task = create_listing_task(task_id)
+        task = create_listing_task(task_id, self._utc_datetime(self.clock()))
+        task = self.retention_policy.apply(task, now=task.created_at)
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -108,13 +120,15 @@ class SQLiteTaskRepository:
                 )
             if task.state is not current.state:
                 transition_task_state(current.state, task.state)
+            saved_at = self._utc_datetime(self.clock())
             updated = task.model_copy(
                 update={
                     "revision": current.revision + 1,
                     "created_at": current.created_at,
-                    "updated_at": datetime.now(UTC),
+                    "updated_at": saved_at,
                 }
             )
+            updated = self.retention_policy.apply(updated, now=saved_at)
             cursor = connection.execute(
                 """
                 UPDATE listing_tasks
@@ -181,6 +195,54 @@ class SQLiteTaskRepository:
             for row in rows
         ]
 
+    def list_expired(self, now: datetime, *, limit: int = 100) -> list[ListingTask]:
+        """按最早截止时间读取可清理任务，并排除发布保护状态。"""
+        if not 1 <= limit <= 1000:
+            raise ValueError("清理批次大小必须在 1 到 1000 之间")
+        cutoff = self._utc_text(now)
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                """
+                SELECT *
+                FROM listing_tasks
+                WHERE retention_until IS NOT NULL
+                  AND retention_until <= ?
+                  AND state NOT IN (?, ?)
+                ORDER BY retention_until, task_id
+                LIMIT ?
+                """,
+                (
+                    cutoff,
+                    PROTECTED_CLEANUP_STATES[0].value,
+                    PROTECTED_CLEANUP_STATES[1].value,
+                    limit,
+                ),
+            ).fetchall()
+        return [self._task_from_row(row) for row in rows]
+
+    def delete_expired(self, task_id: str, now: datetime) -> bool:
+        """原子删除仍满足期限且非发布保护状态的任务。"""
+        self._validate_task_id(task_id)
+        cutoff = self._utc_text(now)
+        with closing(self._connect()) as connection:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    DELETE FROM listing_tasks
+                    WHERE task_id = ?
+                      AND retention_until IS NOT NULL
+                      AND retention_until <= ?
+                      AND state NOT IN (?, ?)
+                    """,
+                    (
+                        task_id,
+                        cutoff,
+                        PROTECTED_CLEANUP_STATES[0].value,
+                        PROTECTED_CLEANUP_STATES[1].value,
+                    ),
+                )
+        return cursor.rowcount == 1
+
     def _initialize(self) -> None:
         """幂等创建 schema v1，并启用外键和 WAL。"""
         with closing(self._connect()) as connection:
@@ -217,6 +279,10 @@ class SQLiteTaskRepository:
                 connection.execute(
                     "CREATE INDEX IF NOT EXISTS idx_task_state_events_task "
                     "ON task_state_events(task_id, event_id)"
+                )
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_listing_tasks_retention "
+                    "ON listing_tasks(retention_until, state)"
                 )
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -293,3 +359,15 @@ class SQLiteTaskRepository:
         """拒绝可能造成日志、路径或跨系统主键歧义的任务标识。"""
         if not SAFE_TASK_ID_PATTERN.fullmatch(task_id):
             raise InvalidJobIdError("任务标识只能包含英文字母、数字、短横线和下划线")
+
+    @staticmethod
+    def _utc_text(value: datetime) -> str:
+        """将带时区时间归一化为可安全字典序比较的 UTC 文本。"""
+        return SQLiteTaskRepository._utc_datetime(value).isoformat()
+
+    @staticmethod
+    def _utc_datetime(value: datetime) -> datetime:
+        """校验并把任务时间归一化为 UTC。"""
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("任务时间必须包含时区")
+        return value.astimezone(UTC)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -20,6 +21,7 @@ from auto_listing.domain.errors import AutoListingError, ExternalConfigurationEr
 from auto_listing.domain.job_input import load_job_input
 from auto_listing.domain.models import JobRecord
 from auto_listing.domain.draft import ProductDraft
+from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.orchestration.category_workflow import CategoryWorkflow
 from auto_listing.orchestration.ai_workflow import AiWorkflow
 from auto_listing.orchestration.draft_workflow import DraftWorkflow
@@ -30,9 +32,11 @@ from auto_listing.services.category_service import CategoryService
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.job_store import JobStore
 from auto_listing.storage.draft_store import DraftStore
+from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 from auto_listing.storage.upload_store import UploadStore
 from auto_listing.storage.upload_event_store import UploadEventStore
 from auto_listing.services.file_draft_service import apply_editable_draft_document
+from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.services.temporary_image_workspace import TemporaryImageWorkspace
 from auto_listing.services.title_image_asset_service import TitleImageAssetService
 from auto_listing.web.server import create_app
@@ -396,6 +400,18 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             draft_workflow,
             http_client,
         )
+        task_repository = SQLiteTaskRepository(
+            settings.resolved_task_database,
+            retention_policy=TaskRetentionPolicy(
+                active_ttl=timedelta(days=settings.task_active_retention_days),
+                published_ttl=timedelta(days=settings.task_published_retention_days),
+                rejected_ttl=timedelta(days=settings.task_rejected_retention_days),
+            ),
+        )
+        task_cleanup_service = TaskCleanupService(
+            task_repository,
+            ArtifactStore(settings.resolved_output_dir),
+        )
         app = create_app(
             job_store,
             category_workflow=category_workflow,
@@ -411,6 +427,8 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
                 if category_workflow is not None
                 else None
             ),
+            task_repository=task_repository,
+            task_cleanup_service=task_cleanup_service,
             api_key=api_key,
             max_request_body_bytes=settings.max_request_body_bytes,
         )

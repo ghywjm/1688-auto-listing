@@ -6,6 +6,8 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from auto_listing.storage.job_store import JobStore
+from auto_listing.application.ports import TaskRepository
+from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.web.ai_routes import AiWorkflowProtocol, create_ai_router
 from auto_listing.web.draft_routes import DraftWorkflowProtocol, create_draft_router
 from auto_listing.web.payload_routes import PayloadWorkflowProtocol, create_payload_router
@@ -16,6 +18,7 @@ from auto_listing.web.category_routes import (
 )
 from auto_listing.web.routes import create_api_router
 from auto_listing.web.security import ApiKeyMiddleware, SecurityHeadersMiddleware
+from auto_listing.web.task_v2_routes import create_task_v2_router
 from auto_listing.web.workflow_routes import (
     WorkflowCategoryServiceProtocol,
     create_workflow_router,
@@ -39,6 +42,8 @@ def create_app(
     workflow_category_service: WorkflowCategoryServiceProtocol | None = None,
     workflow_jushuitan_sku_service: WorkflowJushuitanSkuServiceProtocol | None = None,
     workflow_logistics_service: WorkflowLogisticsServiceProtocol | None = None,
+    task_repository: TaskRepository | None = None,
+    task_cleanup_service: TaskCleanupService | None = None,
     api_key: str | None = None,
     max_request_body_bytes: int = 2 * 1024 * 1024,
 ) -> FastAPI:
@@ -57,6 +62,8 @@ def create_app(
     app.state.workflow_category_service = workflow_category_service
     app.state.workflow_jushuitan_sku_service = workflow_jushuitan_sku_service
     app.state.workflow_logistics_service = workflow_logistics_service
+    app.state.task_repository = task_repository
+    app.state.task_cleanup_service = task_cleanup_service
     app.include_router(create_api_router())
     app.include_router(create_category_router())
     app.include_router(create_ai_router())
@@ -66,6 +73,7 @@ def create_app(
     app.include_router(create_workflow_router())
     app.include_router(create_jushuitan_workflow_router())
     app.include_router(create_logistics_workflow_router())
+    app.include_router(create_task_v2_router())
     static_directory = Path(__file__).resolve().parents[1] / "static"
     app.mount("/static", StaticFiles(directory=static_directory), name="static")
     app.add_middleware(SecurityHeadersMiddleware)

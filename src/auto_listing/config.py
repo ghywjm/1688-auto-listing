@@ -32,6 +32,9 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("AUTO_LISTING_API_KEY"),
     )
     max_request_body_bytes: int = Field(default=2 * 1024 * 1024, ge=1, le=20 * 1024 * 1024)
+    task_active_retention_days: int = Field(default=7, ge=1, le=365)
+    task_published_retention_days: int = Field(default=30, ge=1, le=3650)
+    task_rejected_retention_days: int = Field(default=14, ge=1, le=3650)
 
     bailian_api_key: SecretStr | None = Field(
         default=None,
@@ -108,3 +111,8 @@ class Settings(BaseSettings):
         if not resolved.is_relative_to(project_root):
             raise ValueError("任务输出目录必须位于当前项目根目录内")
         return resolved
+
+    @property
+    def resolved_task_database(self) -> Path:
+        """返回新流水线独立于任务产物目录的 SQLite 路径。"""
+        return self.resolved_output_dir / ".state" / "tasks.sqlite3"
