@@ -1,0 +1,249 @@
+"""集中声明应用编排依赖的存储与外部系统端口。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Protocol
+
+from auto_listing.application.contracts import (
+    AttributeWorkflowInputV1,
+    AttributeWorkflowOutputV1,
+)
+from auto_listing.domain.ai_workflows import RemoteRunResult
+from auto_listing.domain.draft import ProductDraft
+from auto_listing.domain.models import JobRecord
+from auto_listing.domain.payload import (
+    PayloadValidationIssue,
+    PreparedPayloadManifest,
+    PublishPayload,
+    UploadPlan,
+    UploadedImageReference,
+)
+
+
+class JobStateRepository(Protocol):
+    """声明任务聚合的读取和乐观锁保存能力。"""
+
+    def load(self, job_id: str) -> JobRecord:
+        """读取任务。"""
+        ...
+
+    def save(self, record: JobRecord, expected_revision: int) -> JobRecord:
+        """按期望版本保存任务。"""
+        ...
+
+
+class JobRepository(JobStateRepository, Protocol):
+    """声明任务容器创建和恢复能力。"""
+
+    def create(self, job_id: str) -> JobRecord:
+        """创建任务。"""
+        ...
+
+    def restore_missing_record(self, job_id: str) -> JobRecord:
+        """从既有任务容器恢复缺失记录。"""
+        ...
+
+
+class DraftReaderRepository(Protocol):
+    """声明读取当前内部商品草稿的能力。"""
+
+    def load(self, job_id: str) -> ProductDraft:
+        """读取草稿。"""
+        ...
+
+
+class DraftRepository(DraftReaderRepository, Protocol):
+    """声明内部商品草稿的创建和乐观锁保存能力。"""
+
+    def create(self, draft: ProductDraft) -> ProductDraft:
+        """创建草稿。"""
+        ...
+
+    def save(self, draft: ProductDraft, expected_revision: int) -> ProductDraft:
+        """按期望版本保存草稿。"""
+        ...
+
+
+class DraftWorkflowReader(Protocol):
+    """声明 Payload 用例读取已组装草稿的能力。"""
+
+    def get(self, job_id: str) -> ProductDraft:
+        """读取内部商品草稿。"""
+        ...
+
+
+class ArtifactRepository(Protocol):
+    """声明编排层读写非结构化审计产物所需的最小能力。"""
+
+    root: Path
+
+    def write_json(self, job_id: str, relative_path: str, value: object) -> Path:
+        """写入 JSON 产物。"""
+        ...
+
+    def read_json(self, job_id: str, relative_path: str) -> object:
+        """读取 JSON 产物。"""
+        ...
+
+    def read_yaml(self, job_id: str, relative_path: str) -> object:
+        """读取 YAML 产物。"""
+        ...
+
+    def write_yaml(self, job_id: str, relative_path: str, text: str) -> Path:
+        """写入 YAML 产物。"""
+        ...
+
+    def write_bytes(self, job_id: str, relative_path: str, value: bytes) -> Path:
+        """写入二进制产物。"""
+        ...
+
+    def exists(self, job_id: str, relative_path: str) -> bool:
+        """判断产物是否存在。"""
+        ...
+
+
+class UploadRepository(Protocol):
+    """声明图片上传和发布参数结构化产物的持久化能力。"""
+
+    def save_plan(self, plan: UploadPlan) -> None:
+        """保存上传计划。"""
+        ...
+
+    def load_plan(self, job_id: str) -> UploadPlan:
+        """读取上传计划。"""
+        ...
+
+    def save_references(
+        self,
+        job_id: str,
+        references: dict[str, UploadedImageReference],
+    ) -> None:
+        """保存相册引用。"""
+        ...
+
+    def load_references(self, job_id: str) -> dict[str, UploadedImageReference]:
+        """读取相册引用。"""
+        ...
+
+    def save_payload(self, job_id: str, payload: PublishPayload) -> None:
+        """保存发布参数。"""
+        ...
+
+    def load_payload(self, job_id: str) -> PublishPayload:
+        """读取发布参数。"""
+        ...
+
+    def save_manifest(self, manifest: PreparedPayloadManifest) -> None:
+        """保存发布清单。"""
+        ...
+
+    def load_manifest(self, job_id: str) -> PreparedPayloadManifest:
+        """读取发布清单。"""
+        ...
+
+    def save_validation(self, job_id: str, issues: list[PayloadValidationIssue]) -> None:
+        """保存参数校验结果。"""
+        ...
+
+    def load_validation(self, job_id: str) -> list[PayloadValidationIssue]:
+        """读取参数校验结果。"""
+        ...
+
+
+class UploadEventRepository(Protocol):
+    """声明追加图片上传审计事件的能力。"""
+
+    def append(
+        self,
+        job_id: str,
+        *,
+        event: str,
+        role: str,
+        index: int,
+        **details: object,
+    ) -> None:
+        """追加一条上传事件。"""
+        ...
+
+
+class BailianGateway(Protocol):
+    """声明标题编排使用的百炼异步能力。"""
+
+    def submit(self, prompt: str, biz_params: dict[str, object]) -> RemoteRunResult:
+        """提交百炼任务。"""
+        ...
+
+    def retrieve(self, task_id: str) -> RemoteRunResult:
+        """查询百炼任务。"""
+        ...
+
+
+class CozeGateway(Protocol):
+    """声明图片编排使用的 Coze 文件和异步能力。"""
+
+    def upload_parameters(self, parameters: dict[str, object]) -> dict[str, object]:
+        """上传输入图片并替换参数。"""
+        ...
+
+    def submit(
+        self,
+        workflow_id: str,
+        parameters: dict[str, object],
+    ) -> RemoteRunResult:
+        """提交 Coze 任务。"""
+        ...
+
+    def retrieve(self, workflow_id: str, execute_id: str) -> RemoteRunResult:
+        """查询 Coze 任务。"""
+        ...
+
+
+class SchemaAlbumGateway(Protocol):
+    """声明 Payload 编排所需的相册、Schema 和运费模板能力。"""
+
+    def upload_photo(
+        self,
+        album_name: str,
+        file_name: str,
+        image_bytes: bytes,
+    ) -> tuple[str, str]:
+        """上传图片。"""
+        ...
+
+    def get_schema(self, category_id: int, scene: str) -> dict[str, object]:
+        """获取完整实时 Schema。"""
+        ...
+
+    def get_sub_schema(
+        self,
+        category_id: int,
+        scene: str,
+        data_body: dict[str, object],
+    ) -> dict[str, object]:
+        """获取增量 Schema。"""
+        ...
+
+    def get_freight_templates(
+        self,
+        category_id: int,
+        address_id: int | None = None,
+    ) -> list[dict[str, object]]:
+        """获取运费模板。"""
+        ...
+
+
+class PublisherGateway(Protocol):
+    """声明正式发布商品所需的唯一远程写能力。"""
+
+    def publish_product(self, payload: PublishPayload) -> dict[str, object]:
+        """提交商品发布参数。"""
+        ...
+
+
+class AttributeWorkflowGateway(Protocol):
+    """声明未来属性工作流适配器必须实现的版本化边界。"""
+
+    def execute(self, value: AttributeWorkflowInputV1) -> AttributeWorkflowOutputV1:
+        """执行一次属性推理并返回严格 v1 结果。"""
+        ...

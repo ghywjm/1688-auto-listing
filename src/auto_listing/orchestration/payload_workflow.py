@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Protocol
 
 import httpx
 
+from auto_listing.application.ports import (
+    ArtifactRepository,
+    DraftWorkflowReader,
+    JobStateRepository,
+    SchemaAlbumGateway,
+    UploadEventRepository,
+    UploadRepository,
+)
 from auto_listing.domain.draft import DraftImages, ProductDraft
 from auto_listing.domain.errors import PayloadValidationError
 from auto_listing.domain.marketplace import NormalizedSchema
+from auto_listing.domain.models import JobRecord
 from auto_listing.domain.payload import (
     PayloadValidationIssue,
     PreparedPayloadManifest,
@@ -21,45 +29,12 @@ from auto_listing.domain.payload import (
 from auto_listing.domain.states import BranchState, JobState
 from auto_listing.orchestration.state_machine import transition_job_state
 from auto_listing.services.asset_service import (
-    AlbumClientProtocol,
     build_upload_plan,
     upload_missing_images,
 )
 from auto_listing.services.payload_service import build_publish_payload
 from auto_listing.services.payload_validation_service import validate_payload
 from auto_listing.services.schema_service import merge_sub_schema, parse_schema
-from auto_listing.storage.artifact_store import ArtifactStore
-from auto_listing.storage.job_store import JobStore
-from auto_listing.storage.upload_store import UploadStore
-from auto_listing.storage.upload_event_store import UploadEventStore
-
-
-class DraftReaderProtocol(Protocol):
-    """声明 Payload 编排读取已确认内部草稿所需的最小能力。"""
-
-    def get(self, job_id: str) -> ProductDraft:
-        """读取指定任务当前内部商品草稿。"""
-        ...
-
-
-class SchemaClientProtocol(AlbumClientProtocol, Protocol):
-    """声明相册与新版商品动态 Schema 所需的网关能力。"""
-
-    def get_schema(self, category_id: int, scene: str) -> dict[str, object]:
-        """重新获取完整实时 Schema。"""
-        ...
-
-    def get_sub_schema(
-        self, category_id: int, scene: str, data_body: dict[str, object]
-    ) -> dict[str, object]:
-        """按当前表单值获取增量 Schema。"""
-        ...
-
-    def get_freight_templates(
-        self, category_id: int, address_id: int | None = None
-    ) -> list[dict[str, object]]:
-        """获取当前类目与发货地址可用的运费模板。"""
-        ...
 
 
 class PayloadWorkflow:
@@ -67,11 +42,12 @@ class PayloadWorkflow:
 
     def __init__(
         self,
-        job_store: JobStore,
-        draft_workflow: DraftReaderProtocol,
-        artifact_store: ArtifactStore,
-        upload_store: UploadStore,
-        album_client: SchemaClientProtocol,
+        job_store: JobStateRepository,
+        draft_workflow: DraftWorkflowReader,
+        artifact_store: ArtifactRepository,
+        upload_store: UploadRepository,
+        upload_events: UploadEventRepository,
+        album_client: SchemaAlbumGateway,
         http_client: httpx.Client,
         album_name: str,
     ) -> None:
@@ -80,10 +56,10 @@ class PayloadWorkflow:
         self.draft_workflow = draft_workflow
         self.artifact_store = artifact_store
         self.upload_store = upload_store
+        self.upload_events = upload_events
         self.album_client = album_client
         self.http_client = http_client
         self.album_name = album_name
-        self.upload_events = UploadEventStore(artifact_store.root)
 
     def prepare(self, job_id: str) -> PublishPayload:
         """上传缺失图片、生成最终参数并在零错误时推进到可发布准备状态。"""
@@ -162,11 +138,12 @@ class PayloadWorkflow:
             schema = NormalizedSchema.model_validate(
                 self.artifact_store.read_json(job_id, "schema.normalized.json")
             )
-            raw_schema = (
-                self.artifact_store.read_json(job_id, "schema.raw.json")
-                if self.artifact_store.exists(job_id, "schema.raw.json")
-                else None
-            )
+            raw_schema: dict[str, object] | None = None
+            if self.artifact_store.exists(job_id, "schema.raw.json"):
+                raw_schema_value = self.artifact_store.read_json(job_id, "schema.raw.json")
+                if not isinstance(raw_schema_value, dict):
+                    raise PayloadValidationError(["schema.raw.json 必须是对象"])
+                raw_schema = raw_schema_value
             if raw_schema is not None and callable(
                 getattr(self.album_client, "get_sub_schema", None)
             ):
@@ -294,17 +271,20 @@ class PayloadWorkflow:
         self.job_store.load(job_id)
         return self.upload_store.load_validation(job_id)
 
-    def _save_job_state(self, record: object, target: JobState, branch: BranchState) -> None:
+    def _save_job_state(
+        self,
+        record: JobRecord,
+        target: JobState,
+        branch: BranchState,
+    ) -> None:
         """以统一状态机和 revision 原子保存资产、参数两个分支状态。"""
-        current = record
-        assert hasattr(current, "state") and hasattr(current, "branches")
         target_state = (
-            transition_job_state(current.state, target) if current.state != target else target
+            transition_job_state(record.state, target) if record.state != target else target
         )
-        branches = {**current.branches, "assets": branch, "payload": branch}
+        branches = {**record.branches, "assets": branch, "payload": branch}
         self.job_store.save(
-            current.model_copy(
+            record.model_copy(
                 update={"state": target_state, "branches": branches, "last_error": None}
             ),
-            expected_revision=current.revision,
+            expected_revision=record.revision,
         )

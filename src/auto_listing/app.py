@@ -30,6 +30,7 @@ from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.job_store import JobStore
 from auto_listing.storage.draft_store import DraftStore
 from auto_listing.storage.upload_store import UploadStore
+from auto_listing.storage.upload_event_store import UploadEventStore
 from auto_listing.services.file_draft_service import apply_editable_draft_document
 from auto_listing.services.title_image_asset_service import TitleImageAssetService
 from auto_listing.web.server import create_app
@@ -297,6 +298,7 @@ def build_payload_workflow(
         draft_workflow,
         ArtifactStore(settings.resolved_output_dir),
         UploadStore(settings.resolved_output_dir),
+        UploadEventStore(settings.resolved_output_dir),
         Alibaba1688Client(app_key, app_secret, access_token, http_client),
         http_client,
         settings.alibaba_album_name,

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Protocol
-
-from auto_listing.domain.draft import ProductDraft
+from auto_listing.application.ports import (
+    ArtifactRepository,
+    DraftReaderRepository,
+    JobStateRepository,
+    PublisherGateway,
+)
 from auto_listing.domain.errors import (
     AlibabaApiError,
     PublishPreconditionError,
@@ -18,24 +21,6 @@ from auto_listing.domain.payload import (
 )
 from auto_listing.domain.states import BranchState, JobState
 from auto_listing.orchestration.state_machine import transition_job_state
-from auto_listing.storage.artifact_store import ArtifactStore
-from auto_listing.storage.job_store import JobStore
-
-
-class PublisherProtocol(Protocol):
-    """声明发布编排调用新版商品发布接口的最小能力。"""
-
-    def publish_product(self, payload: PublishPayload) -> dict[str, object]:
-        """提交最终发布参数并返回已解码的官方业务结果。"""
-        ...
-
-
-class DraftReaderProtocol(Protocol):
-    """声明发布前读取当前唯一草稿所需的最小能力。"""
-
-    def load(self, job_id: str) -> ProductDraft:
-        """读取指定任务当前草稿。"""
-        ...
 
 
 class PublishWorkflow:
@@ -43,10 +28,10 @@ class PublishWorkflow:
 
     def __init__(
         self,
-        job_store: JobStore,
-        draft_reader: DraftReaderProtocol,
-        artifacts: ArtifactStore,
-        publisher: PublisherProtocol,
+        job_store: JobStateRepository,
+        draft_reader: DraftReaderRepository,
+        artifacts: ArtifactRepository,
+        publisher: PublisherGateway,
     ) -> None:
         """保存任务、产物和可替换的远程发布客户端。"""
         self.job_store = job_store

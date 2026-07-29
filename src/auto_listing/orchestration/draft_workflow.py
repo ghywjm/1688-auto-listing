@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from auto_listing.application.ports import (
+    ArtifactRepository,
+    DraftRepository,
+    JobStateRepository,
+)
 from auto_listing.domain.draft import (
     DraftImages,
     DraftSaleValue,
@@ -21,9 +26,6 @@ from auto_listing.services.draft_service import build_initial_draft
 from auto_listing.services.draft_validation_service import validate_attribute_values
 from auto_listing.services.sku_service import generate_skus
 from auto_listing.services.image_service import parse_image_groups
-from auto_listing.storage.artifact_store import ArtifactStore
-from auto_listing.storage.draft_store import DraftStore
-from auto_listing.storage.job_store import JobStore
 
 
 class DraftWorkflow:
@@ -31,9 +33,9 @@ class DraftWorkflow:
 
     def __init__(
         self,
-        job_store: JobStore,
-        draft_store: DraftStore,
-        artifact_store: ArtifactStore,
+        job_store: JobStateRepository,
+        draft_store: DraftRepository,
+        artifact_store: ArtifactRepository,
     ) -> None:
         """保存任务、草稿和任务产物三个持久化依赖。"""
         self.job_store = job_store

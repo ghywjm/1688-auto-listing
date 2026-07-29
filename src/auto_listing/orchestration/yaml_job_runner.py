@@ -11,6 +11,7 @@ from typing import Protocol
 import yaml
 import httpx
 
+from auto_listing.application.ports import ArtifactRepository, JobRepository
 from auto_listing.domain.ai_workflows import (
     ImageWorkflowInput,
     RemoteRunResult,
@@ -33,8 +34,6 @@ from auto_listing.services.run_progress_service import RunProgressLogger
 from auto_listing.services.file_draft_service import build_editable_draft_document
 from auto_listing.domain.draft import DraftImages
 from auto_listing.domain.draft import ProductDraft
-from auto_listing.storage.artifact_store import ArtifactStore
-from auto_listing.storage.job_store import JobStore
 
 
 class CategoryWorkflowProtocol(Protocol):
@@ -98,8 +97,8 @@ class YamlJobRunner:
 
     def __init__(
         self,
-        job_store: JobStore,
-        artifact_store: ArtifactStore,
+        job_store: JobRepository,
+        artifact_store: ArtifactRepository,
         *,
         category_workflow: CategoryWorkflowProtocol | None,
         ai_workflow: AiWorkflowProtocol | None,

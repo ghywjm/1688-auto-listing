@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Protocol
-
+from auto_listing.application.ports import (
+    ArtifactRepository,
+    BailianGateway,
+    CozeGateway,
+    JobStateRepository,
+)
 from auto_listing.domain.ai_workflows import (
     ImageWorkflowInput,
     RemoteRunResult,
@@ -11,6 +15,7 @@ from auto_listing.domain.ai_workflows import (
     TitleWorkflowInput,
 )
 from auto_listing.domain.errors import ExternalConfigurationError, WorkflowOutputError
+from auto_listing.domain.models import JobRecord
 from auto_listing.domain.states import BranchState, JobState
 from auto_listing.orchestration.state_machine import transition_job_state
 from auto_listing.services.image_service import build_coze_parameters, parse_image_groups
@@ -19,47 +24,6 @@ from auto_listing.services.title_service import (
     extract_bailian_output_text,
     parse_title_candidates,
 )
-from auto_listing.storage.artifact_store import ArtifactStore
-from auto_listing.storage.job_store import JobStore
-
-
-class BailianClientProtocol(Protocol):
-    """声明 AI 编排器使用的百炼异步能力。"""
-
-    def submit(
-        self,
-        prompt: str,
-        biz_params: dict[str, object],
-    ) -> RemoteRunResult:
-        """提交百炼后台任务。"""
-        ...
-
-    def retrieve(self, task_id: str) -> RemoteRunResult:
-        """查询一次百炼后台任务。"""
-        ...
-
-
-class CozeClientProtocol(Protocol):
-    """声明 AI 编排器使用的 Coze 文件和异步能力。"""
-
-    def upload_parameters(
-        self,
-        parameters: dict[str, object],
-    ) -> dict[str, object]:
-        """上传输入图片并替换参数。"""
-        ...
-
-    def submit(
-        self,
-        workflow_id: str,
-        parameters: dict[str, object],
-    ) -> RemoteRunResult:
-        """提交 Coze 异步任务。"""
-        ...
-
-    def retrieve(self, workflow_id: str, execute_id: str) -> RemoteRunResult:
-        """查询一次 Coze 运行历史。"""
-        ...
 
 
 class AiWorkflow:
@@ -67,11 +31,11 @@ class AiWorkflow:
 
     def __init__(
         self,
-        job_store: JobStore,
-        artifact_store: ArtifactStore,
+        job_store: JobStateRepository,
+        artifact_store: ArtifactRepository,
         *,
-        bailian_client: BailianClientProtocol | None = None,
-        coze_client: CozeClientProtocol | None = None,
+        bailian_client: BailianGateway | None = None,
+        coze_client: CozeGateway | None = None,
         bailian_prompt: str = "根据我输入参数生成标题",
         coze_workflow_id: str = "",
     ) -> None:
@@ -209,7 +173,7 @@ class AiWorkflow:
 
     def _record_submission(
         self,
-        record: object,
+        record: JobRecord,
         branch_name: str,
         remote_key: str,
         remote_id: str,
@@ -226,7 +190,7 @@ class AiWorkflow:
 
     def _record_branch_result(
         self,
-        record: object,
+        record: JobRecord,
         branch_name: str,
         branch_state: BranchState,
         error_message: str | None = None,

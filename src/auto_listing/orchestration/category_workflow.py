@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from auto_listing.application.ports import ArtifactRepository, JobStateRepository
 from auto_listing.domain.errors import CategorySelectionError
 from auto_listing.domain.marketplace import CategoryCandidate, NormalizedSchema
 from auto_listing.domain.states import BranchState, JobState
@@ -12,8 +13,6 @@ from auto_listing.services.attribute_service import (
 )
 from auto_listing.services.category_service import CategoryService
 from auto_listing.services.schema_service import parse_schema
-from auto_listing.storage.artifact_store import ArtifactStore
-from auto_listing.storage.job_store import JobStore
 
 
 class CategoryWorkflow:
@@ -21,8 +20,8 @@ class CategoryWorkflow:
 
     def __init__(
         self,
-        job_store: JobStore,
-        artifact_store: ArtifactStore,
+        job_store: JobStateRepository,
+        artifact_store: ArtifactRepository,
         category_service: CategoryService,
     ) -> None:
         """保存任务存储、产物存储和无状态类目服务依赖。"""

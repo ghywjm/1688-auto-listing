@@ -17,6 +17,7 @@ from auto_listing.orchestration.payload_workflow import PayloadWorkflow
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.job_store import JobStore
 from auto_listing.storage.upload_store import UploadStore
+from auto_listing.storage.upload_event_store import UploadEventStore
 from auto_listing.services.schema_service import parse_schema
 
 
@@ -101,6 +102,7 @@ def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path:
         FakeDraftWorkflow(),
         artifacts,
         UploadStore(tmp_path),
+        UploadEventStore(tmp_path),
         FakeAlbumClient(),
         httpx.Client(
             transport=httpx.MockTransport(
@@ -152,6 +154,7 @@ def test_prepare_uses_current_values_to_refresh_sub_schema(tmp_path: Path) -> No
         FakeDraftWorkflow(),
         artifacts,
         UploadStore(tmp_path),
+        UploadEventStore(tmp_path),
         client,
         httpx.Client(
             transport=httpx.MockTransport(
