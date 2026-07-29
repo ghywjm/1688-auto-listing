@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+import auto_listing.services.input_image_service as input_image_service
 from auto_listing.domain.errors import WorkflowInputError
 from auto_listing.services.input_image_service import (
     InputDirectoryResolver,
@@ -223,17 +224,67 @@ def test_prepare_coze_images_builds_manifest_for_exact_remote_files(
     ]
 
     prepared = prepare_coze_input_images(root)
-
-    assert prepared.parameters["main_image"] == [str(paths[0])]
-    assert [item.relative_path for item in prepared.files] == [
-        "main/main.png",
-        "detail_image/detail.png",
-        "comimage/common.png",
-        "sku/sku.png",
-        "moban/template.png",
+    remote_paths = [
+        Path(str(prepared.parameters["main_image"][0])),
+        Path(str(prepared.parameters["detail_image"][0])),
+        Path(str(prepared.parameters["comimage"][0])),
+        Path(str(prepared.parameters["sku_info"][0])),
+        Path(str(prepared.parameters["moban"])),
     ]
-    assert all(not item.relative_path.startswith("/") for item in prepared.files)
-    assert all(item.media_type == "image/png" for item in prepared.files)
+
+    try:
+        assert remote_paths != paths
+        assert all(path.is_file() for path in remote_paths)
+        assert [item.relative_path for item in prepared.files] == [
+            "main/main.png",
+            "detail_image/detail.png",
+            "comimage/common.png",
+            "sku/sku.png",
+            "moban/template.png",
+        ]
+        assert all(not item.relative_path.startswith("/") for item in prepared.files)
+        assert all(item.media_type == "image/png" for item in prepared.files)
+
+        Image.new("RGB", (2, 2), "purple").save(paths[0])
+        assert hashlib.sha256(remote_paths[0].read_bytes()).hexdigest() == (
+            prepared.files[0].sha256
+        )
+        assert remote_paths[0].read_bytes() != paths[0].read_bytes()
+    finally:
+        prepared.cleanup()
+
+    assert all(not path.exists() for path in remote_paths)
+
+
+def test_prepare_coze_images_rejects_symlink_swap_before_controlled_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """发现后被替换成符号链接的源文件不得进入清单或临时副本。"""
+    root = tmp_path / "product"
+    _write_valid_png(root / "main" / "main.png")
+    _write_valid_png(root / "detail_image" / "detail.png")
+    _write_valid_png(root / "comimage" / "common.png")
+    _write_valid_png(root / "moban" / "template.png")
+    outside = _write_valid_png(tmp_path / "outside" / "secret.png", "black")
+    original_discover = input_image_service.discover_coze_input_images
+
+    def discover_then_swap(directory: Path) -> dict[str, object]:
+        """先完成正常发现，再模拟攻击者把主图换成外部链接。"""
+        parameters = original_discover(directory)
+        source = root / "main" / "main.png"
+        source.unlink()
+        source.symlink_to(outside)
+        return parameters
+
+    monkeypatch.setattr(
+        input_image_service,
+        "discover_coze_input_images",
+        discover_then_swap,
+    )
+
+    with pytest.raises(WorkflowInputError, match="符号链接|不可读取"):
+        prepare_coze_input_images(root)
 
 
 def test_encode_bailian_images_rejects_invalid_content(tmp_path: Path) -> None:

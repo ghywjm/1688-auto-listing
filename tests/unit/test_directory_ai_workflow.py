@@ -1,10 +1,12 @@
 """验证目录输入编排只负责解析、转换并委托现有 AI 工作流。"""
 
+import hashlib
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from PIL import Image
+from pydantic import ValidationError
 
 from auto_listing.domain.ai_workflows import (
     ImageWorkflowInput,
@@ -13,6 +15,7 @@ from auto_listing.domain.ai_workflows import (
     TitleWorkflowInput,
 )
 from auto_listing.domain.directory_workflows import (
+    DirectoryInputFile,
     DirectoryInputManifest,
     DirectoryImageWorkflowInput,
     DirectoryTitleWorkflowInput,
@@ -42,6 +45,8 @@ class FakeAiWorkflow:
                 DirectoryInputManifest,
             ]
         ] = []
+        self.image_content_hashes: list[list[str]] = []
+        self.fail_image_submission = False
         self.result = RemoteRunResult(
             remote_id="remote-1",
             status=RemoteRunStatus.QUEUED,
@@ -67,7 +72,19 @@ class FakeAiWorkflow:
     ) -> RemoteRunResult:
         """按需构建并记录图片远程输入及其审计清单。"""
         value, manifest = prepare()
+        paths = [
+            *(Path(item) for item in value.main_image),
+            *(Path(item) for item in value.detail_image),
+            *(Path(item) for item in value.comimage),
+            *(Path(item) for item in value.sku_info),
+            Path(value.moban),
+        ]
+        self.image_content_hashes.append(
+            [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
+        )
         self.image_calls.append((task_id, value, input_snapshot, manifest))
+        if self.fail_image_submission:
+            raise RuntimeError("模拟 Coze 上传失败")
         return self.result
 
 
@@ -85,6 +102,30 @@ def _write_valid_image_tree(root: Path) -> None:
     _write_png(root / "comimage" / "common.png")
     _write_png(root / "sku" / "sku.png")
     _write_png(root / "moban" / "template.png")
+
+
+@pytest.mark.parametrize(
+    "relative_path",
+    [
+        "",
+        ".",
+        "../secret.png",
+        "main/../../secret.png",
+        "/tmp/secret.png",
+        r"C:\secret.png",
+    ],
+)
+def test_directory_input_file_rejects_nonportable_relative_paths(
+    relative_path: str,
+) -> None:
+    """审计清单模型自身必须拒绝绝对、跳级和平台相关路径。"""
+    with pytest.raises(ValidationError):
+        DirectoryInputFile(
+            relative_path=relative_path,
+            size_bytes=1,
+            media_type="image/png",
+            sha256="a" * 64,
+        )
 
 
 def test_submit_title_encodes_main_images_and_uses_request_snapshot(
@@ -131,11 +172,15 @@ def test_submit_images_discovers_directories_and_uses_request_snapshot(
     assert result.remote_id == "remote-1"
     task_id, remote, snapshot, manifest = target.image_calls[0]
     assert task_id == "JOB-1"
-    assert remote.main_image == [str(product_root / "main" / "main.png")]
-    assert remote.detail_image == [str(product_root / "detail_image" / "detail.png")]
-    assert remote.comimage == [str(product_root / "comimage" / "common.png")]
-    assert remote.sku_info == [str(product_root / "sku" / "sku.png")]
-    assert remote.moban == str(product_root / "moban" / "template.png")
+    remote_paths = [
+        *(Path(item) for item in remote.main_image),
+        *(Path(item) for item in remote.detail_image),
+        *(Path(item) for item in remote.comimage),
+        *(Path(item) for item in remote.sku_info),
+        Path(remote.moban),
+    ]
+    assert all(not path.is_relative_to(product_root) for path in remote_paths)
+    assert all(not path.exists() for path in remote_paths)
     assert snapshot == request
     assert [item.relative_path for item in manifest.files] == [
         "main/main.png",
@@ -144,6 +189,7 @@ def test_submit_images_discovers_directories_and_uses_request_snapshot(
         "sku/sku.png",
         "moban/template.png",
     ]
+    assert target.image_content_hashes[0] == [item.sha256 for item in manifest.files]
 
 
 def test_directory_workflow_rejects_escaping_input_ref(tmp_path: Path) -> None:
@@ -159,3 +205,32 @@ def test_directory_workflow_rejects_escaping_input_ref(tmp_path: Path) -> None:
         DirectoryAiWorkflow(target, tmp_path / "inputs").submit_title("JOB-1", request)
 
     assert target.title_calls == []
+
+
+def test_submit_images_releases_private_copies_when_upload_fails(
+    tmp_path: Path,
+) -> None:
+    """Coze 上传失败时也必须释放本轮私有临时图片。"""
+    input_root = tmp_path / "inputs"
+    _write_valid_image_tree(input_root / "product")
+    target = FakeAiWorkflow()
+    target.fail_image_submission = True
+    request = DirectoryImageWorkflowInput(
+        input_ref="product",
+        category="杯子",
+        Product_Name="保温杯",
+        filename="cup-1",
+    )
+
+    with pytest.raises(RuntimeError, match="上传失败"):
+        DirectoryAiWorkflow(target, input_root).submit_images("JOB-1", request)
+
+    remote = target.image_calls[0][1]
+    remote_paths = [
+        *(Path(item) for item in remote.main_image),
+        *(Path(item) for item in remote.detail_image),
+        *(Path(item) for item in remote.comimage),
+        *(Path(item) for item in remote.sku_info),
+        Path(remote.moban),
+    ]
+    assert all(not path.exists() for path in remote_paths)

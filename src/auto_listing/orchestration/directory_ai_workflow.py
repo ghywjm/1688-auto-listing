@@ -18,6 +18,7 @@ from auto_listing.domain.directory_workflows import (
 )
 from auto_listing.services.input_image_service import (
     InputDirectoryResolver,
+    PreparedCozeInputImages,
     prepare_bailian_main_images,
     prepare_coze_input_images,
 )
@@ -82,11 +83,13 @@ class DirectoryAiWorkflow:
         value: DirectoryImageWorkflowInput,
     ) -> RemoteRunResult:
         """扫描目录图片后委托既有 Coze 图片提交。"""
+        prepared_inputs: list[PreparedCozeInputImages] = []
 
         def prepare() -> tuple[ImageWorkflowInput, BaseModel]:
             """仅在底层幂等预检未命中时扫描并校验本地图片。"""
             input_directory = self.input_resolver.resolve(value.input_ref)
             prepared = prepare_coze_input_images(input_directory)
+            prepared_inputs.append(prepared)
             remote_input = ImageWorkflowInput.model_validate(
                 {
                     **prepared.parameters,
@@ -99,4 +102,8 @@ class DirectoryAiWorkflow:
             )
             return remote_input, manifest
 
-        return self.ai_workflow.submit_images_deferred(task_id, value, prepare)
+        try:
+            return self.ai_workflow.submit_images_deferred(task_id, value, prepare)
+        finally:
+            for prepared in prepared_inputs:
+                prepared.cleanup()

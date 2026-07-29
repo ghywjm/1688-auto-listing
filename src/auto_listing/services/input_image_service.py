@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import base64
 import hashlib
-from dataclasses import dataclass
+import os
+import stat
+from dataclasses import dataclass, field as dataclass_field
 from io import BytesIO
 from pathlib import Path, PureWindowsPath
+from tempfile import TemporaryDirectory
 
 from PIL import Image, UnidentifiedImageError
 
@@ -43,6 +46,11 @@ class PreparedCozeInputImages:
 
     parameters: dict[str, object]
     files: list[DirectoryInputFile]
+    _workspace: TemporaryDirectory[str] = dataclass_field(repr=False)
+
+    def cleanup(self) -> None:
+        """释放只在本次 Coze 上传期间存在的私有图片副本。"""
+        self._workspace.cleanup()
 
 
 class InputDirectoryResolver:
@@ -141,22 +149,50 @@ def prepare_coze_input_images(root: Path) -> PreparedCozeInputImages:
     """发现 Coze 上传参数并为实际上传文件生成内容清单。"""
     root = Path(root).resolve()
     parameters = discover_coze_input_images(root)
-    paths: list[Path] = []
-    for field in _ARRAY_DIRECTORIES:
-        value = parameters[field]
-        if not isinstance(value, list):
-            raise WorkflowInputError(f"Coze 图片字段 {field} 必须是文件路径数组")
-        paths.extend(Path(item) for item in value)
-    template = parameters["moban"]
-    if not isinstance(template, str):
-        raise WorkflowInputError("Coze 图片字段 moban 必须是单个文件路径")
-    paths.append(Path(template))
-
+    workspace = TemporaryDirectory(prefix="auto-listing-coze-")
+    workspace_root = Path(workspace.name)
+    copied_parameters = dict(parameters)
     files: list[DirectoryInputFile] = []
-    for path in paths:
-        content, mime_type = _read_validated_image(path, label="Coze 图片")
-        files.append(_build_input_file(root, path, content, mime_type))
-    return PreparedCozeInputImages(parameters=parameters, files=files)
+    try:
+        for field_name in _ARRAY_DIRECTORIES:
+            value = parameters[field_name]
+            if not isinstance(value, list):
+                raise WorkflowInputError(f"Coze 图片字段 {field_name} 必须是文件路径数组")
+            copied_paths: list[str] = []
+            for index, item in enumerate(value):
+                source = Path(str(item))
+                copied_path, evidence = _copy_validated_image(
+                    root,
+                    source,
+                    workspace_root,
+                    field_name,
+                    index,
+                )
+                copied_paths.append(str(copied_path))
+                files.append(evidence)
+            copied_parameters[field_name] = copied_paths
+
+        template = parameters["moban"]
+        if not isinstance(template, str):
+            raise WorkflowInputError("Coze 图片字段 moban 必须是单个文件路径")
+        copied_template, evidence = _copy_validated_image(
+            root,
+            Path(template),
+            workspace_root,
+            "moban",
+            0,
+        )
+        copied_parameters["moban"] = str(copied_template)
+        files.append(evidence)
+    except Exception:
+        workspace.cleanup()
+        raise
+
+    return PreparedCozeInputImages(
+        parameters=copied_parameters,
+        files=files,
+        _workspace=workspace,
+    )
 
 
 def _discover_images(directory: Path, *, trusted_root: Path) -> list[Path]:
@@ -204,10 +240,28 @@ def _read_validated_image(
     max_bytes: int | None = None,
 ) -> tuple[bytes, str]:
     """一次性读取并验证图片内容，返回原始字节和可信 MIME。"""
+    descriptor: int | None = None
     try:
-        content = path.read_bytes()
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(
+                os,
+                "O_NOFOLLOW",
+                0,
+            )
+        )
+        descriptor = os.open(path, flags)
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError("输入图片不是普通文件")
+        with os.fdopen(descriptor, "rb") as stream:
+            descriptor = None
+            content = stream.read()
     except OSError as exc:
         raise WorkflowInputError(f"{label}图片不可读取：{path}") from exc
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
     if max_bytes is not None and len(content) > max_bytes:
         raise WorkflowInputError(f"{label}图片超过 20 MiB：{path.name}")
 
@@ -237,3 +291,20 @@ def _build_input_file(
         media_type=mime_type,
         sha256=hashlib.sha256(content).hexdigest(),
     )
+
+
+def _copy_validated_image(
+    root: Path,
+    source: Path,
+    workspace_root: Path,
+    field_name: str,
+    index: int,
+) -> tuple[Path, DirectoryInputFile]:
+    """把一次受控读取的字节同时用于清单和私有上传副本。"""
+    content, mime_type = _read_validated_image(source, label="Coze 图片")
+    suffix = source.suffix.lower()
+    target = workspace_root / field_name / f"{index:04d}{suffix}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
+    target.chmod(0o400)
+    return target, _build_input_file(root, source, content, mime_type)

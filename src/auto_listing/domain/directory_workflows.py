@@ -1,6 +1,8 @@
 """定义从受限本地目录提交 AI 工作流的严格请求契约。"""
 
-from pydantic import BaseModel, ConfigDict, Field
+from pathlib import Path, PureWindowsPath
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class DirectoryInputFile(BaseModel):
@@ -12,6 +14,25 @@ class DirectoryInputFile(BaseModel):
     size_bytes: int = Field(gt=0)
     media_type: str = Field(pattern=r"^image/[a-z0-9.+-]+$")
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @field_validator("relative_path")
+    @classmethod
+    def validate_relative_path(cls, value: str) -> str:
+        """确保清单路径可跨机器迁移且不能跳出输入目录。"""
+        path = Path(value)
+        windows_path = PureWindowsPath(value)
+        if (
+            not value.strip()
+            or value == "."
+            or "\\" in value
+            or path.is_absolute()
+            or windows_path.is_absolute()
+            or bool(windows_path.drive)
+            or ".." in path.parts
+            or ".." in windows_path.parts
+        ):
+            raise ValueError("目录输入文件必须使用安全的 POSIX 相对路径")
+        return value
 
 
 class DirectoryInputManifest(BaseModel):
