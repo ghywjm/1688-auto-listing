@@ -10,12 +10,16 @@ from pathlib import Path
 
 import httpx
 import uvicorn
+from pydantic import SecretStr
 
 from auto_listing.adapters.alibaba1688_client import Alibaba1688Client
 from auto_listing.adapters.bailian_client import BailianAsyncClient
 from auto_listing.adapters.coze_client import CozeAsyncClient
 from auto_listing.adapters.jushuitan_client import JushuitanClient
 from auto_listing.adapters.alibaba_listing_mapper import AlibabaListingMapper
+from auto_listing.adapters.http_attribute_workflow_gateway import (
+    HttpAttributeWorkflowGateway,
+)
 from auto_listing.config import Settings
 from auto_listing.domain.errors import AutoListingError, ExternalConfigurationError
 from auto_listing.domain.job_input import load_job_input
@@ -23,6 +27,7 @@ from auto_listing.domain.models import JobRecord
 from auto_listing.domain.draft import ProductDraft
 from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.orchestration.category_workflow import CategoryWorkflow
+from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.orchestration.ai_workflow import AiWorkflow
 from auto_listing.orchestration.draft_workflow import DraftWorkflow
 from auto_listing.orchestration.payload_workflow import PayloadWorkflow
@@ -229,7 +234,7 @@ def build_jushuitan_client(
     )
 
 
-def _secret_value(secret: object) -> str:
+def _secret_value(secret: SecretStr | None) -> str:
     """安全读取可选 SecretStr 的文本值，未配置时返回空字符串。"""
     if secret is None:
         return ""
@@ -310,6 +315,28 @@ def build_payload_workflow(
         Alibaba1688Client(app_key, app_secret, access_token, http_client),
         http_client,
         settings.alibaba_album_name,
+    )
+
+
+def build_attribute_pipeline(
+    settings: Settings,
+    task_repository: SQLiteTaskRepository,
+    http_client: httpx.Client,
+) -> AttributePipelineService | None:
+    """在配置 HTTP 端点时装配无人工等待的属性流水线。"""
+    endpoint = settings.attribute_workflow_url.strip()
+    if not endpoint:
+        return None
+    gateway = HttpAttributeWorkflowGateway(
+        endpoint,
+        http_client,
+        api_key=_secret_value(settings.attribute_workflow_api_key) or None,
+    )
+    return AttributePipelineService(
+        task_repository,
+        DraftStore(settings.resolved_output_dir),
+        ArtifactStore(settings.resolved_output_dir),
+        gateway,
     )
 
 
@@ -412,6 +439,11 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             task_repository,
             ArtifactStore(settings.resolved_output_dir),
         )
+        attribute_pipeline_service = build_attribute_pipeline(
+            settings,
+            task_repository,
+            http_client,
+        )
         app = create_app(
             job_store,
             category_workflow=category_workflow,
@@ -429,6 +461,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             ),
             task_repository=task_repository,
             task_cleanup_service=task_cleanup_service,
+            attribute_pipeline_service=attribute_pipeline_service,
             api_key=api_key,
             max_request_body_bytes=settings.max_request_body_bytes,
         )

@@ -9,11 +9,17 @@ from pydantic import BaseModel, Field, model_validator
 
 from auto_listing.application.ports import TaskRepository
 from auto_listing.domain.errors import (
+    DraftValidationError,
+    ExternalWorkflowError,
     InvalidJobIdError,
+    InvalidStateTransitionError,
     TaskAlreadyExistsError,
     TaskNotFoundError,
 )
+from auto_listing.domain.draft import ProductDraft
 from auto_listing.domain.task import ListingTask, TaskStateEvent
+from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
+from auto_listing.application.contracts import AttributeWorkflowInputV1
 from auto_listing.services.task_cleanup_service import (
     TaskCleanupReport,
     TaskCleanupService,
@@ -59,6 +65,14 @@ def _cleanup_service(request: Request) -> TaskCleanupService:
     return service
 
 
+def _attribute_pipeline(request: Request) -> AttributePipelineService:
+    """取得属性流水线，未配置外部工作流时明确返回服务不可用。"""
+    service = request.app.state.attribute_pipeline_service
+    if service is None:
+        raise HTTPException(status_code=503, detail="属性工作流尚未配置")
+    return service
+
+
 def create_task_v2_router() -> APIRouter:
     """创建新流水线任务、事件和生命周期维护接口。"""
     router = APIRouter(prefix="/api/v2")
@@ -92,6 +106,29 @@ def create_task_v2_router() -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except TaskNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post(
+        "/tasks/{task_id}/attribute-workflow/run",
+        response_model=ProductDraft,
+    )
+    def run_attribute_workflow(
+        task_id: str,
+        value: AttributeWorkflowInputV1,
+        request: Request,
+    ) -> ProductDraft:
+        """运行或恢复属性工作流，并在严格校验后生成内部草稿。"""
+        try:
+            return _attribute_pipeline(request).run(task_id, value)
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except InvalidStateTransitionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except DraftValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ExternalWorkflowError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @router.post("/maintenance/cleanup", response_model=TaskCleanupReport)
     def cleanup_tasks(value: CleanupRequest, request: Request) -> TaskCleanupReport:

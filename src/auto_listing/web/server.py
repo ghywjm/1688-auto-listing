@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from auto_listing.storage.job_store import JobStore
 from auto_listing.application.ports import TaskRepository
 from auto_listing.services.task_cleanup_service import TaskCleanupService
+from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.web.ai_routes import AiWorkflowProtocol, create_ai_router
 from auto_listing.web.draft_routes import DraftWorkflowProtocol, create_draft_router
 from auto_listing.web.payload_routes import PayloadWorkflowProtocol, create_payload_router
@@ -44,6 +45,7 @@ def create_app(
     workflow_logistics_service: WorkflowLogisticsServiceProtocol | None = None,
     task_repository: TaskRepository | None = None,
     task_cleanup_service: TaskCleanupService | None = None,
+    attribute_pipeline_service: AttributePipelineService | None = None,
     api_key: str | None = None,
     max_request_body_bytes: int = 2 * 1024 * 1024,
 ) -> FastAPI:
@@ -64,6 +66,7 @@ def create_app(
     app.state.workflow_logistics_service = workflow_logistics_service
     app.state.task_repository = task_repository
     app.state.task_cleanup_service = task_cleanup_service
+    app.state.attribute_pipeline_service = attribute_pipeline_service
     app.include_router(create_api_router())
     app.include_router(create_category_router())
     app.include_router(create_ai_router())

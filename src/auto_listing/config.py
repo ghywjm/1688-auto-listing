@@ -35,6 +35,14 @@ class Settings(BaseSettings):
     task_active_retention_days: int = Field(default=7, ge=1, le=365)
     task_published_retention_days: int = Field(default=30, ge=1, le=3650)
     task_rejected_retention_days: int = Field(default=14, ge=1, le=3650)
+    attribute_workflow_url: str = ""
+    attribute_workflow_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "ATTRIBUTE_WORKFLOW_API_KEY",
+            "AUTO_LISTING_ATTRIBUTE_WORKFLOW_API_KEY",
+        ),
+    )
 
     bailian_api_key: SecretStr | None = Field(
         default=None,
