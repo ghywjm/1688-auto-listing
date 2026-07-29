@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field, model_validator
 
 from auto_listing.application.ports import TaskRepository
 from auto_listing.domain.errors import (
+    AlibabaApiError,
+    AlibabaResponseError,
     AssetValidationError,
     DraftNotFoundError,
     DraftValidationError,
@@ -21,6 +23,8 @@ from auto_listing.domain.errors import (
     PublishPreconditionError,
     PublishRejectedError,
     PublishUnknownError,
+    SchemaStructureError,
+    WorkflowInputError,
 )
 from auto_listing.domain.draft import ProductDraft
 from auto_listing.domain.payload import PayloadValidationIssue, PublishPayload
@@ -59,6 +63,19 @@ class PublishWorkflowProtocol(Protocol):
         ...
 
 
+class DraftAssemblyProtocol(Protocol):
+    """声明 V2 汇合路由需要的草稿组装动作。"""
+
+    def assemble(
+        self,
+        job_id: str,
+        *,
+        operations_profile_id: str | None = None,
+    ) -> ProductDraft:
+        """汇合三路结果和运营配置。"""
+        ...
+
+
 class CreateTaskRequest(BaseModel):
     """声明创建新流水线任务所需的唯一输入。"""
 
@@ -86,6 +103,12 @@ class PublishTaskRequest(BaseModel):
     confirmation: str = Field(min_length=1, max_length=200)
 
 
+class AssembleDraftRequest(BaseModel):
+    """允许多款式任务显式选择运营 profile。"""
+
+    operations_profile_id: str | None = Field(default=None, min_length=1)
+
+
 def _task_repository(request: Request) -> TaskRepository:
     """取得 v2 任务仓储，未装配时明确返回服务不可用。"""
     repository = request.app.state.task_repository
@@ -107,6 +130,14 @@ def _attribute_pipeline(request: Request) -> AttributePipelineService:
     service = request.app.state.attribute_pipeline_service
     if service is None:
         raise HTTPException(status_code=503, detail="属性工作流尚未配置")
+    return service
+
+
+def _draft_assembly(request: Request) -> DraftAssemblyProtocol:
+    """取得 V2 草稿汇合服务，未完整装配三路依赖时返回 503。"""
+    service = request.app.state.draft_assembly_workflow
+    if service is None:
+        raise HTTPException(status_code=503, detail="V2 草稿汇合工作流尚未配置")
     return service
 
 
@@ -224,6 +255,37 @@ def create_task_v2_router() -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except ExternalWorkflowError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @router.post(
+        "/tasks/{task_id}/assemble-draft",
+        response_model=ProductDraft,
+    )
+    def assemble_draft(
+        task_id: str,
+        value: AssembleDraftRequest,
+        request: Request,
+    ) -> ProductDraft:
+        """汇合标题、图片、属性和运营配置并执行上传前 Schema 预检。"""
+        try:
+            return _draft_assembly(request).assemble(
+                task_id,
+                operations_profile_id=value.operations_profile_id,
+            )
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except InvalidStateTransitionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (DraftValidationError, WorkflowInputError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (
+            AlibabaApiError,
+            AlibabaResponseError,
+            ExternalWorkflowError,
+            SchemaStructureError,
+        ) as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @router.post(

@@ -10,6 +10,7 @@ from auto_listing.app import (
     build_ai_workflow,
     build_attribute_ai_workflow,
     build_directory_ai_workflow,
+    build_draft_assembly_workflow,
 )
 from auto_listing.config import Settings
 from auto_listing.domain.errors import ExternalConfigurationError
@@ -137,3 +138,20 @@ def test_build_attribute_ai_workflow_uses_dedicated_application(
     assert workflow.prompt == "运行属性 V2"
     assert workflow.gateway.api_key == "attribute-key"
     assert workflow.gateway.app_id == "attribute-app"
+
+
+def test_build_draft_assembly_requires_all_three_branches(tmp_path: Path) -> None:
+    """缺少标题、图片或属性任一分支时不暴露无效汇合入口。"""
+    settings = _settings(tmp_path)
+    repository = SQLiteTaskRepository(settings.resolved_task_database)
+
+    assert (
+        build_draft_assembly_workflow(
+            settings,
+            repository,
+            None,
+            None,
+            None,
+        )
+        is None
+    )

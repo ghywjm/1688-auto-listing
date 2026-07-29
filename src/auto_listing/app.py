@@ -26,6 +26,7 @@ from auto_listing.orchestration.attribute_pipeline_service import AttributePipel
 from auto_listing.orchestration.attribute_ai_workflow import AttributeAiWorkflow
 from auto_listing.orchestration.ai_workflow import AiWorkflow
 from auto_listing.orchestration.directory_ai_workflow import DirectoryAiWorkflow
+from auto_listing.orchestration.draft_assembly_workflow import DraftAssemblyWorkflow
 from auto_listing.orchestration.payload_workflow import PayloadWorkflow
 from auto_listing.orchestration.publish_workflow import PublishWorkflow
 from auto_listing.services.category_service import CategoryService
@@ -220,6 +221,33 @@ def build_attribute_pipeline(
     )
 
 
+def build_draft_assembly_workflow(
+    settings: Settings,
+    task_repository: SQLiteTaskRepository,
+    alibaba_client: Alibaba1688Client | None,
+    ai_workflow: AiWorkflow | None,
+    attribute_ai_workflow: AttributeAiWorkflow | None,
+) -> DraftAssemblyWorkflow | None:
+    """三路 AI 和 1688 均可用时装配 V2 草稿汇合工作流。"""
+    if (
+        alibaba_client is None
+        or ai_workflow is None
+        or not ai_workflow.title_enabled
+        or not ai_workflow.images_enabled
+        or attribute_ai_workflow is None
+    ):
+        return None
+    return DraftAssemblyWorkflow(
+        task_repository,
+        DraftStore(settings.resolved_output_dir),
+        ArtifactStore(settings.resolved_output_dir),
+        attribute_ai_workflow,
+        ai_workflow,
+        alibaba_client,
+        settings.resolved_operations_workbook,
+    )
+
+
 def build_payload_workflow(
     settings: Settings,
     task_repository: SQLiteTaskRepository,
@@ -287,15 +315,23 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     try:
         alibaba_client = build_alibaba_client(settings, http_client)
         ai_workflow = build_ai_workflow(settings, task_repository, http_client)
+        attribute_ai_workflow = build_attribute_ai_workflow(
+            settings,
+            task_repository,
+            http_client,
+        )
         category_service = CategoryService(alibaba_client) if alibaba_client else None
         app = create_app(
             task_repository=task_repository,
             ai_workflow=ai_workflow,
             directory_ai_workflow=build_directory_ai_workflow(settings, ai_workflow),
-            attribute_ai_workflow=build_attribute_ai_workflow(
+            attribute_ai_workflow=attribute_ai_workflow,
+            draft_assembly_workflow=build_draft_assembly_workflow(
                 settings,
                 task_repository,
-                http_client,
+                alibaba_client,
+                ai_workflow,
+                attribute_ai_workflow,
             ),
             payload_workflow=build_payload_workflow(
                 settings,

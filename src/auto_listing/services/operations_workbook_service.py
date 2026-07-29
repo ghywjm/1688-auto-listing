@@ -257,11 +257,13 @@ class OperationsProfileResolver:
 
     @staticmethod
     def _text(row: dict[str, Any], key: str) -> str:
+        """读取并清理必需文本字段。"""
         value = row.get(key)
         return value.strip() if isinstance(value, str) else ""
 
     @staticmethod
     def _require_bool(row: dict[str, Any], key: str) -> bool:
+        """读取严格布尔字段并拒绝数字或文本替代。"""
         value = row.get(key)
         if not isinstance(value, bool):
             raise WorkflowInputError(f"运营字段 {key} 必须是布尔值")
@@ -269,6 +271,7 @@ class OperationsProfileResolver:
 
     @staticmethod
     def _require_int(row: dict[str, Any], key: str) -> int:
+        """读取严格整数字段并排除布尔值。"""
         value = row.get(key)
         if not isinstance(value, int) or isinstance(value, bool):
             raise WorkflowInputError(f"运营字段 {key} 必须是整数")
@@ -279,6 +282,7 @@ class OperationsProfileResolver:
         rows: Iterable[dict[str, Any]],
         keys: tuple[str, ...],
     ) -> None:
+        """校验同一规则的共享元数据完全一致。"""
         values = list(rows)
         for key in keys:
             if len({row.get(key) for row in values}) != 1:

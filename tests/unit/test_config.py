@@ -68,3 +68,4 @@ def test_settings_expose_attribute_bailian_application_configuration(
     assert settings.bailian_attribute_app_id is None
     assert settings.bailian_attribute_prompt == "执行商品属性工作流"
     assert settings.operations_workbook == Path("config/operations.xlsx")
+    assert settings.resolved_operations_workbook == tmp_path / "config/operations.xlsx"

@@ -166,3 +166,15 @@ class Settings(BaseSettings):
     def resolved_task_database(self) -> Path:
         """返回新流水线独立于任务产物目录的 SQLite 路径。"""
         return self.resolved_output_dir / ".state" / "tasks.sqlite3"
+
+    @property
+    def resolved_operations_workbook(self) -> Path:
+        """返回项目根目录内的运营工作簿路径。"""
+        project_root = self.project_root.resolve()
+        candidate = self.operations_workbook
+        if not candidate.is_absolute():
+            candidate = project_root / candidate
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(project_root):
+            raise ValueError("运营工作簿必须位于当前项目根目录内")
+        return resolved
