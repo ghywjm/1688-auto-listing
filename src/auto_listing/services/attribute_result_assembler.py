@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 
+from pydantic import JsonValue
+
 from auto_listing.application.contracts import (
     AttributeWorkflowInputV1,
     AttributeWorkflowOutputV1,
@@ -102,7 +104,7 @@ def _build_attributes(
 def _resolve_attribute(
     prop: SchemaProperty,
     raw: str | list[str] | None,
-) -> tuple[object | None, str | None]:
+) -> tuple[JsonValue | None, str | None]:
     """把工作流展示文本严格反查为普通属性官方值。"""
     if raw is None or raw == "" or raw == []:
         return None, None
@@ -111,7 +113,7 @@ def _resolve_attribute(
     if prop.ui_type.lower() != "checkbox" and len(normalized) != 1:
         raise DraftValidationError([f"普通属性“{prop.label}”只能选择一个值"])
     option_by_text = {option.text: option.value for option in prop.options}
-    values: list[object] = []
+    values: list[JsonValue] = []
     for text in normalized:
         if text in option_by_text:
             values.append(option_by_text[text])
@@ -169,7 +171,7 @@ def _build_sale_properties(
     return result
 
 
-def _resolve_property_text(prop: SchemaProperty, text: str) -> object:
+def _resolve_property_text(prop: SchemaProperty, text: str) -> JsonValue:
     """优先返回官方选项值，仅在允许自定义时生成稳定负整数。"""
     option = next((candidate for candidate in prop.options if candidate.text == text), None)
     if option is not None:

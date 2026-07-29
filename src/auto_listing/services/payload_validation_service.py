@@ -120,14 +120,7 @@ def _validate_schema_components(
                         message=f"“{component.label}”需要从草稿填写每件重量和长宽高，不再使用程序默认值",
                     )
                 )
-            elif any(
-                not isinstance(item, Mapping)
-                or any(
-                    not isinstance(item.get(key), (int, float)) or item.get(key) <= 0
-                    for key in ("weight", "length", "width", "height")
-                )
-                for item in sku_info
-            ):
+            elif any(_has_invalid_measurements(item) for item in sku_info):
                 issues.append(
                     PayloadValidationIssue(
                         code="OFFICIAL_LOGISTICS_INVALID",
@@ -136,6 +129,17 @@ def _validate_schema_components(
                     )
                 )
     return issues
+
+
+def _has_invalid_measurements(item: object) -> bool:
+    """判断一行 SKU 件重尺是否缺字段、含布尔值或非正数。"""
+    if not isinstance(item, Mapping):
+        return True
+    for key in ("weight", "length", "width", "height"):
+        value = item.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            return True
+    return False
 
 
 def _validate_custom_sale_references(

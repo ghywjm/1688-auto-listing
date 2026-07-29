@@ -24,7 +24,7 @@ class WorkflowJushuitanSkuServiceProtocol(Protocol):
 
 
 class WorkflowJushuitanSkuQueryRequest(BaseModel):
-    """表示百炼提交的聚水潭商品名称查询条件。"""
+    """表示外部工作流提交的聚水潭商品名称查询条件。"""
 
     name: str = Field(min_length=1, max_length=200)
     match_mode: Literal["fuzzy", "exact"] = "fuzzy"

@@ -28,7 +28,7 @@ class DraftStore:
         self._locks_guard = threading.Lock()
 
     def create(self, draft: ProductDraft) -> ProductDraft:
-        """首次创建 draft.json，文件已存在时拒绝覆盖人工修改。"""
+        """首次创建 draft.json，文件已存在时拒绝覆盖现有内容。"""
         self._validate_job_id(draft.job_id)
         with self._lock_for(draft.job_id):
             path = self._draft_file(draft.job_id)

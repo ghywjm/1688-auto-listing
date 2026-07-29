@@ -20,7 +20,7 @@ class CategoryInfo(CategoryCandidate):
 
 
 class CategorySelection(BaseModel):
-    """记录人工选择并通过 category.get 验证后的类目。"""
+    """记录工作流选择并通过 category.get 验证后的类目。"""
 
     category_id: int
     name: str
@@ -69,7 +69,7 @@ class SchemaComponent(BaseModel):
 
 
 class NormalizedSchema(BaseModel):
-    """保存与页面和校验器解耦的标准化 1688 发布规则。"""
+    """保存与接口展示和校验器解耦的标准化 1688 发布规则。"""
 
     category_id: int
     scene: str

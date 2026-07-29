@@ -13,7 +13,7 @@ from auto_listing.domain.identifiers import validate_task_id
 
 
 class ArtifactStore:
-    """在每个任务目录内安全读写 JSON 和 YAML 运行产物。"""
+    """在每个任务目录内安全读写 JSON 和二进制运行产物。"""
 
     def __init__(self, root: Path) -> None:
         """初始化任务输出根目录。"""

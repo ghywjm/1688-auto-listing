@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from copy import deepcopy
 from collections.abc import Mapping
+from copy import deepcopy
+from typing import cast
+
+from pydantic import JsonValue
 
 from auto_listing.domain.errors import SchemaStructureError
 from auto_listing.domain.marketplace import (
@@ -196,7 +199,7 @@ def _normalize_property(raw_property: Mapping[str, object]) -> SchemaProperty:
     )
 
 
-def _json_rules(value: Mapping[str, object]) -> dict[str, object]:
+def _json_rules(value: Mapping[str, object]) -> dict[str, JsonValue]:
     """保留官方 Schema 的完整 JSON 规则，避免后续再猜字段。"""
     try:
         cloned = json.loads(json.dumps(dict(value), ensure_ascii=False))
@@ -204,7 +207,7 @@ def _json_rules(value: Mapping[str, object]) -> dict[str, object]:
         raise SchemaStructureError("Schema 规则包含不可序列化数据") from exc
     if not isinstance(cloned, dict):
         raise SchemaStructureError("Schema 规则必须是对象")
-    return cloned
+    return cast(dict[str, JsonValue], cloned)
 
 
 def _optional_int(value: object) -> int | None:
@@ -212,7 +215,7 @@ def _optional_int(value: object) -> int | None:
     if value is None or isinstance(value, bool):
         return None
     try:
-        return int(value)
+        return int(str(value))
     except (TypeError, ValueError):
         return None
 

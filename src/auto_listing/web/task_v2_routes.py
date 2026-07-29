@@ -1,4 +1,4 @@
-"""提供不依赖旧 Web/YAML 任务模型的 v2 结构化接口。"""
+"""提供 v2 任务生命周期和发布接口。"""
 
 from __future__ import annotations
 

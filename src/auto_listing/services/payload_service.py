@@ -1,4 +1,4 @@
-"""将人工确认商品草稿、实时 Schema 和 1688 相册引用映射为发布参数。"""
+"""将自动确认商品草稿、实时 Schema 和 1688 相册引用映射为发布参数。"""
 
 from __future__ import annotations
 
@@ -93,7 +93,7 @@ def _build_dynamic_components(
     schema: NormalizedSchema,
     raw_schema: Mapping[str, object] | None,
 ) -> dict[str, object]:
-    """按实时 Schema 将人工填写的交易/物流字段映射为 1688 组件 ID。"""
+    """按实时 Schema 将工作流填写的交易/物流字段映射为 1688 组件 ID。"""
     if raw_schema is None:
         return _legacy_dynamic_components(draft)
     raw_data = raw_schema.get("data")
@@ -120,13 +120,13 @@ def _build_dynamic_components(
 
 
 def _is_empty_dynamic_value(value: object) -> bool:
-    """不提交页面空控件，避免 getSubSchema 接收无效的空业务值。"""
+    """不提交空控件值，避免 getSubSchema 接收无效业务数据。"""
     return value is None or value == "" or value == [] or value == {}
 
 
 def _legacy_dynamic_components(draft: ProductDraft) -> dict[str, object]:
     """兼容没有原始 Schema 的单元测试和旧产物。"""
-    result = {key: value for key, value in draft.trade.items()}
+    result: dict[str, object] = {key: value for key, value in draft.trade.items()}
     result.update({key: value for key, value in draft.logistics.items()})
     return result
 
@@ -134,7 +134,7 @@ def _legacy_dynamic_components(draft: ProductDraft) -> dict[str, object]:
 def _select_dynamic_term(
     component_id: str, label: str, terms: Mapping[str, object]
 ) -> object | None:
-    """使用组件 ID、实时标签或兼容别名找到人工填写值。"""
+    """使用组件 ID、实时标签或兼容别名找到工作流填写值。"""
     for key in (component_id, label):
         if key in terms:
             return terms[key]
@@ -173,7 +173,7 @@ def _resolve_component_value(
 
 
 def _match_data_source_value(data_source: object, selected: object) -> object | None:
-    """将人工填写的文本或值匹配到实时 dataSource 选项。"""
+    """将工作流填写的文本或值匹配到实时 dataSource 选项。"""
     if not isinstance(data_source, list):
         return None
     selected_text = str(selected).strip()
@@ -230,7 +230,8 @@ def _build_logistics_weight_values(
     if specs is None:
         return {}
     volume = specs["length"] * specs["width"] * specs["height"]
-    official = dict(form_values.get("officialLogistics") or {})
+    raw_official = form_values.get("officialLogistics")
+    official = dict(raw_official) if isinstance(raw_official, Mapping) else {}
     official["skuInfo"] = [
         {
             "length": specs["length"],

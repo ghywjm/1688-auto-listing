@@ -1,4 +1,4 @@
-"""提供类目候选过滤、场景映射和人工选择业务规则。"""
+"""提供类目候选过滤、场景映射和选择业务规则。"""
 
 from typing import Protocol
 
@@ -50,7 +50,7 @@ class CategoryGateway(Protocol):
 
 
 class CategoryService:
-    """过滤类目搜索结果并验证用户的人工类目选择。"""
+    """过滤类目搜索结果并验证调用方的类目选择。"""
 
     def __init__(self, gateway: CategoryGateway) -> None:
         """保存只读类目网关依赖。"""
@@ -81,7 +81,7 @@ class CategoryService:
         category_id: int,
         candidates: list[CategoryCandidate],
     ) -> tuple[CategorySelection, dict[str, object]]:
-        """验证人工选择、确定 scene 并获取该类目的实时 Schema。"""
+        """验证候选选择、确定 scene 并获取该类目的实时 Schema。"""
         candidate_ids = {candidate.category_id for candidate in candidates}
         if category_id not in candidate_ids:
             raise CategorySelectionError("选择的类目不在当前候选列表中")

@@ -80,7 +80,7 @@ class DraftValidationError(AutoListingError):
 
     def __init__(self, issues: Sequence[object] | str) -> None:
         """保存结构化问题，并把问题消息连接为便于日志展示的异常文本。"""
-        self.issues = [issues] if isinstance(issues, str) else list(issues)
+        self.issues: list[object] = [issues] if isinstance(issues, str) else list(issues)
         messages = [str(getattr(issue, "message", issue)) for issue in self.issues]
         super().__init__("；".join(messages) or "商品草稿校验失败")
 
@@ -94,7 +94,7 @@ class PayloadValidationError(AutoListingError):
 
     def __init__(self, issues: Sequence[object] | str) -> None:
         """保存结构化问题并形成便于 API 与日志显示的错误文本。"""
-        self.issues = [issues] if isinstance(issues, str) else list(issues)
+        self.issues: list[object] = [issues] if isinstance(issues, str) else list(issues)
         messages = [str(getattr(issue, "message", issue)) for issue in self.issues]
         super().__init__("；".join(messages) or "发布参数校验失败")
 

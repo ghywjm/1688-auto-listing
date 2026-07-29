@@ -135,7 +135,7 @@ def _normalize_address(raw: Mapping[str, object]) -> WorkflowSendGoodsAddress:
     if address_id in (None, ""):
         raise AlibabaResponseError("发货地址结果缺少 id")
     return WorkflowSendGoodsAddress(
-        id=int(address_id),
+        id=_required_int(address_id, "发货地址 id"),
         label=_address_label(raw),
         country=str(raw.get("country") or ""),
         province=str(raw.get("provinceName") or ""),
@@ -156,7 +156,7 @@ def _normalize_template_option(
     if template_id in (None, ""):
         raise AlibabaResponseError("运费模板结果缺少 id")
     return WorkflowFreightTemplateOption(
-        id=int(template_id),
+        id=_required_int(template_id, "运费模板 id"),
         name=str(raw.get("name") or template_id),
     )
 
@@ -168,14 +168,26 @@ def _normalize_template_detail(
     template_id = raw.get("id")
     if template_id in (None, ""):
         raise AlibabaResponseError("物流模板详情缺少 id")
+    raw_status = raw.get("status")
+    normalized_status = raw_status if isinstance(raw_status, (int, str)) else None
     return WorkflowFreightTemplateDetail(
-        id=int(template_id),
+        id=_required_int(template_id, "物流模板详情 id"),
         name=str(raw.get("name") or template_id),
-        status=raw.get("status") if isinstance(raw.get("status"), (int, str)) else None,
+        status=normalized_status,
         from_area_code=str(raw.get("fromAreaCode") or ""),
         address=str(raw.get("addressCodeText") or ""),
         remark=str(raw.get("remark") or ""),
     )
+
+
+def _required_int(value: object, field: str) -> int:
+    """将外部接口的整数或整数字符串字段转成整数，否则抛出稳定错误。"""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise AlibabaResponseError(f"{field} 不是合法整数")
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise AlibabaResponseError(f"{field} 不是合法整数") from exc
 
 
 def _raise_http_error(exc: Exception) -> None:

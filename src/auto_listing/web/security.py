@@ -1,4 +1,4 @@
-"""为本地审核服务提供边界鉴权和基础 HTTP 防护。"""
+"""为 API 服务提供边界鉴权和基础 HTTP 防护。"""
 
 from __future__ import annotations
 
@@ -7,23 +7,28 @@ import binascii
 import secrets
 
 from fastapi import Request
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import JSONResponse, Response
+from starlette.types import ASGIApp
 
 
 class ApiKeyMiddleware(BaseHTTPMiddleware):
     """除健康检查外，要求调用方提供配置的 API Key。"""
 
-    def __init__(self, app: object, api_key: str, max_request_body_bytes: int) -> None:
+    def __init__(self, app: ASGIApp, api_key: str, max_request_body_bytes: int) -> None:
         """保存经过启动配置校验的密钥和请求体限制。"""
         super().__init__(app)
         self._api_key = api_key
         self._max_request_body_bytes = max_request_body_bytes
 
-    async def dispatch(self, request: Request, call_next: object) -> Response:
+    async def dispatch(
+        self,
+        request: Request,
+        call_next: RequestResponseEndpoint,
+    ) -> Response:
         """先拒绝超限或未认证请求，再交给业务路由处理。"""
         if request.url.path == "/health":
-            return await call_next(request)  # type: ignore[misc]
+            return await call_next(request)
 
         content_length = request.headers.get("content-length")
         if (
@@ -39,7 +44,7 @@ class ApiKeyMiddleware(BaseHTTPMiddleware):
                 status_code=401,
                 headers={"WWW-Authenticate": 'Basic realm="1688-auto-listing", charset="UTF-8"'},
             )
-        return await call_next(request)  # type: ignore[misc]
+        return await call_next(request)
 
     def _is_authorized(self, request: Request) -> bool:
         """支持 API 客户端 Bearer/X-API-Key 和浏览器 HTTP Basic 三种安全传递方式。"""
@@ -64,11 +69,15 @@ class ApiKeyMiddleware(BaseHTTPMiddleware):
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    """附加不会破坏本地审核页的基础浏览器安全响应头。"""
+    """为 API 响应附加防缓存和浏览器隔离安全头。"""
 
-    async def dispatch(self, request: Request, call_next: object) -> Response:
+    async def dispatch(
+        self,
+        request: Request,
+        call_next: RequestResponseEndpoint,
+    ) -> Response:
         """为每一个业务响应写入防缓存和浏览器隔离策略。"""
-        response = await call_next(request)  # type: ignore[misc]
+        response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("X-Frame-Options", "DENY")

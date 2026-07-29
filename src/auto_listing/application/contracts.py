@@ -68,7 +68,7 @@ class ImageResultV1(StrictContractModel):
 
 
 class AttributeWorkflowInputV1(VersionedContractV1):
-    """定义未来属性工作流的稳定、无凭证输入消息。"""
+    """定义属性工作流的稳定、无凭证输入消息。"""
 
     job_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
     category: CategoryContextV1

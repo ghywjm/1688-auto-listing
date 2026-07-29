@@ -181,7 +181,7 @@ class PublisherGateway(Protocol):
 
 
 class AttributeWorkflowGateway(Protocol):
-    """声明未来属性工作流适配器必须实现的版本化边界。"""
+    """声明属性工作流适配器必须实现的版本化边界。"""
 
     def execute(self, value: AttributeWorkflowInputV1) -> AttributeWorkflowOutputV1:
         """执行一次属性推理并返回严格 v1 结果。"""

@@ -7,7 +7,7 @@ from auto_listing.domain.marketplace import NormalizedSchema
 
 def build_attribute_draft(schema: NormalizedSchema) -> dict[str, object]:
     """生成不包含选项明细和推测值的紧凑属性字段表。"""
-    cat_prop = {
+    cat_prop: dict[str, object] = {
         prop.name: {
             "label": prop.label,
             "required": prop.required,
@@ -17,7 +17,7 @@ def build_attribute_draft(schema: NormalizedSchema) -> dict[str, object]:
         }
         for prop in schema.item_properties
     }
-    sale_prop = {
+    sale_prop: dict[str, object] = {
         prop.name: {
             "label": prop.label,
             "required": prop.required,

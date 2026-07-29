@@ -111,10 +111,12 @@ def create_product_draft(
 ) -> ProductDraft:
     """使用统一时间戳创建内部商品草稿。"""
     now = datetime.now(UTC)
-    return ProductDraft(
-        job_id=job_id,
-        category=category,
-        created_at=now,
-        updated_at=now,
-        **values,
+    return ProductDraft.model_validate(
+        {
+            "job_id": job_id,
+            "category": category,
+            "created_at": now,
+            "updated_at": now,
+            **values,
+        }
     )
