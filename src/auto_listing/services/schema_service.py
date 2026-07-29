@@ -102,7 +102,25 @@ def merge_sub_schema(
         raise SchemaStructureError("getSubSchema 合并要求基础和增量 data 都是对象")
     for component_id, component in sub_data.items():
         base_data[str(component_id)] = deepcopy(component)
+    for top_level in ("global", "hierarchy"):
+        incoming = sub_schema.get(top_level)
+        if isinstance(incoming, Mapping):
+            existing = base_copy.get(top_level)
+            if isinstance(existing, dict):
+                _deep_merge(existing, incoming)
+            else:
+                base_copy[top_level] = deepcopy(incoming)
     return SchemaMergeResult(merged_schema=base_copy, requires_full_reload=False)
+
+
+def _deep_merge(target: dict[str, object], incoming: Mapping[str, object]) -> None:
+    """递归合并 getSubSchema 的局部全局/布局变化。"""
+    for key, value in incoming.items():
+        current = target.get(str(key))
+        if isinstance(current, dict) and isinstance(value, Mapping):
+            _deep_merge(current, value)
+        else:
+            target[str(key)] = deepcopy(value)
 
 
 def _normalize_component(component_id: str, raw_component: object) -> SchemaComponent:
@@ -123,6 +141,7 @@ def _normalize_component(component_id: str, raw_component: object) -> SchemaComp
         max_items=_optional_int(raw_fields.get("maxItems")),
         max_length=_optional_int(raw_fields.get("maxLength")),
         precision=_optional_int(raw_fields.get("precision")),
+        rules=_json_rules(raw_fields),
     )
 
 
@@ -177,7 +196,19 @@ def _normalize_property(raw_property: Mapping[str, object]) -> SchemaProperty:
         max_length=_optional_int(raw_property.get("maxLength")),
         support_img=bool(raw_property.get("supportImg", False)),
         options=options,
+        rules=_json_rules(raw_property),
     )
+
+
+def _json_rules(value: Mapping[str, object]) -> dict[str, object]:
+    """保留官方 Schema 的完整 JSON 规则，避免后续再猜字段。"""
+    try:
+        cloned = json.loads(json.dumps(dict(value), ensure_ascii=False))
+    except (TypeError, ValueError) as exc:
+        raise SchemaStructureError("Schema 规则包含不可序列化数据") from exc
+    if not isinstance(cloned, dict):
+        raise SchemaStructureError("Schema 规则必须是对象")
+    return cloned
 
 
 def _optional_int(value: object) -> int | None:

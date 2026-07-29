@@ -181,7 +181,11 @@ def test_main_run_prepares_yaml_job_and_prints_file_continue_instruction(
 
 def test_run_server_uses_settings_defaults(tmp_path: Path, monkeypatch: object) -> None:
     """验证服务命令在未覆盖参数时使用安全的回环地址和配置端口。"""
-    settings = Settings(project_root=tmp_path, _env_file=None)
+    settings = Settings(
+        project_root=tmp_path,
+        AUTO_LISTING_API_KEY="test-api-key",
+        _env_file=None,
+    )
     captured: dict[str, object] = {}
 
     def fake_run(app: object, host: str, port: int) -> None:
@@ -193,8 +197,45 @@ def test_run_server_uses_settings_defaults(tmp_path: Path, monkeypatch: object) 
     run_server(settings, host=None, port=None)
 
     assert captured["host"] == "127.0.0.1"
-    assert captured["port"] == 8765
+    assert captured["port"] == 4060
     assert captured["app"].state.draft_workflow is not None
+
+
+def test_run_server_reuses_alibaba_client_for_logistics_routes(
+    tmp_path: Path,
+    monkeypatch: object,
+) -> None:
+    """4060物流路由必须复用类目服务已经装配的1688客户端。"""
+    settings = Settings(
+        project_root=tmp_path,
+        AUTO_LISTING_API_KEY="test-api-key",
+        ALIBABA_APP_KEY="app-key",
+        ALIBABA_APP_SECRET="app-secret",
+        ALIBABA_ACCESS_TOKEN="token",
+        _env_file=None,
+    )
+    captured: dict[str, object] = {}
+
+    def fake_run(app: object, host: str, port: int) -> None:
+        """捕获应用而不启动真实监听。"""
+        captured["app"] = app
+
+    monkeypatch.setattr("auto_listing.app.uvicorn.run", fake_run)  # type: ignore[attr-defined]
+
+    run_server(settings, host=None, port=None)
+
+    app = captured["app"]
+    assert app.state.workflow_logistics_service is (  # type: ignore[attr-defined]
+        app.state.workflow_category_service.gateway  # type: ignore[attr-defined]
+    )
+
+
+def test_run_server_rejects_missing_api_key(tmp_path: Path) -> None:
+    """避免因误启动而暴露未鉴权的 4060 服务。"""
+    settings = Settings(project_root=tmp_path, _env_file=None)
+
+    with pytest.raises(ExternalConfigurationError, match="AUTO_LISTING_API_KEY"):
+        run_server(settings, host=None, port=None)
 
 
 def test_build_category_workflow_is_disabled_without_credentials(tmp_path: Path) -> None:

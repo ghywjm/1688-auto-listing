@@ -28,6 +28,8 @@ class DraftAttribute(BaseModel):
     field_type: str
     required: bool
     options: list[SchemaOption] = Field(default_factory=list)
+    customizable: bool = False
+    rules: dict[str, JsonValue] = Field(default_factory=dict)
     value: JsonValue | None = None
     text: str | None = None
 
@@ -48,6 +50,8 @@ class DraftSaleProperty(BaseModel):
     label: str
     required: bool
     support_img: bool
+    customizable: bool = False
+    rules: dict[str, JsonValue] = Field(default_factory=dict)
     options: list[SchemaOption] = Field(default_factory=list)
     values: list[DraftSaleValue] = Field(default_factory=list)
 

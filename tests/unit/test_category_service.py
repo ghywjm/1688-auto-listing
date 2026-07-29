@@ -28,6 +28,7 @@ class FakeCategoryGateway:
         self.candidates = candidates
         self.category_info = category_info
         self.schema_calls: list[tuple[int, str]] = []
+        self.subschema_calls: list[tuple[int, str, dict[str, object]]] = []
 
     def search_categories(self, keyword: str) -> list[CategoryCandidate]:
         """返回预设候选列表。"""
@@ -43,6 +44,16 @@ class FakeCategoryGateway:
         """记录参数并返回最小 Schema。"""
         self.schema_calls.append((category_id, scene))
         return {"global": {"systemParam": {"catId": category_id}}, "data": {}}
+
+    def get_sub_schema(
+        self,
+        category_id: int,
+        scene: str,
+        data_body: dict[str, object],
+    ) -> dict[str, object]:
+        """记录增量 Schema 参数并返回原始业务结果。"""
+        self.subschema_calls.append((category_id, scene, data_body))
+        return {"reload": False, "data": {"skuTable": {"fields": {}}}}
 
 
 def _sha256(path: Path) -> str:
@@ -131,3 +142,21 @@ def test_select_verifies_leaf_and_loads_schema() -> None:
     assert selection.name == "烘焙用纸"
     assert schema["global"]["systemParam"]["catId"] == 125748004
     assert gateway.schema_calls == [(125748004, "popular")]
+
+
+def test_get_sub_schema_forwards_raw_data_body_without_processing() -> None:
+    """类目服务只转发动态 Schema 请求，不合并或解释业务数据。"""
+    gateway = FakeCategoryGateway([])
+    data_body = {
+        "global": {"systemParam": {"catId": 1829}},
+        "data": {"quotationType": {"value": 1}},
+    }
+
+    result = CategoryService(gateway).get_sub_schema(
+        1829,
+        "popular",
+        data_body,
+    )
+
+    assert result == {"reload": False, "data": {"skuTable": {"fields": {}}}}
+    assert gateway.subschema_calls == [(1829, "popular", data_body)]

@@ -41,6 +41,7 @@ def build_initial_draft(job_id: str, artifact_store: ArtifactStore) -> ProductDr
         scene=selection.scene,
         schema_hash=schema.schema_hash,
     )
+    trade, logistics = _build_dynamic_sections(schema)
     return create_product_draft(
         job_id,
         category,
@@ -49,7 +50,57 @@ def build_initial_draft(job_id: str, artifact_store: ArtifactStore) -> ProductDr
         attributes=_build_attributes(schema, raw_attributes),
         sale_properties=_build_sale_properties(schema, raw_attributes),
         images=_build_images(image_groups),
+        trade=trade,
+        logistics=logistics,
     )
+
+
+def _build_dynamic_sections(
+    schema: NormalizedSchema,
+) -> tuple[dict[str, object], dict[str, object]]:
+    """从实时 Schema 导出交易/物流填写项，不预置业务选项。"""
+    trade: dict[str, object] = {}
+    logistics: dict[str, object] = {}
+    core = {"title", "catProp", "saleProp", "skuTable", "primaryPicture", "description"}
+    for component in schema.components:
+        if (
+            component.component_id in core
+            or not component.visible
+            or component.readonly
+        ):
+            continue
+        ui_type = component.ui_type.lower()
+        target = (
+            logistics
+            if any(token in ui_type for token in ("freight", "logistics", "address"))
+            else trade
+        )
+        if ui_type == "cbu_official_logistics":
+            target[component.label] = {
+                "weight": "",
+                "length": "",
+                "width": "",
+                "height": "",
+            }
+        else:
+            target[component.label] = _editable_component_value(component.rules)
+    return trade, logistics
+
+
+def _editable_component_value(rules: Mapping[str, object]) -> object:
+    """把 Schema 当前值转为可编辑文本，枚举优先显示官方 text。"""
+    raw_value = rules.get("value")
+    selected = raw_value.get("value") if isinstance(raw_value, Mapping) else raw_value
+    data_source = rules.get("dataSource")
+    if isinstance(data_source, list):
+        for option in data_source:
+            if isinstance(option, Mapping) and option.get("value") == selected:
+                return str(option.get("text") or selected or "")
+    if isinstance(raw_value, Mapping):
+        if "unit" in raw_value:
+            return str(raw_value.get("unit") or "")
+        return dict(raw_value)
+    return raw_value if raw_value is not None else ""
 
 
 def _build_attributes(
@@ -64,6 +115,7 @@ def _build_attributes(
     for prop in schema.item_properties:
         current = raw_values.get(prop.name, {})
         current_map = current if isinstance(current, Mapping) else {}
+        value, text = _resolve_attribute_value(prop, current_map)
         result[prop.name] = DraftAttribute(
             name=prop.name,
             property_id=prop.property_id,
@@ -72,10 +124,46 @@ def _build_attributes(
             field_type=prop.field_type,
             required=prop.required,
             options=prop.options,
-            value=current_map.get("value"),
-            text=current_map.get("text"),
+            customizable=prop.customizable,
+            rules=prop.rules,
+            value=value,
+            text=text,
         )
     return result
+
+
+def _resolve_attribute_value(
+    prop: object,
+    current: Mapping[object, object],
+) -> tuple[object | None, str | None]:
+    """把人工填写的官方 text 反查为当前实时 Schema 的 value。"""
+    raw_value = current.get("value")
+    raw_text = current.get("text")
+    if raw_value not in (None, "", []):
+        return raw_value, str(raw_text) if raw_text is not None else None
+    text = str(raw_text or "").strip()
+    if not text:
+        return None, None
+    options = getattr(prop, "options")
+    if not options:
+        return text, text
+    if getattr(prop, "ui_type").lower() == "checkbox":
+        texts = [part.strip() for part in text.split(",") if part.strip()]
+        option_by_text = {option.text: option for option in options}
+        missing = [item for item in texts if item not in option_by_text]
+        if missing:
+            raise WorkflowOutputError(
+                f"属性“{getattr(prop, 'label')}”没有实时 Schema 选项：{','.join(missing)}"
+            )
+        return [option_by_text[item].value for item in texts], ",".join(texts)
+    option = next((item for item in options if item.text == text), None)
+    if option is None:
+        if getattr(prop, "customizable"):
+            return text, text
+        raise WorkflowOutputError(
+            f"属性“{getattr(prop, 'label')}”没有实时 Schema 选项：{text}"
+        )
+    return option.value, option.text
 
 
 def _build_sale_properties(
@@ -99,6 +187,8 @@ def _build_sale_properties(
             label=prop.label,
             required=prop.required,
             support_img=prop.support_img,
+            customizable=prop.customizable,
+            rules=prop.rules,
             options=prop.options,
             values=[DraftSaleValue.model_validate(value) for value in values],
         )

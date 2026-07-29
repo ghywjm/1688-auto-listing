@@ -53,7 +53,38 @@ def _validate_single_attribute(
                 message=f"属性“{prop.label}”的 ID 与实时 Schema 不一致",
             )
         ]
-    if not prop.options:
+    if not prop.options or prop.customizable:
+        return []
+    if prop.ui_type == "checkbox":
+        values = _multiple_parts(attribute.value)
+        texts = _multiple_parts(attribute.text)
+        if len(values) != len(texts):
+            return [
+                DraftValidationIssue(
+                    code="ATTRIBUTE_TEXT_MISMATCH",
+                    field=field,
+                    message=f"属性“{prop.label}”的值和展示文本数量不匹配",
+                )
+            ]
+        options = {str(candidate.value): candidate for candidate in prop.options}
+        for value, text in zip(values, texts, strict=True):
+            option = options.get(value)
+            if option is None:
+                return [
+                    DraftValidationIssue(
+                        code="ATTRIBUTE_OPTION_INVALID",
+                        field=field,
+                        message=f"属性“{prop.label}”的值不在实时 Schema 选项中",
+                    )
+                ]
+            if option.text != text:
+                return [
+                    DraftValidationIssue(
+                        code="ATTRIBUTE_TEXT_MISMATCH",
+                        field=field,
+                        message=f"属性“{prop.label}”的值和展示文本不匹配",
+                    )
+                ]
         return []
     option = next(
         (candidate for candidate in prop.options if candidate.value == attribute.value),
@@ -81,3 +112,10 @@ def _validate_single_attribute(
 def _is_empty(value: object) -> bool:
     """判断属性值是否为空，同时保留数字零和布尔假为合法值。"""
     return value is None or value == "" or value == []
+
+
+def _multiple_parts(value: object) -> list[str]:
+    """将多选属性的逗号分隔值拆为逐项的 Schema 比对值。"""
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return [item.strip() for item in str(value).split(",") if item.strip()]

@@ -32,6 +32,18 @@ def _schema() -> NormalizedSchema:
                 field_type="string",
                 prop_type="normal",
             ),
+            SchemaProperty(
+                name="p-3",
+                property_id=3,
+                label="功能",
+                ui_type="checkbox",
+                field_type="enum",
+                prop_type="normal",
+                options=[
+                    SchemaOption(value=1, text="遮阳"),
+                    SchemaOption(value=2, text="透气"),
+                ],
+            ),
         ],
         sale_properties=[],
         schema_hash="A" * 64,
@@ -97,3 +109,13 @@ def test_invalid_option_and_mismatched_text_are_reported() -> None:
 
     assert value_issues[0].code == "ATTRIBUTE_OPTION_INVALID"
     assert text_issues[0].code == "ATTRIBUTE_TEXT_MISMATCH"
+
+
+def test_checkbox_attribute_accepts_multiple_schema_values() -> None:
+    """验证多选属性的逗号分隔值按每一项与实时 Schema 对应。"""
+    attributes = {
+        "p-1": _attribute("p-1", "steel", "不锈钢"),
+        "p-3": _attribute("p-3", "1,2", "遮阳,透气"),
+    }
+
+    assert validate_attribute_values(attributes, _schema()) == []

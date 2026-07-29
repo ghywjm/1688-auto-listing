@@ -25,6 +25,7 @@ class UploadPlanEntry(BaseModel):
     size_bytes: int = Field(gt=0, le=2 * 1024 * 1024)
     media_type: str = Field(pattern=r"^image/")
     file_name: str = ""
+    local_path: str | None = None
 
 
 class UploadPlan(BaseModel):

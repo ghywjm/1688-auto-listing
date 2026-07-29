@@ -13,6 +13,7 @@ import uvicorn
 from auto_listing.adapters.alibaba1688_client import Alibaba1688Client
 from auto_listing.adapters.bailian_client import BailianAsyncClient
 from auto_listing.adapters.coze_client import CozeAsyncClient
+from auto_listing.adapters.jushuitan_client import JushuitanClient
 from auto_listing.config import Settings
 from auto_listing.domain.errors import AutoListingError, ExternalConfigurationError
 from auto_listing.domain.job_input import load_job_input
@@ -183,6 +184,35 @@ def build_category_workflow(
     )
 
 
+def build_jushuitan_client(
+    settings: Settings,
+    http_client: httpx.Client,
+) -> JushuitanClient | None:
+    """在聚水潭凭证齐全时装配 SKU 查询客户端，未配置则保持可用的本地服务。"""
+    secret_fields = (
+        settings.jushuitan_app_key,
+        settings.jushuitan_app_secret,
+        settings.jushuitan_access_token,
+    )
+    secret_values = [
+        secret.get_secret_value().strip() if secret is not None else ""
+        for secret in secret_fields
+    ]
+    if not any(secret_values):
+        return None
+    if not all(secret_values):
+        raise ExternalConfigurationError(
+            "启用聚水潭 SKU 查询需要同时配置 App Key、App Secret 和 Access Token"
+        )
+    return JushuitanClient(
+        app_key=secret_values[0],
+        app_secret=secret_values[1],
+        access_token=secret_values[2],
+        http_client=http_client,
+        base_url=settings.jushuitan_base_url,
+    )
+
+
 def _secret_value(secret: object) -> str:
     """安全读取可选 SecretStr 的文本值，未配置时返回空字符串。"""
     if secret is None:
@@ -304,6 +334,7 @@ def run_yaml_job(
             job_store,
             http_client,
         )
+        jushuitan_client = build_jushuitan_client(settings, http_client)
         ai_workflow = build_ai_workflow(settings, job_store, http_client)
         title_image_assets = build_title_image_asset_service(settings, http_client)
         draft_workflow = DraftWorkflow(
@@ -329,6 +360,11 @@ def run_yaml_job(
 
 def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     """使用配置或命令行覆盖值启动本地审核服务。"""
+    api_key = _secret_value(settings.api_key)
+    if not api_key:
+        raise ExternalConfigurationError(
+            "启动审核服务需要设置 AUTO_LISTING_API_KEY"
+        )
     job_store = _create_store(settings)
     http_client = httpx.Client()
     try:
@@ -337,6 +373,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             job_store,
             http_client,
         )
+        jushuitan_client = build_jushuitan_client(settings, http_client)
         ai_workflow = build_ai_workflow(settings, job_store, http_client)
         draft_workflow = DraftWorkflow(
             job_store,
@@ -355,6 +392,19 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             ai_workflow=ai_workflow,
             draft_workflow=draft_workflow,
             payload_workflow=payload_workflow,
+            workflow_category_service=(
+                category_workflow.category_service
+                if category_workflow is not None
+                else None
+            ),
+            workflow_jushuitan_sku_service=jushuitan_client,
+            workflow_logistics_service=(
+                category_workflow.category_service.gateway
+                if category_workflow is not None
+                else None
+            ),
+            api_key=api_key,
+            max_request_body_bytes=settings.max_request_body_bytes,
         )
         uvicorn.run(
             app,
@@ -418,6 +468,9 @@ def main(
         return 0
     except AutoListingError as exc:
         print(f"操作失败：{exc}", file=sys.stderr)
+        cause = exc.__cause__
+        if cause is not None and str(cause) != str(exc):
+            print(f"根本原因：{cause}", file=sys.stderr)
         return 2
 
 

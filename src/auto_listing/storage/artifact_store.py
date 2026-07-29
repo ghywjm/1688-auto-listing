@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import yaml
 
@@ -69,7 +69,7 @@ class ArtifactStore:
             )
         relative = Path(relative_path)
         job_directory = (self.root / job_id).resolve()
-        if relative.is_absolute():
+        if relative.is_absolute() or PureWindowsPath(relative_path).drive:
             raise ArtifactPathError("任务产物路径必须是相对路径")
         target = (job_directory / relative).resolve()
         if not target.is_relative_to(job_directory):

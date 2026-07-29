@@ -1,6 +1,7 @@
 """验证 Coze 图片下载校验、上传计划和断点续传相册引用复用。"""
 
 import hashlib
+from pathlib import Path
 
 import httpx
 import pytest
@@ -107,3 +108,33 @@ def test_upload_missing_images_reuses_existing_sha256_reference() -> None:
 
     assert references[plan.entries[0].sha256].image_id == "already"
     assert album_client.calls == []
+
+
+def test_upload_plan_and_album_upload_reuse_localized_file(tmp_path: Path) -> None:
+    """验证已本地化的图片不会在相册上传时重新访问临时 URL。"""
+    local_path = tmp_path / "images/original/main-01.png"
+    local_path.parent.mkdir(parents=True)
+    image_bytes = b"local-image"
+    local_path.write_bytes(image_bytes)
+    images = DraftImages(
+        image_urls_id=["1", "0", "0"],
+        main_images=["https://expired.example/main.png"],
+    )
+    local_images = DraftImages(
+        image_urls_id=["1", "0", "0"],
+        main_images=["images/original/main-01.png"],
+    )
+    client = httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail("不应访问 Coze URL")))
+
+    plan = build_upload_plan(
+        "JOB-1", images, client, local_images=local_images, local_root=tmp_path
+    )
+    album_client = FakeAlbumClient()
+    references = upload_missing_images(
+        plan, "自动上架", album_client, {}, client, local_root=tmp_path
+    )
+
+    assert plan.entries[0].source_url == "https://expired.example/main.png"
+    assert plan.entries[0].local_path == "images/original/main-01.png"
+    assert references[plan.entries[0].sha256].image_id == "1"
+    assert album_client.calls[0][2] == image_bytes

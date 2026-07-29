@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from typing import Protocol
 
-from auto_listing.domain.errors import PublishUnknownError
+from auto_listing.domain.errors import AlibabaApiError, PublishRejectedError, PublishUnknownError
 from auto_listing.domain.payload import PublishPayload
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.job_store import JobStore
@@ -33,7 +33,9 @@ class PublishWorkflow:
         if confirmation.strip() != f"PUBLISH-{job_id}":
             raise PublishUnknownError(f"确认词错误，应输入 PUBLISH-{job_id}")
         if self.artifacts.exists(job_id, "publish_intent.json"):
-            raise PublishUnknownError("该任务已有未确认发布意图，已拒绝自动重发")
+            intent = self.artifacts.read_json(job_id, "publish_intent.json")
+            if intent.get("status") in {"SUBMISSION_STARTED", "UNKNOWN"}:
+                raise PublishUnknownError("该任务已有未确认发布意图，已拒绝自动重发")
         payload = PublishPayload.model_validate(self.artifacts.read_json(job_id, "publish_payload.json"))
         self.job_store.load(job_id)
         digest = hashlib.sha256(payload.model_dump_json().encode("utf-8")).hexdigest()
@@ -41,9 +43,29 @@ class PublishWorkflow:
         self.artifacts.write_json(job_id, "publish_request.json", {"cat_id": payload.cat_id, "scene": payload.scene, "payload_sha256": digest})
         try:
             response = self.publisher.publish_product(payload)
+        except AlibabaApiError as exc:
+            rejection = {
+                "job_id": job_id,
+                "payload_sha256": digest,
+                "status": "REJECTED",
+                "reason": type(exc).__name__,
+                "message": str(exc),
+            }
+            self.artifacts.write_json(job_id, "publish_intent.json", rejection)
+            self.artifacts.write_json(job_id, "publish_rejected.json", rejection)
+            raise PublishRejectedError(f"1688 已明确拒绝发布，修正后可重试：{exc}") from exc
         except Exception as exc:
-            self.artifacts.write_json(job_id, "publish_unknown.json", {"reason": type(exc).__name__})
-            raise PublishUnknownError("发布请求结果不确定，已保存意图且禁止自动重发") from exc
+            self.artifacts.write_json(job_id, "publish_intent.json", {
+                "job_id": job_id,
+                "payload_sha256": digest,
+                "status": "UNKNOWN",
+            })
+            self.artifacts.write_json(
+                job_id,
+                "publish_unknown.json",
+                {"reason": type(exc).__name__, "message": str(exc)},
+            )
+            raise PublishUnknownError(f"发布请求结果不确定，已保存意图且禁止自动重发：{exc}") from exc
         item_id = response.get("itemId")
         if item_id in (None, ""):
             self.artifacts.write_json(job_id, "publish_response.json", response)

@@ -138,6 +138,81 @@ class Alibaba1688Client:
         )
         return self._decode_business_data(payload, "getSubSchema")
 
+    def query_async_info(self, opt_type: str, data_json: Mapping[str, object]) -> dict[str, object]:
+        """按 Schema 中的异步选项类型查询品牌等动态值。"""
+        payload = self._call(
+            "product.asyncQueryInfo.getInfo",
+            {
+                "optType": opt_type,
+                "dataJson": json.dumps(data_json, ensure_ascii=False, separators=(",", ":")),
+            },
+        )
+        self._raise_top_level_error(payload)
+        result = payload.get("result")
+        if isinstance(result, Mapping):
+            return dict(result)
+        if isinstance(result, str):
+            try:
+                decoded = json.loads(result)
+            except json.JSONDecodeError as exc:
+                raise AlibabaResponseError("异步选项查询 result 不是有效 JSON") from exc
+            if isinstance(decoded, dict):
+                return decoded
+        raise AlibabaResponseError("异步选项查询响应缺少 result")
+
+    def get_freight_templates(
+        self, category_id: int, address_id: int | None = None
+    ) -> list[dict[str, object]]:
+        """按官方物流接口动态获取当前类目和发货地址可用模板。"""
+        payload = self._call(
+            "alibaba.logistics.freightTemplate.getList",
+            {"webSite": "1688", "categoryId": category_id, "addressId": address_id},
+            namespace="com.alibaba.logistics",
+        )
+        self._raise_top_level_error(payload)
+        templates = payload.get("freightTemplates")
+        if not isinstance(templates, list):
+            raise AlibabaResponseError("运费模板响应缺少 freightTemplates 数组")
+        return [dict(item) for item in templates if isinstance(item, Mapping)]
+
+    def list_send_goods_addresses(self) -> list[dict[str, object]]:
+        """获取当前授权卖家的发货地址列表。"""
+        payload = self._call(
+            "alibaba.logistics.mySendGoodsAddress.list.get",
+            {},
+            namespace="com.alibaba.logistics",
+        )
+        self._raise_top_level_error(payload)
+        addresses = payload.get("result")
+        if not isinstance(addresses, list):
+            raise AlibabaResponseError("发货地址响应缺少 result 数组")
+        return [dict(item) for item in addresses if isinstance(item, Mapping)]
+
+    def list_my_freight_templates(
+        self,
+        template_id: int | None = None,
+        *,
+        query_sub_template: bool = False,
+        query_rate: bool = False,
+    ) -> list[dict[str, object]]:
+        """按可选模板 ID 获取当前授权卖家的物流模板详情。"""
+        params: dict[str, object] = {
+            "querySubTemplate": query_sub_template,
+            "queryRate": query_rate,
+        }
+        if template_id is not None:
+            params["templateId"] = template_id
+        payload = self._call(
+            "alibaba.logistics.myFreightTemplate.list.get",
+            params,
+            namespace="com.alibaba.logistics",
+        )
+        self._raise_top_level_error(payload)
+        templates = payload.get("result")
+        if not isinstance(templates, list):
+            raise AlibabaResponseError("物流模板详情响应缺少 result 数组")
+        return [dict(item) for item in templates if isinstance(item, Mapping)]
+
     def upload_photo(
         self,
         album_name: str,
@@ -179,8 +254,12 @@ class Alibaba1688Client:
             {"catId": payload.cat_id, "scene": payload.scene, "dataBody": json.dumps(payload.data_body, ensure_ascii=False, separators=(",", ":"))},
         )
         result = raw.get("result")
-        if not isinstance(result, Mapping) or not _is_success(result.get("success")):
-            raise AlibabaApiError("新版商品发布业务失败")
+        if not isinstance(result, Mapping):
+            raise AlibabaApiError(f"新版商品发布业务失败：响应缺少 result，原始响应={json.dumps(raw, ensure_ascii=False)}")
+        if not _is_success(result.get("success")):
+            biz_code = result.get("bizCode") or "UNKNOWN"
+            biz_message = result.get("bizMsg") or "未知错误"
+            raise AlibabaApiError(f"新版商品发布业务失败：{biz_code} {biz_message}，原始 result={json.dumps(result, ensure_ascii=False)}")
         biz_data = result.get("bizData")
         if not isinstance(biz_data, Mapping):
             raise AlibabaResponseError("新版商品发布响应缺少 bizData")
@@ -221,9 +300,9 @@ class Alibaba1688Client:
             raise AlibabaResponseError("创建相册响应缺少 albumID")
         return str(album_id)
 
-    def _api_path(self, api_name: str) -> str:
+    def _api_path(self, api_name: str, namespace: str | None = None) -> str:
         """构造参与签名并附带 App Key 的 1688 API 相对路径。"""
-        return f"param2/1/{self.namespace}/{api_name}/{self.app_key}"
+        return f"param2/1/{namespace or self.namespace}/{api_name}/{self.app_key}"
 
     def _call(
         self,
@@ -231,9 +310,10 @@ class Alibaba1688Client:
         business_params: Mapping[str, object],
         *,
         files: Mapping[str, tuple[str, bytes, str]] | None = None,
+        namespace: str | None = None,
     ) -> dict[str, object]:
         """加入公共参数、签名并发送单次 1688 表单请求。"""
-        api_path = self._api_path(api_name)
+        api_path = self._api_path(api_name, namespace)
         params: dict[str, object] = {
             **business_params,
             "access_token": self._access_token,
@@ -264,10 +344,10 @@ class Alibaba1688Client:
 
     def _raise_top_level_error(self, payload: Mapping[str, object]) -> None:
         """把旧版类目接口的顶层错误字段转换为领域异常。"""
-        error_code = payload.get("errorCode")
+        error_code = payload.get("errorCode", payload.get("errCode"))
         success = payload.get("success", payload.get("succes"))
         if error_code not in (None, "", "0", 0) or success is False or success == "false":
-            error_message = payload.get("errorMsg") or "未知错误"
+            error_message = payload.get("errorMsg") or payload.get("errMsg") or "未知错误"
             raise AlibabaApiError(f"1688 接口失败：{error_code} {error_message}")
 
     def _decode_business_data(

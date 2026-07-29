@@ -33,6 +33,14 @@ class AlibabaResponseError(AutoListingError):
     """表示 1688 响应缺少字段或包含无法解析的数据。"""
 
 
+class JushuitanApiError(AutoListingError):
+    """表示聚水潭开放平台返回了明确的接口或业务失败。"""
+
+
+class JushuitanResponseError(AutoListingError):
+    """表示聚水潭响应缺少必需字段或结构不合法。"""
+
+
 class UnsupportedCategoryTypeError(AutoListingError):
     """表示类目类型无法映射到新版商品发布场景。"""
 
@@ -99,3 +107,7 @@ class PayloadValidationError(AutoListingError):
 
 class PublishUnknownError(AutoListingError):
     """表示发布未确认或远程写入结果不确定，禁止自动重试。"""
+
+
+class PublishRejectedError(AutoListingError):
+    """表示 1688 已明确拒绝发布，修正参数后可以再次提交。"""

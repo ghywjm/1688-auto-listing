@@ -1,6 +1,8 @@
-"""验证内部商品草稿可导出为人工可读的 YAML 文件。"""
+"""验证内部商品草稿可导出为人工可读的 YAML 文件，以及人工编辑结果可以合法回写。"""
 
 from datetime import UTC, datetime
+
+import pytest
 
 from auto_listing.domain.draft import (
     DraftAttribute,
@@ -10,8 +12,12 @@ from auto_listing.domain.draft import (
     DraftSku,
     ProductDraft,
 )
+from auto_listing.domain.errors import DraftValidationError
 from auto_listing.domain.marketplace import SchemaOption
-from auto_listing.services.file_draft_service import build_editable_draft_document
+from auto_listing.services.file_draft_service import (
+    apply_editable_draft_document,
+    build_editable_draft_document,
+)
 
 
 def test_build_editable_draft_document_uses_readable_labels_without_property_ids() -> None:
@@ -34,4 +40,105 @@ def test_build_editable_draft_document_uses_readable_labels_without_property_ids
     assert value["普通属性"]["货号"] == "13220"
     assert value["销售属性"]["尺码"] == ["均码"]
     assert value["SKU"][0]["组合"] == {"尺码": "均码"}
+    assert value["图片素材"] == {"主图": [], "详情图": [], "SKU图": []}
     assert "p-450" not in str(value)
+
+
+def test_apply_editable_draft_document_accepts_custom_text_when_options_empty() -> None:
+    """Schema 未提供固定选项（自定义销售属性）时应接受人工填写的自由文本，与网页版行为一致。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="TEST-002",
+        category=DraftCategory(category_id=1, name="保温杯", scene="popular", schema_hash="a" * 64),
+        sale_properties={
+            "p-3216": DraftSaleProperty(
+                name="p-3216", property_id=3216, label="颜色", required=True, support_img=False,
+            ),
+        },
+        created_at=now,
+        updated_at=now,
+    )
+    document = {
+        "销售属性": {"颜色": ["彩虹渐变"]},
+        "SKU": [{"价格": "9.9", "库存": 5, "商家编码": "SKU-1"}],
+    }
+
+    updated = apply_editable_draft_document(draft, document)
+
+    assert updated.sale_properties["p-3216"].values == [DraftSaleValue(value="彩虹渐变", text="彩虹渐变")]
+    assert updated.skus[0].sale_values == {"p-3216": "彩虹渐变"}
+
+
+def test_apply_editable_draft_document_rejects_unknown_text_when_options_present() -> None:
+    """Schema 提供了固定选项时仍必须严格校验，不能接受选项之外的文本。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="TEST-002",
+        category=DraftCategory(category_id=1, name="保温杯", scene="popular", schema_hash="a" * 64),
+        sale_properties={
+            "p-450": DraftSaleProperty(
+                name="p-450", property_id=450, label="尺码", required=True, support_img=False,
+                options=[SchemaOption(value=1, text="均码")],
+            ),
+        },
+        created_at=now,
+        updated_at=now,
+    )
+    document = {"销售属性": {"尺码": ["加大码"]}}
+
+    with pytest.raises(DraftValidationError, match="没有选项"):
+        apply_editable_draft_document(draft, document)
+
+
+def test_apply_editable_draft_document_maps_multiple_checkbox_texts_to_values() -> None:
+    """验证可编辑 YAML 的多选文本会回写为实时 Schema 的多个值。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="TEST-003",
+        category=DraftCategory(category_id=1, name="保温杯", scene="popular", schema_hash="a" * 64),
+        attributes={
+            "p-1": DraftAttribute(
+                name="p-1", property_id=1, label="功能", ui_type="checkbox",
+                field_type="enum", required=False,
+                options=[SchemaOption(value=1, text="遮阳"), SchemaOption(value=2, text="透气")],
+            )
+        },
+        created_at=now,
+        updated_at=now,
+    )
+
+    updated = apply_editable_draft_document(
+        draft,
+        {"普通属性": {"功能": "遮阳,透气"}, "SKU": []},
+    )
+
+    assert updated.attributes["p-1"].value == "1,2"
+    assert updated.attributes["p-1"].text == "遮阳,透气"
+
+
+def test_apply_editable_draft_document_binds_image_to_supported_sale_value() -> None:
+    """颜色图应写入销售属性值，不能只留在 SKU 行。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="TEST-004",
+        category=DraftCategory(category_id=1, name="帽子", scene="popular", schema_hash="a" * 64),
+        sale_properties={
+            "p-3216": DraftSaleProperty(
+                name="p-3216", property_id=3216, label="颜色", required=True,
+                support_img=True, customizable=True,
+            )
+        },
+        created_at=now,
+        updated_at=now,
+    )
+
+    updated = apply_editable_draft_document(
+        draft,
+        {
+            "销售属性": {"颜色": ["彩虹渐变"]},
+            "销售属性图片": {"颜色": {"彩虹渐变": "https://example.test/rainbow.png"}},
+            "SKU": [{"价格": "9.9", "库存": 5, "商家编码": "SKU-1"}],
+        },
+    )
+
+    assert updated.sale_properties["p-3216"].values[0].image_url == "https://example.test/rainbow.png"

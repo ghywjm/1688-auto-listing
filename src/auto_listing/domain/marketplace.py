@@ -49,6 +49,7 @@ class SchemaProperty(BaseModel):
     max_length: int | None = None
     support_img: bool = False
     options: list[SchemaOption] = Field(default_factory=list)
+    rules: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class SchemaComponent(BaseModel):
@@ -64,6 +65,7 @@ class SchemaComponent(BaseModel):
     max_items: int | None = None
     max_length: int | None = None
     precision: int | None = None
+    rules: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class NormalizedSchema(BaseModel):

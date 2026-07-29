@@ -377,6 +377,33 @@ def _runner(
     )
 
 
+def test_runner_recreates_missing_record_when_completed_ai_cache_is_preserved(
+    tmp_path: Path,
+) -> None:
+    """清理历史表单后保留 AI 结果时，自动补建 job.json 而不删除缓存。"""
+    job_store = JobStore(tmp_path)
+    artifacts = ArtifactStore(tmp_path)
+    artifacts.write_json("TEST-001", "title/normalized.json", {"titles": ["测试标题"]})
+    artifacts.write_json(
+        "TEST-001",
+        "images/groups.json",
+        {
+            "image_urls_id": ["1", "1", "1"],
+            "main_images": [],
+            "detail_images": [],
+            "sku_images": [],
+        },
+    )
+
+    _runner(
+        job_store, artifacts, FakeDraftWorkflow(), FakeAiWorkflow(job_store, artifacts)
+    )._create_or_load_job("TEST-001")
+
+    assert job_store.load("TEST-001").job_id == "TEST-001"
+    assert artifacts.exists("TEST-001", "title/normalized.json")
+    assert artifacts.exists("TEST-001", "images/groups.json")
+
+
 def test_runner_uses_directory_images_before_submitting_bailian_title(
     tmp_path: Path,
 ) -> None:

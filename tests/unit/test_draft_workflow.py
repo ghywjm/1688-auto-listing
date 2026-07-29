@@ -7,6 +7,7 @@ import pytest
 from auto_listing.domain.draft import DraftSaleValue, DraftSku
 from auto_listing.domain.errors import DraftValidationError, RevisionConflictError
 from auto_listing.orchestration.draft_workflow import DraftWorkflow
+from auto_listing.domain.states import JobState
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.draft_store import DraftStore
 from auto_listing.storage.job_store import JobStore
@@ -171,3 +172,31 @@ def test_approve_reports_missing_title_attribute_and_sku_fields(tmp_path: Path) 
 
     codes = {issue.code for issue in captured.value.issues}
     assert {"TITLE_REQUIRED", "ATTRIBUTE_REQUIRED", "SALE_PROPERTY_REQUIRED"} <= codes
+
+
+def test_approve_is_idempotent_after_draft_review(tmp_path: Path) -> None:
+    """文件草稿重复保存时允许再次确认，而不重复迁移任务状态。"""
+    workflow = _workflow(tmp_path)
+    initial = workflow.initialize("JOB-1")
+    titled = workflow.update_title("JOB-1", initial.revision, "不锈钢保温杯")
+    attributes = workflow.update_attributes(
+        "JOB-1", titled.revision, {"p-1": {"value": "steel", "text": "不锈钢"}}
+    )
+    sale = workflow.update_sale_properties(
+        "JOB-1",
+        attributes.revision,
+        {"p-2": [DraftSaleValue(value="silver", text="银色")]},
+    )
+    sku = sale.skus[0].model_copy(update={"price": "19.9", "stock": 10})
+    commercial = workflow.update_skus("JOB-1", sale.revision, [sku])
+    record = workflow.job_store.load("JOB-1")
+    workflow.job_store.save(
+        record.model_copy(update={"state": JobState.WAITING_ATTRIBUTES}),
+        expected_revision=record.revision,
+    )
+
+    first = workflow.approve("JOB-1", commercial.revision)
+    second = workflow.approve("JOB-1", first.revision)
+
+    assert second.confirmed is True
+    assert workflow.job_store.load("JOB-1").state is JobState.DRAFT_REVIEW

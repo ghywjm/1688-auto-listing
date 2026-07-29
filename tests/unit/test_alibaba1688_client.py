@@ -214,3 +214,124 @@ def test_upload_photo_creates_named_album_and_returns_image_reference() -> None:
 
     assert (image_id, image_url) == ("101", "img/ibank/main.jpg")
     assert len(calls) == 3
+
+
+def test_get_freight_templates_uses_logistics_namespace_and_filters() -> None:
+    """运费模板必须调物流命名空间并传官方筛选参数。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """校验物流接口路径与表单参数后返回一个模板。"""
+        assert request.url.path.endswith(
+            "/param2/1/com.alibaba.logistics/alibaba.logistics.freightTemplate.getList/123456"
+        )
+        form = parse_qs(request.content.decode("utf-8"))
+        assert form["webSite"] == ["1688"]
+        assert form["categoryId"] == ["1829"]
+        assert form["addressId"] == ["32358509"]
+        return httpx.Response(200, json={"freightTemplates": [{"id": 9, "name": "义乌模板"}]})
+
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
+    )
+
+    assert client.get_freight_templates(1829, 32358509) == [{"id": 9, "name": "义乌模板"}]
+
+
+def test_list_send_goods_addresses_uses_logistics_namespace() -> None:
+    """发货地址列表必须调用物流命名空间且不发送不存在的应用级参数。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """校验官方接口路径，并返回包含隐私字段的原始地址。"""
+        assert request.url.path.endswith(
+            "/param2/1/com.alibaba.logistics/"
+            "alibaba.logistics.mySendGoodsAddress.list.get/123456"
+        )
+        form = parse_qs(request.content.decode("utf-8"))
+        assert set(form) == {
+            "access_token",
+            "_aop_timestamp",
+            "_aop_signature",
+        }
+        return httpx.Response(
+            200,
+            json={
+                "result": [
+                    {
+                        "id": 5523650,
+                        "fullAddress": "浙江省^^^金华市^^^义乌市^^^义乌市",
+                        "isDefault": False,
+                        "mobile": "18657278398",
+                    }
+                ]
+            },
+        )
+
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
+    )
+
+    assert client.list_send_goods_addresses() == [
+        {
+            "id": 5523650,
+            "fullAddress": "浙江省^^^金华市^^^义乌市^^^义乌市",
+            "isDefault": False,
+            "mobile": "18657278398",
+        }
+    ]
+
+
+def test_list_my_freight_templates_sends_official_optional_flags() -> None:
+    """模板详情查询必须传模板 ID、子模板和费率开关。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """校验官方接口路径和三个应用级参数。"""
+        assert request.url.path.endswith(
+            "/param2/1/com.alibaba.logistics/"
+            "alibaba.logistics.myFreightTemplate.list.get/123456"
+        )
+        form = parse_qs(request.content.decode("utf-8"))
+        assert form["templateId"] == ["11864709"]
+        assert form["querySubTemplate"] == ["true"]
+        assert form["queryRate"] == ["false"]
+        return httpx.Response(
+            200,
+            json={
+                "result": [
+                    {
+                        "id": 11864709,
+                        "name": "test168",
+                        "status": 1,
+                        "fromAreaCode": "420802",
+                    }
+                ]
+            },
+        )
+
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
+    )
+
+    assert client.list_my_freight_templates(
+        11864709,
+        query_sub_template=True,
+        query_rate=False,
+    ) == [
+        {
+            "id": 11864709,
+            "name": "test168",
+            "status": 1,
+            "fromAreaCode": "420802",
+        }
+    ]

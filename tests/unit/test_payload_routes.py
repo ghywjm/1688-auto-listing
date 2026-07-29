@@ -34,4 +34,5 @@ def test_payload_routes_prepare_and_read_without_publish(tmp_path) -> None:
 
     assert prepared.status_code == 200
     assert loaded.json()["cat_id"] == 1
-    assert all(not ("product" in route.path and "add" in route.path) for route in client.app.routes)
+    paths = [getattr(route, "path", "") for route in client.app.routes]
+    assert all(not ("product" in path and "add" in path) for path in paths)

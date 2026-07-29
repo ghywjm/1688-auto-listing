@@ -1,5 +1,9 @@
 # 1688 商品自动上架准备工具
 
+
+python -m auto_listing.app serve
+
+
 本项目在本地生成、审核并校验 1688 商品发布数据。当前已实现任务持久化、1688 动态类目与 Schema、百炼异步标题任务、Coze 异步图片任务；首版仍停在 `READY_FOR_PUBLISH` 之前，不调用 `new.product.add`。
 
 ## 项目位置
@@ -126,8 +130,21 @@ python -m auto_listing.app serve
 服务启动后可以访问：
 
 ```text
-http://127.0.0.1:8765/health
-http://127.0.0.1:8765/api/jobs/JOB-001
+http://127.0.0.1:4060/health
+http://127.0.0.1:4060/api/jobs/JOB-001
+```
+
+启动服务前必须在 `.env` 设置 `AUTO_LISTING_API_KEY`。API 请求使用
+`Authorization: Bearer <key>` 或 `X-API-Key: <key>`；审核页面可使用浏览器 HTTP Basic，用户名固定为 `api`、密码为该 Key。服务已关闭 `/docs` 和 `/openapi.json`。通过 cpolar 暴露服务时无需额外配置 Host 白名单，但必须妥善保管 API Key。
+
+百炼按关键词直接获取 1688 叶子类目时使用无状态接口，不需要提前创建本地任务：
+
+```http
+POST /workflow/1688/category/search
+Authorization: Bearer <AUTO_LISTING_API_KEY>
+Content-Type: application/json
+
+{"keyword":"空气炸锅纸"}
 ```
 
 ## 当前安全边界
@@ -153,7 +170,7 @@ python -m auto_listing.app create --job JOB-001
 启动服务后搜索类目：
 
 ```text
-POST http://127.0.0.1:8765/api/jobs/JOB-001/category/search
+POST http://127.0.0.1:4060/api/jobs/JOB-001/category/search
 Content-Type: application/json
 
 {"keyword":"空气炸锅纸"}
@@ -162,7 +179,7 @@ Content-Type: application/json
 人工从响应候选中选择类目：
 
 ```text
-POST http://127.0.0.1:8765/api/jobs/JOB-001/category/select
+POST http://127.0.0.1:4060/api/jobs/JOB-001/category/select
 Content-Type: application/json
 
 {"category_id":125748004}
@@ -205,7 +222,7 @@ AUTO_LISTING_COZE_APP_ID=
 ### 提交百炼标题任务
 
 ```text
-POST http://127.0.0.1:8765/api/jobs/JOB-001/workflows/title/submit
+POST http://127.0.0.1:4060/api/jobs/JOB-001/workflows/title/submit
 Content-Type: application/json
 
 {
@@ -223,7 +240,7 @@ Content-Type: application/json
 服务会使用百炼官方 Responses API 的 `background=true` 提交并立即保存 `bailian_task_id`，不会在一次 HTTP 请求里等待 600 秒。之后按需查询一次：
 
 ```text
-POST http://127.0.0.1:8765/api/jobs/JOB-001/workflows/title/refresh
+POST http://127.0.0.1:4060/api/jobs/JOB-001/workflows/title/refresh
 ```
 
 ### 提交 Coze 图片任务
@@ -231,7 +248,7 @@ POST http://127.0.0.1:8765/api/jobs/JOB-001/workflows/title/refresh
 HTTP 接口仍接受服务所在电脑可读取的手工本地路径。四个数组字段会逐文件上传，`moban` 是单个模板图片：
 
 ```text
-POST http://127.0.0.1:8765/api/jobs/JOB-001/workflows/images/submit
+POST http://127.0.0.1:4060/api/jobs/JOB-001/workflows/images/submit
 Content-Type: application/json
 
 {
@@ -253,7 +270,7 @@ Content-Type: application/json
 之后按需查询一次：
 
 ```text
-POST http://127.0.0.1:8765/api/jobs/JOB-001/workflows/images/refresh
+POST http://127.0.0.1:4060/api/jobs/JOB-001/workflows/images/refresh
 ```
 
 这不是把整个程序分三次重新运行。`submit` 和后续一个或多个 `refresh` 都属于同一个 `JOB-001`，远程 ID 已写入 `output/JOB-001/job.json`；关闭后端再启动也会沿用同一 ID，不会重复提交。
@@ -294,7 +311,7 @@ output/JOB-001/
 当类目和 Schema 已选择完成后，可以打开本地审核页。页面会在首次访问时生成 `output/JOB-001/draft.json`；之后再次打开会读取已有草稿，不覆盖人工修改。
 
 ```text
-http://127.0.0.1:8765/jobs/JOB-001
+http://127.0.0.1:4060/jobs/JOB-001
 ```
 
 `draft.json` 是内部商品草稿文件，不是 1688 店铺草稿链接，也不会出现在 1688 后台。它的作用是把类目、Schema、标题候选、Coze 图片分组和人工填写内容合成一份可恢复、可校验的本地草稿。

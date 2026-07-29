@@ -107,9 +107,13 @@ class DraftWorkflow:
         schema = self._load_schema(job_id)
         validation = validate_attribute_values(attributes, schema)
         # 编辑阶段允许其他必填项暂时为空，但当前提交值本身必须合法。
-        issues.extend(issue for issue in validation if issue.code != "ATTRIBUTE_REQUIRED")
+        issues.extend(
+            issue for issue in validation if issue.code != "ATTRIBUTE_REQUIRED"
+        )
         self._raise_if_issues(issues)
-        updated = draft.model_copy(update={"attributes": attributes, "confirmed": False})
+        updated = draft.model_copy(
+            update={"attributes": attributes, "confirmed": False}
+        )
         return self.draft_store.save(updated, expected_revision=revision)
 
     def update_sale_properties(
@@ -133,7 +137,9 @@ class DraftWorkflow:
                     )
                 )
                 continue
-            legal_options = {str(option.value): option.text for option in current.options}
+            legal_options = {
+                str(option.value): option.text for option in current.options
+            }
             for value in values:
                 if legal_options and legal_options.get(str(value.value)) != value.text:
                     issues.append(
@@ -249,7 +255,11 @@ class DraftWorkflow:
             expected_revision=revision,
         )
         record = self.job_store.load(job_id)
-        target_state = transition_job_state(record.state, JobState.DRAFT_REVIEW)
+        target_state = (
+            record.state
+            if record.state is JobState.DRAFT_REVIEW
+            else transition_job_state(record.state, JobState.DRAFT_REVIEW)
+        )
         self.job_store.save(
             record.model_copy(update={"state": target_state, "last_error": None}),
             expected_revision=record.revision,

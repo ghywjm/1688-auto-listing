@@ -27,7 +27,6 @@ from auto_listing.services.attribute_service import (
 )
 from auto_listing.services.draft_service import build_initial_draft
 from auto_listing.services.input_image_service import discover_coze_input_images
-from auto_listing.services.title_image_asset_service import TitleImageAssetService
 from auto_listing.services.workflow_cache_reset_service import WorkflowCacheResetService
 from auto_listing.services.image_persistence_service import persist_image_groups
 from auto_listing.services.run_progress_service import RunProgressLogger
@@ -41,9 +40,7 @@ from auto_listing.storage.job_store import JobStore
 class CategoryWorkflowProtocol(Protocol):
     """声明交互运行器使用的类目动作。"""
 
-    def search_for_job(
-        self, job_id: str, keyword: str
-    ) -> list[CategoryCandidate]:
+    def search_for_job(self, job_id: str, keyword: str) -> list[CategoryCandidate]:
         """搜索任务类目候选。"""
         ...
 
@@ -167,7 +164,9 @@ class YamlJobRunner:
                     sort_keys=False,
                 ),
             )
-            self._log_info("04/06", "草稿组装", "已生成 product_draft.yaml，等待人工填写")
+            self._log_info(
+                "04/06", "草稿组装", "已生成 product_draft.yaml，等待人工填写"
+            )
         self._log_info("06/06", "审核结果", "草稿已生成，等待人工审核")
         return value.job_id
 
@@ -175,12 +174,10 @@ class YamlJobRunner:
         """在创建任务前验证 Coze 将要上传的全部本地图片。"""
         if not value.coze.enabled:
             return
-        if self.artifact_store.exists(
-            value.job_id, "images/groups.json"
-        ) or self.artifact_store.exists(
-            value.job_id, "images/submission.json"
-        ) or self.artifact_store.exists(
-            value.job_id, "images/submission_intent.json"
+        if (
+            self.artifact_store.exists(value.job_id, "images/groups.json")
+            or self.artifact_store.exists(value.job_id, "images/submission.json")
+            or self.artifact_store.exists(value.job_id, "images/submission_intent.json")
         ):
             return
         try:
@@ -236,7 +233,17 @@ class YamlJobRunner:
         try:
             self.job_store.load(job_id)
         except JobNotFoundError:
+            if self._has_reusable_workflow_cache(job_id):
+                self.job_store.restore_missing_record(job_id)
+                return
             self.job_store.create(job_id)
+
+    def _has_reusable_workflow_cache(self, job_id: str) -> bool:
+        """仅在保留了已完成的标题或图片结果时允许补建 job.json。"""
+        return any(
+            self.artifact_store.exists(job_id, path)
+            for path in ("title/normalized.json", "images/groups.json")
+        )
 
     def _prepare_category(self, value: JobYamlInput) -> None:
         """搜索、展示并验证一次人工类目选择。"""
@@ -262,9 +269,7 @@ class YamlJobRunner:
             ),
         )
         for index, candidate in enumerate(candidates, start=1):
-            self.write_output(
-                f"[{index}] {candidate.category_id} - {candidate.name}"
-            )
+            self.write_output(f"[{index}] {candidate.category_id} - {candidate.name}")
         self.write_output("请选择序号或类目 ID：")
         selected_id = self._resolve_category_choice(self.read_input(), candidates)
         self.category_workflow.select_for_job(value.job_id, selected_id)
@@ -295,9 +300,7 @@ class YamlJobRunner:
         self, value: JobYamlInput
     ) -> list[CategoryCandidate]:
         """中断恢复时复用候选产物，首次运行才调用类目搜索。"""
-        if not self.artifact_store.exists(
-            value.job_id, "category_candidates.json"
-        ):
+        if not self.artifact_store.exists(value.job_id, "category_candidates.json"):
             assert self.category_workflow is not None
             return self.category_workflow.search_for_job(
                 value.job_id, value.category.keyword
@@ -401,7 +404,12 @@ class YamlJobRunner:
             self._log_info("03/06", "百炼标题", "正在提交异步任务")
             self.ai_workflow.submit_title(value.job_id, workflow_input)
             record = self.job_store.load(value.job_id)
-            self._log_info("03/06", "百炼标题", "异步任务已提交", remote_id=record.remote_ids.get("bailian_task_id"))
+            self._log_info(
+                "03/06",
+                "百炼标题",
+                "异步任务已提交",
+                remote_id=record.remote_ids.get("bailian_task_id"),
+            )
         return self.ai_workflow.refresh_title
 
     def _resolve_bailian_workflow_input(
@@ -472,7 +480,12 @@ class YamlJobRunner:
             self._log_info("03/06", "Coze 图片", "正在上传输入图片并提交异步任务")
             self.ai_workflow.submit_images(value.job_id, workflow_input)
             record = self.job_store.load(value.job_id)
-            self._log_info("03/06", "Coze 图片", "异步任务已提交", remote_id=record.remote_ids.get("coze_execute_id"))
+            self._log_info(
+                "03/06",
+                "Coze 图片",
+                "异步任务已提交",
+                remote_id=record.remote_ids.get("coze_execute_id"),
+            )
         return self.ai_workflow.refresh_images
 
     def _reconcile_remote_id(
@@ -543,7 +556,8 @@ class YamlJobRunner:
                 poll_counts[branch_name] += 1
                 elapsed = int(self.monotonic() - started_at)
                 self._log_info(
-                    "03/06", label,
+                    "03/06",
+                    label,
                     f"第 {poll_counts[branch_name]} 次查询，状态={result.status.value}，累计等待 {elapsed} 秒",
                     remote_id=result.remote_id,
                 )
@@ -554,11 +568,24 @@ class YamlJobRunner:
                         # 图片 URL 可能短时失效，不能等待并行标题分支结束后再下载。
                         self._persist_completed_images(job_id)
                     del active[branch_name]
-                    self._log_info("03/06", label, "远程任务完成，本地标准结果已生成", remote_id=result.remote_id)
+                    self._log_info(
+                        "03/06",
+                        label,
+                        "远程任务完成，本地标准结果已生成",
+                        remote_id=result.remote_id,
+                    )
                     continue
                 if result.status in {RemoteRunStatus.FAILED, RemoteRunStatus.CANCELLED}:
-                    message = result.error_message or f"远程状态为 {result.status.value}"
-                    self._log_failure("03/06", label, "查询异步结果", message, remote_id=result.remote_id)
+                    message = (
+                        result.error_message or f"远程状态为 {result.status.value}"
+                    )
+                    self._log_failure(
+                        "03/06",
+                        label,
+                        "查询异步结果",
+                        message,
+                        remote_id=result.remote_id,
+                    )
                     self.workflow_cache_reset.reset_confirmed_failure(
                         job_id, branch_name
                     )
@@ -570,7 +597,9 @@ class YamlJobRunner:
                     raise YamlRunnerError(f"{label}失败：{message}")
             if self.monotonic() - started_at >= self.timeout_seconds:
                 labels = "、".join(label for label, _, _ in active.values())
-                raise YamlRunnerError(f"{labels}等待超时；远程 ID 已保存，可再次运行继续查询")
+                raise YamlRunnerError(
+                    f"{labels}等待超时；远程 ID 已保存，可再次运行继续查询"
+                )
             self.sleep(self.poll_interval_seconds)
 
     def _persist_completed_images(self, job_id: str) -> None:
@@ -583,14 +612,20 @@ class YamlJobRunner:
         if self.http_client is None:
             self._log_info("05/06", "图片资产", "当前运行器未配置下载连接，跳过本地化")
             return
-        images = DraftImages.model_validate(self.artifact_store.read_json(job_id, "images/groups.json"))
+        images = DraftImages.model_validate(
+            self.artifact_store.read_json(job_id, "images/groups.json")
+        )
         self._log_info("05/06", "图片资产", "开始下载 Coze 临时图片到本地")
         try:
             persist_image_groups(job_id, images, self.artifact_store, self.http_client)
         except Exception as exc:
             self._log_failure("05/06", "图片资产", "下载并校验 Coze 图片", str(exc))
             raise
-        for path in sorted((self.artifact_store.root / job_id / "images" / "compression").glob("*.json")):
+        for path in sorted(
+            (self.artifact_store.root / job_id / "images" / "compression").glob(
+                "*.json"
+            )
+        ):
             value = json.loads(path.read_text(encoding="utf-8"))
             self._log_info(
                 "05/06",
@@ -599,12 +634,22 @@ class YamlJobRunner:
             )
         self._log_info("05/06", "图片资产", "图片已本地化，可安全预览和后续上传")
 
-    def _log_info(self, stage: str, branch: str, message: str, *, remote_id: str | None = None) -> None:
+    def _log_info(
+        self, stage: str, branch: str, message: str, *, remote_id: str | None = None
+    ) -> None:
         """在运行器内部安全写入普通阶段日志。"""
         if self.progress is not None:
             self.progress.info(stage, branch, message, remote_id=remote_id)
 
-    def _log_failure(self, stage: str, branch: str, operation: str, reason: str, *, remote_id: str | None = None) -> None:
+    def _log_failure(
+        self,
+        stage: str,
+        branch: str,
+        operation: str,
+        reason: str,
+        *,
+        remote_id: str | None = None,
+    ) -> None:
         """在运行器内部安全写入可定位的失败阶段日志。"""
         if self.progress is not None:
             self.progress.failure(stage, branch, operation, reason, remote_id=remote_id)

@@ -11,9 +11,17 @@ from auto_listing.domain.draft import (
     DraftSku,
     ProductDraft,
 )
-from auto_listing.domain.marketplace import NormalizedSchema
-from auto_listing.domain.payload import ImageRole, UploadPlan, UploadPlanEntry, UploadedImageReference
-from auto_listing.services.payload_service import build_publish_payload
+from auto_listing.domain.marketplace import NormalizedSchema, SchemaOption
+from auto_listing.domain.payload import (
+    ImageRole,
+    UploadPlan,
+    UploadPlanEntry,
+    UploadedImageReference,
+)
+from auto_listing.services.payload_service import (
+    _build_dynamic_components,
+    build_publish_payload,
+)
 
 
 def test_build_payload_maps_uploaded_main_detail_and_sku_images() -> None:
@@ -21,36 +29,371 @@ def test_build_payload_maps_uploaded_main_detail_and_sku_images() -> None:
     now = datetime.now(UTC)
     draft = ProductDraft(
         job_id="JOB-1",
-        category=DraftCategory(category_id=1001, name="杯子", scene="popular", schema_hash="a" * 64),
+        category=DraftCategory(
+            category_id=1001, name="杯子", scene="popular", schema_hash="a" * 64
+        ),
         selected_title="不锈钢保温杯",
         attributes={
-            "p-1": DraftAttribute(name="p-1", property_id=1, label="材质", ui_type="select", field_type="string", required=True, value="steel", text="不锈钢")
+            "p-1": DraftAttribute(
+                name="p-1",
+                property_id=1,
+                label="材质",
+                ui_type="select",
+                field_type="string",
+                required=True,
+                value="steel",
+                text="不锈钢",
+            )
         },
         sale_properties={
-            "p-2": DraftSaleProperty(name="p-2", property_id=2, label="颜色", required=True, support_img=True, values=[DraftSaleValue(value="white", text="白色", image_url="https://source/sku.jpg")])
+            "p-2": DraftSaleProperty(
+                name="p-2",
+                property_id=2,
+                label="颜色",
+                required=True,
+                support_img=True,
+                values=[
+                    DraftSaleValue(
+                        value="white", text="白色", image_url="https://source/sku.jpg"
+                    )
+                ],
+            )
         },
-        skus=[DraftSku(combination_key='p-2="white"', sale_values={"p-2": "white"}, price="20.00", stock=10, sku_code="CUP-W")],
-        images=DraftImages(image_urls_id=["1", "1", "1"], main_images=["https://source/main.jpg"], detail_images=["https://source/detail.jpg"], sku_images=["https://source/sku.jpg"]),
+        skus=[
+            DraftSku(
+                combination_key='p-2="white"',
+                sale_values={"p-2": "white"},
+                price="20.00",
+                stock=10,
+                sku_code="CUP-W",
+            )
+        ],
+        images=DraftImages(
+            image_urls_id=["1", "1", "1"],
+            main_images=["https://source/main.jpg"],
+            detail_images=["https://source/detail.jpg"],
+            sku_images=["https://source/sku.jpg"],
+        ),
         confirmed=True,
         created_at=now,
         updated_at=now,
     )
-    schema = NormalizedSchema(category_id=1001, scene="popular", context_path="/popular", active_component_ids=[], components=[], item_properties=[], sale_properties=[], schema_hash="a" * 64)
-    plan = UploadPlan(job_id="JOB-1", entries=[
-        UploadPlanEntry(role=ImageRole.MAIN, position=0, source_url="https://source/main.jpg", sha256="a" * 64, size_bytes=1, media_type="image/jpeg"),
-        UploadPlanEntry(role=ImageRole.DETAIL, position=0, source_url="https://source/detail.jpg", sha256="b" * 64, size_bytes=1, media_type="image/jpeg"),
-        UploadPlanEntry(role=ImageRole.SKU, position=0, source_url="https://source/sku.jpg", sha256="c" * 64, size_bytes=1, media_type="image/jpeg"),
-    ])
+    schema = NormalizedSchema(
+        category_id=1001,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=[],
+        components=[],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="a" * 64,
+    )
+    plan = UploadPlan(
+        job_id="JOB-1",
+        entries=[
+            UploadPlanEntry(
+                role=ImageRole.MAIN,
+                position=0,
+                source_url="https://source/main.jpg",
+                sha256="a" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            ),
+            UploadPlanEntry(
+                role=ImageRole.DETAIL,
+                position=0,
+                source_url="https://source/detail.jpg",
+                sha256="b" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            ),
+            UploadPlanEntry(
+                role=ImageRole.SKU,
+                position=0,
+                source_url="https://source/sku.jpg",
+                sha256="c" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            ),
+        ],
+    )
     references = {
-        "a" * 64: UploadedImageReference(sha256="a" * 64, image_id="1", image_url="img/ibank/main.jpg"),
-        "b" * 64: UploadedImageReference(sha256="b" * 64, image_id="2", image_url="img/ibank/detail.jpg"),
-        "c" * 64: UploadedImageReference(sha256="c" * 64, image_id="3", image_url="img/ibank/sku.jpg"),
+        "a" * 64: UploadedImageReference(
+            sha256="a" * 64, image_id="1", image_url="img/ibank/main.jpg"
+        ),
+        "b" * 64: UploadedImageReference(
+            sha256="b" * 64, image_id="2", image_url="img/ibank/detail.jpg"
+        ),
+        "c" * 64: UploadedImageReference(
+            sha256="c" * 64, image_id="3", image_url="img/ibank/sku.jpg"
+        ),
     }
 
     payload = build_publish_payload(draft, schema, plan, references)
 
     form_values = payload.data_body["formValues"]
     assert form_values["primaryPicture"]["imageList"] == [{"url": "img/ibank/main.jpg"}]
-    assert "img/ibank/detail.jpg" in form_values["description"]["detailList"][0]["content"]
+    assert form_values["description"]["detailList"][0]["content"] == (
+        '<p><img src="https://cbu01.alicdn.com/img/ibank/detail.jpg" /></p>'
+    )
     assert form_values["saleProp"]["p-2"][0]["imgUrl"] == "img/ibank/sku.jpg"
+    assert form_values["saleProp"]["p-2"][0]["value"] == -1
+    assert form_values["saleProp"]["p-2"][0]["custom"] is True
+    assert form_values["skuTable"][0]["sku_props"][0]["value"] == -1
     assert payload.data_body["global"]["systemParam"]["catId"] == 1001
+
+
+def test_build_payload_maps_live_schema_terms_and_checkbox_values() -> None:
+    """验证交易/物流中文填写项按实时 Schema 转成发布接口字段。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="JOB-2",
+        category=DraftCategory(
+            category_id=1829,
+            name="成人帽",
+            scene="popular",
+            schema_hash="b" * 64,
+        ),
+        selected_title="遮阳帽",
+        attributes={
+            "p-1141": DraftAttribute(
+                name="p-1141",
+                property_id=1141,
+                label="功能",
+                ui_type="checkbox",
+                field_type="enum",
+                required=True,
+                options=[
+                    SchemaOption(value=9206874, text="遮阳"),
+                    SchemaOption(value=137928, text="透气"),
+                ],
+                value="9206874,137928",
+                text="遮阳,透气",
+            )
+        },
+        sale_properties={},
+        skus=[],
+        images=DraftImages(
+            image_urls_id=["1", "1", "1"],
+            main_images=["https://source/main.jpg"],
+            detail_images=["https://source/detail.jpg"],
+            sku_images=[],
+        ),
+        trade={
+            "网上订购": "支持",
+            "计量单位": "顶",
+            "报价方式": "按产品数量报价",
+            "库存扣减设置": "支付时扣减",
+            "最小起订量": "1",
+            "上架时间": "立即上架",
+        },
+        logistics={
+            "发货地址": "浙江省 金华市 义乌市",
+            "运费": "普通产品代发包邮",
+        },
+        confirmed=True,
+        created_at=now,
+        updated_at=now,
+    )
+    schema = NormalizedSchema(
+        category_id=1829,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=[
+            "title",
+            "catProp",
+            "onlineTrade",
+            "cbuUnit",
+            "quotationType",
+            "invReduce",
+            "beginAmount",
+            "upshelfTime",
+            "cbuSendAddress",
+            "freight",
+            "supplyType",
+            "officialLogistics",
+        ],
+        components=[],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="b" * 64,
+    )
+    raw_schema = {
+        "data": {
+            "onlineTrade": {
+                "fields": {
+                    "label": "网上订购",
+                    "dataSource": [{"value": 17410, "text": "支持"}],
+                }
+            },
+            "cbuUnit": {
+                "fields": {
+                    "uiType": "cbu_unit",
+                    "label": "计量单位",
+                    "value": {"unit": "顶"},
+                }
+            },
+            "quotationType": {
+                "fields": {
+                    "label": "报价方式",
+                    "dataSource": [{"value": 2, "text": "按产品数量报价"}],
+                }
+            },
+            "invReduce": {
+                "fields": {
+                    "label": "库存扣减设置",
+                    "dataSource": [{"value": "2", "text": "支付时扣减"}],
+                }
+            },
+            "beginAmount": {
+                "fields": {"uiType": "cbu_begin_amount", "label": "最小起订量"}
+            },
+            "upshelfTime": {
+                "fields": {
+                    "label": "上架时间",
+                    "value": {"value": 1, "extValue": None, "subText": None},
+                    "dataSource": [{"value": 1, "text": "立即上架"}],
+                }
+            },
+            "cbuSendAddress": {
+                "fields": {
+                    "label": "发货地址",
+                    "value": {"value": 32358509},
+                    "dataSource": [
+                        {
+                            "value": 32358509,
+                            "text": "浙江省 金华市 义乌市 廿三里街道 春潮路5号2栋2楼",
+                        }
+                    ],
+                }
+            },
+            "freight": {
+                "fields": {
+                    "uiType": "cbu_freight",
+                    "label": "运费",
+                    "value": {"freightType": "T", "freightId": None},
+                    "dataSource": [{"value": 9988, "text": "普通产品代发包邮"}],
+                }
+            },
+            "supplyType": {
+                "fields": {
+                    "label": "供货方式",
+                    "dataSource": [{"value": 1, "text": "现货"}],
+                }
+            },
+            "officialLogistics": {
+                "fields": {
+                    "label": "件重尺",
+                    "value": {"showLogisticsCategory": "item"},
+                }
+            },
+        }
+    }
+    plan = UploadPlan(
+        job_id="JOB-2",
+        entries=[
+            UploadPlanEntry(
+                role=ImageRole.MAIN,
+                position=0,
+                source_url="https://source/main.jpg",
+                sha256="a" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            ),
+            UploadPlanEntry(
+                role=ImageRole.DETAIL,
+                position=0,
+                source_url="https://source/detail.jpg",
+                sha256="b" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            ),
+        ],
+    )
+    references = {
+        "a" * 64: UploadedImageReference(
+            sha256="a" * 64,
+            image_id="1",
+            image_url="img/ibank/main.jpg",
+        ),
+        "b" * 64: UploadedImageReference(
+            sha256="b" * 64,
+            image_id="2",
+            image_url="img/ibank/detail.jpg",
+        ),
+    }
+
+    payload = build_publish_payload(draft, schema, plan, references, raw_schema)
+
+    form_values = payload.data_body["formValues"]
+    assert form_values["catProp"]["p-1141"] == {
+        "value": [9206874, 137928],
+        "text": "遮阳,透气",
+    }
+    assert form_values["catProp"]["custom"] == []
+    assert form_values["catProp"]["spuId"] is None
+    assert form_values["onlineTrade"] == {"value": 17410}
+    assert form_values["cbuUnit"] == {"unit": "顶"}
+    assert form_values["quotationType"] == {"value": 2}
+    assert form_values["invReduce"] == {"value": "2"}
+    assert form_values["beginAmount"] == 1
+    assert form_values["upshelfTime"] == {"value": 1, "extValue": None, "subText": None}
+    assert form_values["cbuSendAddress"] == {"value": 32358509}
+    assert form_values["freight"] == {"freightType": "T", "freightId": 9988}
+    assert "supplyType" not in form_values
+    assert "officialLogistics" not in form_values
+    assert "weight" not in form_values
+    assert "网上订购" not in form_values
+    assert "发货地址" not in form_values
+
+
+def test_dynamic_components_skip_ui_only_and_empty_components() -> None:
+    """getSubSchema 只能收到有值的真实业务组件，不能混入页面 UI 状态。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="JOB-UI",
+        category=DraftCategory(
+            category_id=1829, name="成人帽", scene="popular", schema_hash="c" * 64
+        ),
+        selected_title="遮阳帽",
+        trade={"供货方式": "现货", "错误提示": "", "您选择的类目": {"id": 1829}},
+        confirmed=True,
+        created_at=now,
+        updated_at=now,
+    )
+    schema = NormalizedSchema(
+        category_id=1829,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=[
+            "supplyType",
+            "globalMessage",
+            "catNamer",
+            "buyerProtection",
+        ],
+        components=[],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="c" * 64,
+    )
+    raw_schema = {
+        "data": {
+            "supplyType": {
+                "fields": {
+                    "label": "供货方式",
+                    "dataSource": [{"value": 1, "text": "现货"}],
+                }
+            },
+            "globalMessage": {"fields": {"label": "错误提示", "uiType": "cbu_message"}},
+            "catNamer": {
+                "fields": {"label": "您选择的类目", "uiType": "cbu_cat_namer"}
+            },
+            "buyerProtection": {
+                "fields": {"label": "买家保障", "uiType": "cbu_buyer_protection"}
+            },
+        }
+    }
+
+    assert _build_dynamic_components(draft, schema, raw_schema) == {
+        "supplyType": {"value": 1}
+    }

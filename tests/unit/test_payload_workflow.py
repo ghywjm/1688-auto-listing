@@ -4,13 +4,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
+import pytest
 
 from auto_listing.domain.draft import DraftCategory, DraftImages, ProductDraft
+from auto_listing.domain.errors import PayloadValidationError
 from auto_listing.domain.states import JobState
 from auto_listing.orchestration.payload_workflow import PayloadWorkflow
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.job_store import JobStore
 from auto_listing.storage.upload_store import UploadStore
+from auto_listing.services.schema_service import parse_schema
 
 
 class FakeDraftWorkflow:
@@ -38,6 +41,30 @@ class FakeAlbumClient:
         return "1", "img/ibank/main.jpg"
 
 
+class DynamicSchemaClient(FakeAlbumClient):
+    """记录 getSubSchema 请求并返回动态必填规则。"""
+
+    def __init__(self) -> None:
+        """初始化增量 Schema 请求记录。"""
+        self.sub_requests: list[dict[str, object]] = []
+
+    def get_sub_schema(self, category_id: int, scene: str, data_body: dict[str, object]) -> dict[str, object]:
+        """返回供货方式动态变为必填的增量规则。"""
+        self.sub_requests.append(data_body)
+        return {
+            "data": {
+                "supplyType": {
+                    "type": "cbu_supply_type",
+                    "fields": {"uiType": "cbu_supply_type", "label": "供货方式", "required": True},
+                }
+            }
+        }
+
+    def get_schema(self, category_id: int, scene: str) -> dict[str, object]:
+        """防止测试意外调用完整 Schema 重载。"""
+        raise AssertionError("本测试不应触发完整 reload")
+
+
 def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path: Path) -> None:
     """验证内容确认后上传图片并生成参数，但不会调用商品发布接口。"""
     jobs = JobStore(tmp_path)
@@ -63,3 +90,39 @@ def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path:
 
     assert payload.data_body["formValues"]["primaryPicture"]["imageList"] == [{"url": "img/ibank/main.jpg"}]
     assert jobs.load("JOB-1").state is JobState.READY_FOR_PUBLISH
+
+
+def test_prepare_uses_current_values_to_refresh_sub_schema(tmp_path: Path) -> None:
+    """发布前必须用当前表单值调 getSubSchema，并阻断新增必填项。"""
+    jobs = JobStore(tmp_path)
+    record = jobs.create("JOB-1")
+    jobs.save(record.model_copy(update={"state": JobState.DRAFT_REVIEW}), record.revision)
+    artifacts = ArtifactStore(tmp_path)
+    raw_schema = {
+        "global": {"systemParam": {"catId": 1001, "contextPath": "/popular"}},
+        "data": {
+            "primaryPicture": {"type": "image", "fields": {"label": "主图", "required": True}},
+            "supplyType": {"type": "cbu_supply_type", "fields": {"uiType": "cbu_supply_type", "label": "供货方式", "required": False}},
+        },
+        "hierarchy": {"root": "root", "structure": {"root": ["primaryPicture", "supplyType"]}},
+    }
+    normalized = parse_schema(raw_schema, category_id=1001, scene="popular")
+    artifacts.write_json("JOB-1", "schema.raw.json", raw_schema)
+    artifacts.write_json("JOB-1", "schema.normalized.json", normalized.model_dump(mode="json"))
+    client = DynamicSchemaClient()
+    workflow = PayloadWorkflow(
+        jobs,
+        FakeDraftWorkflow(),
+        artifacts,
+        UploadStore(tmp_path),
+        client,
+        httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=b"image", headers={"content-type": "image/jpeg"}))),
+        "自动上架",
+    )
+
+    with pytest.raises(PayloadValidationError, match="供货方式"):
+        workflow.prepare("JOB-1")
+
+    assert client.sub_requests
+    assert set(client.sub_requests[0]) == {"global", "data"}
+    assert artifacts.exists("JOB-1", "schema.resolved.normalized.json")

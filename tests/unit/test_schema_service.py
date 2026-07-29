@@ -62,10 +62,12 @@ def test_parse_verified_schema_extracts_release_constraints() -> None:
     assert normalized.context_path == "/popular"
     assert components["title"].max_length == 60
     assert components["primaryPicture"].max_items == 5
+    assert components["title"].rules["maxLength"] == 60
     assert len(normalized.item_properties) == 14
     assert sum(item.required for item in normalized.item_properties) == 10
     assert [item.name for item in normalized.sale_properties] == ["p-1234", "p-3216"]
     assert normalized.sale_properties[0].support_img is True
+    assert normalized.sale_properties[0].rules["supportImg"] is True
 
 
 def test_parse_schema_hash_is_stable() -> None:

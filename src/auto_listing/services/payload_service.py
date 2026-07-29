@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from copy import deepcopy
 
 from auto_listing.domain.draft import ProductDraft
 from auto_listing.domain.marketplace import NormalizedSchema
-from auto_listing.domain.payload import PublishPayload, UploadPlan, UploadedImageReference
+from auto_listing.domain.payload import (
+    PublishPayload,
+    UploadPlan,
+    UploadedImageReference,
+)
 
 
 def build_publish_payload(
@@ -14,56 +19,285 @@ def build_publish_payload(
     schema: NormalizedSchema,
     upload_plan: UploadPlan,
     references: Mapping[str, UploadedImageReference],
+    raw_schema: Mapping[str, object] | None = None,
 ) -> PublishPayload:
     """构造不含认证数据的新版商品发布参数，要求所有图片已有相册引用。"""
     url_mapping = _album_url_mapping(upload_plan, references)
-    sale_prop = _build_sale_properties(draft, url_mapping)
+    sale_values = _resolve_sale_values(draft)
+    sale_prop = _build_sale_properties(draft, url_mapping, sale_values)
     form_values: dict[str, object] = {
         "title": draft.selected_title,
-        "catProp": {
-            name: {"value": attribute.value, "text": attribute.text}
-            for name, attribute in draft.attributes.items()
-            if attribute.value is not None
-        },
+        "catProp": _build_category_properties(draft),
         "saleProp": sale_prop,
-        "skuTable": _build_sku_table(draft),
+        "skuTable": _build_sku_table(draft, sale_values),
         "primaryPicture": {
-            "imageList": [
-                {"url": url_mapping[url]} for url in draft.images.main_images
-            ]
+            "imageList": [{"url": url_mapping[url]} for url in draft.images.main_images]
         },
         "description": {
             "detailList": [
                 {
                     "id": str(index),
                     "title": "图文详情",
-                    "content": f'<p><img src="{url_mapping[url]}" /></p>',
+                    # 商品详情 HTML 会过滤相对路径；相册接口返回的 img/ibank/...
+                    # 必须补成可访问的 HTTPS 地址，才能在详情页保留图片。
+                    "content": f'<p><img src="{_absolute_detail_image_url(url_mapping[url])}" /></p>',
                     "isRequired": True,
                 }
                 for index, url in enumerate(draft.images.detail_images)
             ]
         },
     }
-    # 交易和物流是人工输入的动态 Schema 字段，保留原样但不覆盖标准核心组件。
-    form_values.update(
-        {key: value for key, value in draft.trade.items() if key not in form_values}
+    form_values.update(_build_dynamic_components(draft, schema, raw_schema))
+    form_values.update(_build_logistics_weight_values(draft, form_values, sale_values))
+    raw_global = raw_schema.get("global") if isinstance(raw_schema, Mapping) else None
+    global_values = (
+        deepcopy(dict(raw_global)) if isinstance(raw_global, Mapping) else {}
     )
-    form_values.update(
-        {key: value for key, value in draft.logistics.items() if key not in form_values}
-    )
+    system_param = global_values.get("systemParam")
+    if not isinstance(system_param, dict):
+        system_param = {}
+        global_values["systemParam"] = system_param
+    system_param["catId"] = schema.category_id
+    system_param.setdefault("contextPath", schema.context_path)
     return PublishPayload(
         cat_id=draft.category.category_id,
         scene=draft.category.scene,
         data_body={
-            "global": {
-                "systemParam": {
-                    "catId": schema.category_id,
-                    "contextPath": schema.context_path,
-                }
-            },
+            "global": global_values,
             "formValues": form_values,
         },
     )
+
+
+def _build_category_properties(draft: ProductDraft) -> dict[str, object]:
+    """构造与新版商品发布接口示例一致的 catProp 容器。"""
+    # 官方 alibaba.new.product.add 文档的 dataBody 示例固定带有这两个
+    # 容器字段。即使当前没有自定义属性，也不能把它们省略。
+    result: dict[str, object] = {"custom": [], "spuId": None}
+    for name, attribute in draft.attributes.items():
+        if attribute.value is None:
+            continue
+        value: object = attribute.value
+        text: object = attribute.text
+        if attribute.ui_type.lower() == "checkbox":
+            values = _split_multi_value(attribute.value)
+            coerced_values = [
+                _coerce_option_value(item, attribute.options) for item in values
+            ]
+            value = coerced_values[0] if len(coerced_values) == 1 else coerced_values
+            if attribute.text is not None:
+                text_values = _split_multi_value(attribute.text)
+                text = (
+                    text_values[0] if len(text_values) == 1 else ",".join(text_values)
+                )
+        result[name] = {"value": value, "text": text}
+    return result
+
+
+def _build_dynamic_components(
+    draft: ProductDraft,
+    schema: NormalizedSchema,
+    raw_schema: Mapping[str, object] | None,
+) -> dict[str, object]:
+    """按实时 Schema 将人工填写的交易/物流字段映射为 1688 组件 ID。"""
+    if raw_schema is None:
+        return _legacy_dynamic_components(draft)
+    raw_data = raw_schema.get("data")
+    if not isinstance(raw_data, Mapping):
+        return _legacy_dynamic_components(draft)
+
+    terms: dict[str, object] = {**draft.trade, **draft.logistics}
+    result: dict[str, object] = {}
+    for component_id in schema.active_component_ids:
+        if component_id in _CORE_FORM_VALUE_KEYS | _NON_SUBMITTABLE_COMPONENT_IDS:
+            continue
+        raw_component = raw_data.get(component_id)
+        if not isinstance(raw_component, Mapping):
+            continue
+        fields = raw_component.get("fields")
+        if not isinstance(fields, Mapping):
+            continue
+        label = str(fields.get("label") or component_id)
+        selected = _select_dynamic_term(component_id, label, terms)
+        if _is_empty_dynamic_value(selected):
+            continue
+        result[component_id] = _resolve_component_value(component_id, fields, selected)
+    return result
+
+
+def _is_empty_dynamic_value(value: object) -> bool:
+    """不提交页面空控件，避免 getSubSchema 接收无效的空业务值。"""
+    return value is None or value == "" or value == [] or value == {}
+
+
+def _legacy_dynamic_components(draft: ProductDraft) -> dict[str, object]:
+    """兼容没有原始 Schema 的单元测试和旧产物。"""
+    result = {key: value for key, value in draft.trade.items()}
+    result.update({key: value for key, value in draft.logistics.items()})
+    return result
+
+
+def _select_dynamic_term(
+    component_id: str, label: str, terms: Mapping[str, object]
+) -> object | None:
+    """使用组件 ID、实时标签或兼容别名找到人工填写值。"""
+    for key in (component_id, label):
+        if key in terms:
+            return terms[key]
+    return None
+
+
+def _resolve_component_value(
+    component_id: str,
+    fields: Mapping[str, object],
+    selected: object,
+) -> object:
+    """依据组件的实时类型、默认结构和选项解析提交值。"""
+    if isinstance(selected, Mapping):
+        return dict(selected)
+    ui_type = str(fields.get("uiType") or "").lower()
+    if ui_type == "cbu_begin_amount":
+        return _coerce_number(selected)
+    default_value = fields.get("value")
+    if ui_type == "cbu_unit":
+        return {"unit": str(selected)}
+    option_value = _match_data_source_value(fields.get("dataSource"), selected)
+    if ui_type == "cbu_freight" and isinstance(default_value, Mapping):
+        resolved = deepcopy(dict(default_value))
+        if option_value is not None:
+            resolved["freightId"] = option_value
+        return resolved
+    if isinstance(default_value, Mapping) and "value" in default_value:
+        resolved = deepcopy(dict(default_value))
+        resolved["value"] = option_value if option_value is not None else selected
+        return resolved
+    if option_value is not None:
+        return {"value": option_value}
+    if isinstance(default_value, Mapping):
+        return dict(default_value)
+    return selected
+
+
+def _match_data_source_value(data_source: object, selected: object) -> object | None:
+    """将人工填写的文本或值匹配到实时 dataSource 选项。"""
+    if not isinstance(data_source, list):
+        return None
+    selected_text = str(selected).strip()
+    partial_matches: list[object] = []
+    for option in data_source:
+        if not isinstance(option, Mapping) or "value" not in option:
+            continue
+        option_text = str(option.get("text") or "").strip()
+        if option_text == selected_text or str(option["value"]) == selected_text:
+            return option["value"]
+        if selected_text and (
+            option_text.startswith(selected_text) or selected_text in option_text
+        ):
+            partial_matches.append(option["value"])
+    if len(partial_matches) == 1:
+        return partial_matches[0]
+    return None
+
+
+def _split_multi_value(value: object) -> list[str]:
+    """将数组或逗号分隔值规范为多选文本列表。"""
+    if isinstance(value, str):
+        return [item.strip() for item in value.split(",") if item.strip()]
+    if isinstance(value, Iterable) and not isinstance(value, (str, bytes, Mapping)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return [str(value).strip()]
+
+
+def _coerce_option_value(value: str, options: Iterable[object]) -> object:
+    """按 Schema 选项标准化单个枚举值。"""
+    for option in options:
+        option_value = getattr(option, "value", None)
+        if str(option_value) == value:
+            # 1688 的枚举值既可能是数字也可能是字符串；必须保留实时
+            # Schema 的原始类型，不能把数值 ID 强制转成字符串。
+            return option_value
+    return value
+
+
+def _coerce_number(value: object) -> object:
+    """在 Schema 需要数字时转换纯数字文本。"""
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return value
+
+
+def _build_logistics_weight_values(
+    draft: ProductDraft,
+    form_values: Mapping[str, object],
+    sale_values: Mapping[tuple[str, str], object],
+) -> dict[str, object]:
+    """仅在草稿明确填写件重尺时构造官方物流重量结构。"""
+    specs = _logistics_specs(form_values)
+    if specs is None:
+        return {}
+    volume = specs["length"] * specs["width"] * specs["height"]
+    official = dict(form_values.get("officialLogistics") or {})
+    official["skuInfo"] = [
+        {
+            "length": specs["length"],
+            "width": specs["width"],
+            "height": specs["height"],
+            "weight": specs["weight"],
+            "volume": volume,
+            "sku_props": _official_logistics_sku_props(draft, sku, sale_values),
+        }
+        for sku in draft.skus
+    ]
+    return {
+        "weight": specs["weight"] / 1000,
+        "suttleWeight": specs["weight"] / 1000,
+        "volume": {
+            "length": specs["length"],
+            "width": specs["width"],
+            "height": specs["height"],
+        },
+        "officialLogistics": official,
+    }
+
+
+def _logistics_specs(form_values: Mapping[str, object]) -> dict[str, int] | None:
+    """读取草稿中的重量与长宽高，任一缺失时不猜测。"""
+    raw = form_values.get("officialLogistics")
+    if not isinstance(raw, Mapping):
+        return None
+    keys = ("weight", "length", "width", "height")
+    if any(raw.get(key) in (None, "") for key in keys):
+        return None
+    return {key: _positive_int(raw[key]) for key in keys}
+
+
+def _positive_int(value: object) -> int:
+    """把件重尺值转成正整数，非法值返回零供校验拦截。"""
+    try:
+        result = int(float(str(value)))
+    except (TypeError, ValueError):
+        return 0
+    return result if result > 0 else 0
+
+
+def _official_logistics_sku_props(
+    draft: ProductDraft,
+    sku: object,
+    sale_values: Mapping[tuple[str, str], object],
+) -> list[dict[str, object]]:
+    """构造件重尺每个 SKU 的销售属性引用。"""
+    result: list[dict[str, object]] = []
+    assert hasattr(sku, "sale_values")
+    for name, value in sku.sale_values.items():
+        property_rule = draft.sale_properties[name]
+        result.append(
+            {
+                "id": property_rule.property_id,
+                "name": name,
+                "value": sale_values[(name, str(value))],
+            }
+        )
+    return result
 
 
 def _album_url_mapping(
@@ -80,15 +314,29 @@ def _album_url_mapping(
     return mapping
 
 
+def _absolute_detail_image_url(url: str) -> str:
+    """把相册相对 URL 标准化为详情 HTML 可持久化的 HTTPS URL。"""
+    if url.startswith(("https://", "http://")):
+        return url
+    if url.startswith("//"):
+        return f"https:{url}"
+    return f"https://cbu01.alicdn.com/{url.lstrip('/')}"
+
+
 def _build_sale_properties(
-    draft: ProductDraft, url_mapping: Mapping[str, str]
+    draft: ProductDraft,
+    url_mapping: Mapping[str, str],
+    sale_values: Mapping[tuple[str, str], object],
 ) -> dict[str, list[dict[str, object]]]:
     """将销售属性值转换为发布结构，并仅对已绑定图片的值写入相册 URL。"""
     result: dict[str, list[dict[str, object]]] = {}
     for name, prop in draft.sale_properties.items():
         values: list[dict[str, object]] = []
         for value in prop.values:
-            item: dict[str, object] = {"value": value.value, "text": value.text}
+            resolved = sale_values[(name, str(value.value))]
+            item: dict[str, object] = {"value": resolved, "text": value.text}
+            if resolved != value.value:
+                item["custom"] = True
             if value.image_url:
                 item["imgUrl"] = url_mapping[value.image_url]
             values.append(item)
@@ -96,7 +344,10 @@ def _build_sale_properties(
     return result
 
 
-def _build_sku_table(draft: ProductDraft) -> list[dict[str, object]]:
+def _build_sku_table(
+    draft: ProductDraft,
+    sale_values: Mapping[tuple[str, str], object],
+) -> list[dict[str, object]]:
     """按草稿销售属性顺序构造每个 SKU 的属性、价格、库存和编码。"""
     table: list[dict[str, object]] = []
     for sku in draft.skus:
@@ -111,7 +362,7 @@ def _build_sku_table(draft: ProductDraft) -> list[dict[str, object]]:
                     "id": property_rule.property_id,
                     "name": name,
                     "label": property_rule.label,
-                    "value": selected.value,
+                    "value": sale_values[(name, str(selected.value))],
                     "text": selected.text,
                 }
             )
@@ -125,3 +376,56 @@ def _build_sku_table(draft: ProductDraft) -> list[dict[str, object]]:
             }
         )
     return table
+
+
+def _resolve_sale_values(draft: ProductDraft) -> dict[tuple[str, str], object]:
+    """将 Schema 自定义销售值转成稳定负数 ID，并供三处结构复用。"""
+    result: dict[tuple[str, str], object] = {}
+    next_custom_id = -1
+    for name, prop in draft.sale_properties.items():
+        official_values = {str(option.value) for option in prop.options}
+        for item in prop.values:
+            key = (name, str(item.value))
+            is_custom = str(item.value) not in official_values and (
+                prop.customizable or not prop.options
+            )
+            if is_custom:
+                result[key] = next_custom_id
+                next_custom_id -= 1
+            else:
+                result[key] = item.value
+    return result
+
+
+_CORE_FORM_VALUE_KEYS = {
+    "title",
+    "catProp",
+    "saleProp",
+    "skuTable",
+    "primaryPicture",
+    "description",
+}
+
+
+_NON_SUBMITTABLE_COMPONENT_IDS = {
+    "globalMessage",
+    "navStruct",
+    "catNamer",
+    "primaryVideo",
+    "industrySelectVideo",
+    "officialInspection",
+    "importProp",
+    "priceRange",
+    "processServiceTrade",
+    "blockTradeInfoHidden",
+    "buyerProtection",
+    "customExtraService",
+    "privacyCrowdOptions",
+    "crossBorderQuality",
+    "crossBorderValueService",
+    "detailVideo",
+    "userCategory",
+    "submit",
+    "plugin",
+    "assistBoard",
+}

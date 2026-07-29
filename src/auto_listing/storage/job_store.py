@@ -43,6 +43,20 @@ class JobStore:
             self._write_record(record)
             return record
 
+    def restore_missing_record(self, job_id: str) -> JobRecord:
+        """为保留产物但缺少 job.json 的既有目录安全重建初始任务记录。"""
+        self._validate_job_id(job_id)
+        with self._lock_for(job_id):
+            job_directory = self._job_directory(job_id)
+            job_file = self._job_file(job_id)
+            if job_file.is_file():
+                raise JobAlreadyExistsError(f"任务 {job_id} 已经存在")
+            if not job_directory.is_dir():
+                raise JobNotFoundError(f"任务 {job_id} 不存在")
+            record = create_job_record(job_id)
+            self._write_record(record)
+            return record
+
     def load(self, job_id: str) -> JobRecord:
         """读取并验证指定任务记录。"""
         self._validate_job_id(job_id)
@@ -76,9 +90,7 @@ class JobStore:
     def _validate_job_id(self, job_id: str) -> None:
         """校验任务标识只包含安全字符，阻止路径穿越。"""
         if not SAFE_JOB_ID_PATTERN.fullmatch(job_id):
-            raise InvalidJobIdError(
-                "任务标识只能包含英文字母、数字、短横线和下划线"
-            )
+            raise InvalidJobIdError("任务标识只能包含英文字母、数字、短横线和下划线")
 
     def _job_directory(self, job_id: str) -> Path:
         """返回指定任务对应的绝对目录。"""

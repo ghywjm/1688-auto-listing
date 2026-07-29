@@ -17,4 +17,4 @@ def test_settings_default_server_is_loopback(tmp_path: Path) -> None:
     settings = Settings(project_root=tmp_path)
 
     assert settings.host == "127.0.0.1"
-    assert settings.port == 8765
+    assert settings.port == 4060

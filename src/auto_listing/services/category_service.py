@@ -41,6 +41,15 @@ class CategoryGateway(Protocol):
         """返回指定类目和场景的实时发布 Schema。"""
         ...
 
+    def get_sub_schema(
+        self,
+        category_id: int,
+        scene: str,
+        data_body: dict[str, object],
+    ) -> dict[str, object]:
+        """返回当前填写值触发的原始增量 Schema。"""
+        ...
+
 
 class CategoryService:
     """过滤类目搜索结果并验证用户的人工类目选择。"""
@@ -79,6 +88,14 @@ class CategoryService:
         if category_id not in candidate_ids:
             raise CategorySelectionError("选择的类目不在当前候选列表中")
 
+        return self.get_schema_for_category(category_id)
+
+    def get_schema_for_category(
+        self,
+        category_id: int,
+    ) -> tuple[CategorySelection, dict[str, object]]:
+        """直接验证已匹配的类目并获取实时发布 Schema。"""
+
         category_info = self.gateway.get_category(category_id)
         if not category_info.is_leaf:
             raise CategorySelectionError(f"类目 {category_id} 不是可发布的叶子类目")
@@ -90,3 +107,12 @@ class CategoryService:
             scene=scene,
         )
         return selection, schema
+
+    def get_sub_schema(
+        self,
+        category_id: int,
+        scene: str,
+        data_body: dict[str, object],
+    ) -> dict[str, object]:
+        """把动态 Schema 请求直接转发给 1688 网关，不维护工作流状态。"""
+        return self.gateway.get_sub_schema(category_id, scene, data_body)

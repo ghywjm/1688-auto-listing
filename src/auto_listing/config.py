@@ -26,7 +26,12 @@ class Settings(BaseSettings):
     project_root: Path = Field(default_factory=_default_project_root)
     output_dir: Path = Path("output")
     host: str = "127.0.0.1"
-    port: int = Field(default=8765, ge=1, le=65535)
+    port: int = Field(default=4060, ge=1, le=65535)
+    api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("AUTO_LISTING_API_KEY"),
+    )
+    max_request_body_bytes: int = Field(default=2 * 1024 * 1024, ge=1, le=20 * 1024 * 1024)
 
     bailian_api_key: SecretStr | None = Field(
         default=None,
@@ -61,6 +66,34 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("ALIBABA_ACCESS_TOKEN", "AUTO_LISTING_ALIBABA_ACCESS_TOKEN"),
     )
     alibaba_album_name: str = "1688自动上架"
+    jushuitan_app_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "JUSHUITAN_APP_KEY",
+            "AUTO_LISTING_JUSHUITAN_APP_KEY",
+        ),
+    )
+    jushuitan_app_secret: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "JUSHUITAN_APP_SECRET",
+            "AUTO_LISTING_JUSHUITAN_APP_SECRET",
+        ),
+    )
+    jushuitan_access_token: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "JUSHUITAN_ACCESS_TOKEN",
+            "AUTO_LISTING_JUSHUITAN_ACCESS_TOKEN",
+        ),
+    )
+    jushuitan_base_url: str = Field(
+        default="https://openapi.jushuitan.com",
+        validation_alias=AliasChoices(
+            "JUSHUITAN_BASE_URL",
+            "AUTO_LISTING_JUSHUITAN_BASE_URL",
+        ),
+    )
 
     @property
     def resolved_output_dir(self) -> Path:

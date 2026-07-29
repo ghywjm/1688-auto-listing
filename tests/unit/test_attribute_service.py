@@ -24,12 +24,12 @@ def test_build_attribute_draft_contains_empty_required_fields() -> None:
 
     draft = build_attribute_draft(normalized)
 
-    assert draft["cat_prop"]["p-287"] == {
-        "label": "材质",
-        "required": True,
-        "value": None,
-        "text": None,
-    }
+    material = draft["cat_prop"]["p-287"]
+    assert material["label"] == "材质"
+    assert material["required"] is True
+    assert material["text"] == ""
+    assert "value" not in material
+    assert "options" not in material
     assert draft["sale_prop"]["p-1234"]["values"] == []
     assert draft["sku_table"] == []
 
@@ -45,4 +45,5 @@ def test_dump_attribute_draft_has_chinese_header_and_valid_yaml() -> None:
     text = dump_attribute_draft(draft)
 
     assert text.startswith("# 本文件根据实时 1688 Schema 生成")
+    assert "自动反查并写入官方 value" in text
     assert yaml.safe_load(text)["schema_hash"] == normalized.schema_hash
