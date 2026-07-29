@@ -63,6 +63,7 @@ def parse_image_groups(output: object) -> ImageGroups:
 
 
 def _is_label_format(labels: list[str]) -> bool:
+    """判断 image_urls_id 是否采用逐图语义标签格式。"""
     return any(
         item.startswith(prefix)
         for item in labels
@@ -74,6 +75,7 @@ def _split_by_counts(
     urls: list[str],
     counts: list[str],
 ) -> tuple[list[str], list[str], list[str]]:
+    """按详情、主图、SKU 三段计数切分连续 URL。"""
     detail_count, main_count, sku_count = (int(item) for item in counts)
     if detail_count + main_count + sku_count != len(urls):
         raise WorkflowOutputError("image_urls_id 总和必须等于 image_urls 数量")
@@ -86,6 +88,7 @@ def _split_by_labels(
     urls: list[str],
     labels: list[str],
 ) -> tuple[list[str], list[str], list[str]]:
+    """按每张图片的中文标签切分三类 URL。"""
     if len(labels) != len(urls):
         raise WorkflowOutputError(
             "image_urls_id 必须包含三个字符串计数，或与 image_urls 一一对应的类别标签"
@@ -105,6 +108,7 @@ def _split_by_labels(
 
 
 def _decode_json_layers(output: object) -> object:
+    """解码 Coze 历史记录中最多四层 JSON 与 Output 包装。"""
     value = output
     for _ in range(4):
         if isinstance(value, str):

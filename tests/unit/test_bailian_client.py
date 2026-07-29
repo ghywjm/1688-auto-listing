@@ -11,9 +11,11 @@ from auto_listing.domain.errors import ExternalWorkflowError
 
 
 def test_submit_sends_background_request_and_returns_task_id() -> None:
+    """提交必须使用 background 模式并返回远程任务 ID。"""
     captured: dict[str, object] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        """捕获请求并返回排队响应。"""
         captured["path"] = request.url.path
         captured["authorization"] = request.headers.get("Authorization")
         captured["body"] = json.loads(request.content)
@@ -53,7 +55,9 @@ def test_retrieve_normalizes_remote_status(
     remote_status: str,
     expected: RemoteRunStatus,
 ) -> None:
+    """百炼生命周期状态必须映射为统一状态。"""
     def handler(request: httpx.Request) -> httpx.Response:
+        """返回指定远程状态。"""
         assert request.url.path.endswith("/responses/resp-123")
         return httpx.Response(
             200,
@@ -67,6 +71,7 @@ def test_retrieve_normalizes_remote_status(
 
 
 def test_retrieve_extracts_error_and_never_leaks_api_key() -> None:
+    """失败消息可以展示，但异常不得泄露 API Key。"""
     response = {
         "id": "resp-123",
         "status": "failed",
@@ -91,6 +96,7 @@ def test_retrieve_extracts_error_and_never_leaks_api_key() -> None:
 
 
 def test_rejects_missing_id_and_unknown_status() -> None:
+    """缺少任务 ID 或出现未知状态必须显式失败。"""
     responses = iter(
         [
             httpx.Response(200, json={"status": "queued"}),

@@ -75,7 +75,7 @@ class AttributeWorkflowInputV1(VersionedContractV1):
     schema_hash: SchemaHash = Field(pattern=r"^[A-Fa-f0-9]{64}$")
     normalized_schema: NormalizedSchema = Field(alias="schema")
     product_context: ProductContextV1
-    image_result: ImageResultV1
+    image_result: ImageResultV1 = Field(default_factory=ImageResultV1)
 
     @model_validator(mode="after")
     def validate_snapshot_identity(self) -> Self:

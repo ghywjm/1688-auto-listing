@@ -6,6 +6,7 @@ from auto_listing.config import Settings
 def test_settings_loads_bailian_and_coze_compatibility_names(
     monkeypatch,
 ) -> None:
+    """原有环境变量名称必须继续加载平台凭证。"""
     monkeypatch.setenv("BAILIAN_API_KEY", "bailian-key")
     monkeypatch.setenv("BAILIAN_APP_ID", "bailian-app")
     monkeypatch.setenv("COZE_ACCESS_TOKEN", "coze-token")

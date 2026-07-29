@@ -17,7 +17,10 @@ from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 
 
 class FakeBailianClient:
+    """记录百炼调用并返回可切换结果。"""
+
     def __init__(self) -> None:
+        """初始化调用记录和排队结果。"""
         self.submit_calls: list[tuple[str, dict[str, object]]] = []
         self.retrieve_calls: list[str] = []
         self.result = RemoteRunResult(
@@ -27,16 +30,21 @@ class FakeBailianClient:
         )
 
     def submit(self, prompt: str, biz_params: dict[str, object]) -> RemoteRunResult:
+        """记录提交并返回当前结果。"""
         self.submit_calls.append((prompt, biz_params))
         return self.result
 
     def retrieve(self, task_id: str) -> RemoteRunResult:
+        """记录查询并返回当前结果。"""
         self.retrieve_calls.append(task_id)
         return self.result
 
 
 class FakeCozeClient:
+    """记录 Coze 上传、提交和查询调用。"""
+
     def __init__(self) -> None:
+        """初始化调用记录和排队结果。"""
         self.upload_calls: list[dict[str, object]] = []
         self.submit_calls: list[tuple[str, dict[str, object]]] = []
         self.retrieve_calls: list[tuple[str, str]] = []
@@ -47,6 +55,7 @@ class FakeCozeClient:
         )
 
     def upload_parameters(self, parameters: dict[str, object]) -> dict[str, object]:
+        """记录上传前参数并返回模拟 file_id。"""
         self.upload_calls.append(parameters)
         return {**parameters, "main_image": [{"file_id": "file-1"}]}
 
@@ -55,15 +64,18 @@ class FakeCozeClient:
         workflow_id: str,
         parameters: dict[str, object],
     ) -> RemoteRunResult:
+        """记录工作流提交并返回当前结果。"""
         self.submit_calls.append((workflow_id, parameters))
         return self.result
 
     def retrieve(self, workflow_id: str, execute_id: str) -> RemoteRunResult:
+        """记录历史查询并返回当前结果。"""
         self.retrieve_calls.append((workflow_id, execute_id))
         return self.result
 
 
 def _title_input(name: str = "保温杯") -> TitleWorkflowInput:
+    """创建最小合法标题输入。"""
     return TitleWorkflowInput(
         image_url=["https://example.com/main.jpg"],
         product_info=name,
@@ -72,6 +84,7 @@ def _title_input(name: str = "保温杯") -> TitleWorkflowInput:
 
 
 def _image_input() -> ImageWorkflowInput:
+    """创建最小合法图片输入。"""
     return ImageWorkflowInput(
         category="杯子",
         main_image=["input/main.jpg"],
@@ -86,6 +99,7 @@ def _image_input() -> ImageWorkflowInput:
 def _workflow(
     tmp_path: Path,
 ) -> tuple[AiWorkflow, FakeBailianClient, FakeCozeClient]:
+    """创建真实仓储和两个假平台客户端的编排器。"""
     repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
     repository.create("JOB-1")
     bailian = FakeBailianClient()
@@ -102,6 +116,7 @@ def _workflow(
 
 
 def test_submit_title_is_idempotent_and_locks_input(tmp_path: Path) -> None:
+    """重复标题提交必须复用远程 ID 并锁定输入。"""
     workflow, bailian, _ = _workflow(tmp_path)
 
     first = workflow.submit_title("JOB-1", _title_input())
@@ -119,6 +134,7 @@ def test_submit_title_is_idempotent_and_locks_input(tmp_path: Path) -> None:
 def test_submission_intent_without_result_blocks_unsafe_resubmit(
     tmp_path: Path,
 ) -> None:
+    """未知提交结果必须阻止自动重发。"""
     workflow, bailian, _ = _workflow(tmp_path)
     workflow.artifact_store.write_json(
         "JOB-1",
@@ -133,6 +149,7 @@ def test_submission_intent_without_result_blocks_unsafe_resubmit(
 
 
 def test_refresh_title_persists_normalized_result_and_resumes(tmp_path: Path) -> None:
+    """完成标题应规范化保存并支持进程重启恢复。"""
     workflow, bailian, coze = _workflow(tmp_path)
     workflow.submit_title("JOB-1", _title_input())
     bailian.result = RemoteRunResult(
@@ -172,6 +189,7 @@ def test_refresh_title_persists_normalized_result_and_resumes(tmp_path: Path) ->
 
 
 def test_submit_and_refresh_images_persists_groups(tmp_path: Path) -> None:
+    """Coze 提交必须幂等且完成结果保存三类分组。"""
     workflow, _, coze = _workflow(tmp_path)
 
     first = workflow.submit_images("JOB-1", _image_input())
@@ -206,6 +224,7 @@ def test_submit_and_refresh_images_persists_groups(tmp_path: Path) -> None:
 
 
 def test_remote_failure_status_is_persisted_for_recovery(tmp_path: Path) -> None:
+    """远程失败状态和错误消息必须持久化。"""
     workflow, bailian, _ = _workflow(tmp_path)
     workflow.submit_title("JOB-1", _title_input())
     bailian.result = RemoteRunResult(

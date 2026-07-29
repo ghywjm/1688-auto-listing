@@ -13,6 +13,8 @@ from pydantic import SecretStr
 
 from auto_listing.adapters.alibaba1688_client import Alibaba1688Client
 from auto_listing.adapters.alibaba_listing_mapper import AlibabaListingMapper
+from auto_listing.adapters.bailian_client import BailianAsyncClient
+from auto_listing.adapters.coze_client import CozeAsyncClient
 from auto_listing.adapters.http_attribute_workflow_gateway import (
     HttpAttributeWorkflowGateway,
 )
@@ -21,6 +23,7 @@ from auto_listing.config import Settings
 from auto_listing.domain.errors import AutoListingError, ExternalConfigurationError
 from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
+from auto_listing.orchestration.ai_workflow import AiWorkflow
 from auto_listing.orchestration.payload_workflow import PayloadWorkflow
 from auto_listing.orchestration.publish_workflow import PublishWorkflow
 from auto_listing.services.category_service import CategoryService
@@ -113,10 +116,62 @@ def build_jushuitan_client(
     )
 
 
+def build_ai_workflow(
+    settings: Settings,
+    task_repository: SQLiteTaskRepository,
+    http_client: httpx.Client,
+) -> AiWorkflow | None:
+    """按完整凭证独立启用百炼标题和 Coze 图片分支。"""
+    bailian_api_key = _secret_value(settings.bailian_api_key)
+    bailian_app_id = _secret_value(settings.bailian_app_id)
+    if bool(bailian_api_key) != bool(bailian_app_id):
+        raise ExternalConfigurationError(
+            "启用百炼标题工作流需要同时配置 API Key 和应用 ID"
+        )
+
+    coze_token = _secret_value(settings.coze_access_token)
+    coze_workflow_id = _secret_value(settings.coze_workflow_id)
+    coze_context_configured = any(
+        (coze_token, coze_workflow_id, settings.coze_bot_id, settings.coze_app_id)
+    )
+    if coze_context_configured and not coze_token:
+        raise ExternalConfigurationError("启用 Coze 图片工作流需要配置 Access Token")
+    if coze_context_configured and not coze_workflow_id:
+        raise ExternalConfigurationError("启用 Coze 图片工作流需要配置 Workflow ID")
+
+    if not bailian_api_key and not coze_token:
+        return None
+    bailian_client = (
+        BailianAsyncClient(bailian_api_key, bailian_app_id, http_client)
+        if bailian_api_key
+        else None
+    )
+    coze_client = (
+        CozeAsyncClient(
+            coze_token,
+            base_url=settings.coze_base_url,
+            bot_id=settings.coze_bot_id,
+            app_id=settings.coze_app_id,
+        )
+        if coze_token
+        else None
+    )
+    return AiWorkflow(
+        task_repository,
+        ArtifactStore(settings.resolved_output_dir),
+        bailian_client=bailian_client,
+        coze_client=coze_client,
+        bailian_prompt=settings.bailian_prompt,
+        coze_workflow_id=coze_workflow_id,
+    )
+
+
 def build_attribute_pipeline(
     settings: Settings,
     task_repository: SQLiteTaskRepository,
     http_client: httpx.Client,
+    *,
+    ai_workflow: AiWorkflow | None = None,
 ) -> AttributePipelineService | None:
     """在配置 HTTP 端点时装配无人工等待的属性流水线。"""
     endpoint = settings.attribute_workflow_url.strip()
@@ -131,6 +186,7 @@ def build_attribute_pipeline(
             http_client,
             api_key=_secret_value(settings.attribute_workflow_api_key) or None,
         ),
+        ai_result_reader=ai_workflow,
     )
 
 
@@ -200,9 +256,11 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     http_client = httpx.Client()
     try:
         alibaba_client = build_alibaba_client(settings, http_client)
+        ai_workflow = build_ai_workflow(settings, task_repository, http_client)
         category_service = CategoryService(alibaba_client) if alibaba_client else None
         app = create_app(
             task_repository=task_repository,
+            ai_workflow=ai_workflow,
             payload_workflow=build_payload_workflow(
                 settings,
                 task_repository,
@@ -225,6 +283,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
                 settings,
                 task_repository,
                 http_client,
+                ai_workflow=ai_workflow,
             ),
             api_key=api_key,
             max_request_body_bytes=settings.max_request_body_bytes,

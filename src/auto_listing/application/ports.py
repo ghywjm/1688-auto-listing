@@ -12,7 +12,7 @@ from auto_listing.application.contracts import (
     AttributeWorkflowInputV1,
     AttributeWorkflowOutputV1,
 )
-from auto_listing.domain.ai_workflows import RemoteRunResult
+from auto_listing.domain.ai_workflows import ImageGroups, RemoteRunResult, TitleResult
 from auto_listing.domain.draft import DraftImages, ProductDraft
 from auto_listing.domain.marketplace import NormalizedSchema
 from auto_listing.domain.payload import (
@@ -225,6 +225,36 @@ class CozeGateway(Protocol):
 
     def retrieve(self, workflow_id: str, execute_id: str) -> RemoteRunResult:
         """查询一次图片工作流。"""
+        ...
+
+
+class AiWorkflowResultReader(Protocol):
+    """声明属性流水线读取已完成标题和图片结果所需的最小端口。"""
+
+    @property
+    def title_enabled(self) -> bool:
+        """百炼标题分支是否已配置。"""
+        ...
+
+    @property
+    def images_enabled(self) -> bool:
+        """Coze 图片分支是否已配置。"""
+        ...
+
+    def has_title_result(self, job_id: str) -> bool:
+        """标题候选是否已经规范化完成。"""
+        ...
+
+    def has_image_groups(self, job_id: str) -> bool:
+        """图片分组是否已经规范化完成。"""
+        ...
+
+    def load_title_result(self, job_id: str) -> TitleResult:
+        """读取标题候选。"""
+        ...
+
+    def load_image_groups(self, job_id: str) -> ImageGroups:
+        """读取图片分组。"""
         ...
 
 

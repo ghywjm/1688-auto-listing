@@ -24,6 +24,7 @@ class CozeAsyncClient:
         app_id: str = "",
         sdk: Any = None,
     ) -> None:
+        """保存平台上下文，并允许测试注入不访问网络的 SDK。"""
         if not token.strip():
             raise ExternalWorkflowError("Coze Access Token 不能为空")
         if bot_id.strip() and app_id.strip():
@@ -119,6 +120,7 @@ class CozeAsyncClient:
         )
 
     def _upload_file(self, path: Path) -> dict[str, str]:
+        """校验并上传一个本地文件，返回 file_id 对象。"""
         if not path.is_file():
             raise ExternalWorkflowError(f"Coze 图片文件不存在：{path}")
         if path.stat().st_size == 0:
@@ -154,6 +156,7 @@ def object_to_dict(value: object) -> object:
 
 
 def _ensure_dict(value: object) -> dict[str, object]:
+    """确保 SDK 顶层响应可作为 JSON 对象持久化。"""
     if not isinstance(value, dict):
         raise ExternalWorkflowError("Coze SDK 响应无法转换为 JSON 对象")
     return value

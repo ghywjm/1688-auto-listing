@@ -10,6 +10,7 @@ from auto_listing.services.image_service import build_coze_parameters, parse_ima
 
 
 def _image_input() -> ImageWorkflowInput:
+    """创建覆盖 Coze 正式字段的图片输入。"""
     return ImageWorkflowInput(
         category="保温杯",
         main_image=["input/main-1.jpg"],
@@ -25,6 +26,7 @@ def _image_input() -> ImageWorkflowInput:
 
 
 def test_build_coze_parameters_keeps_formal_field_names() -> None:
+    """Coze 开始节点字段名必须保持完全兼容。"""
     assert build_coze_parameters(_image_input()) == {
         "category": "保温杯",
         "main_image": ["input/main-1.jpg"],
@@ -40,6 +42,7 @@ def test_build_coze_parameters_keeps_formal_field_names() -> None:
 
 
 def test_parse_image_groups_accepts_counts_labels_and_wrappers() -> None:
+    """计数、逐图标签和 Output 包装均应正确解析。"""
     urls = [f"https://example.com/{index}.jpg" for index in range(1, 7)]
     counted = parse_image_groups(
         {"image_urls": urls, "image_urls_id": ["2", "3", "1"]}
@@ -101,5 +104,6 @@ def test_parse_image_groups_rejects_invalid_output(
     output: object,
     message: str,
 ) -> None:
+    """无主图、未知标签和非 HTTP URL 必须被拒绝。"""
     with pytest.raises(WorkflowOutputError, match=message):
         parse_image_groups(output)

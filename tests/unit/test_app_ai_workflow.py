@@ -1,0 +1,65 @@
+"""验证应用按完整配置装配百炼与 Coze 核心工作流。"""
+
+from pathlib import Path
+
+import httpx
+import pytest
+from pydantic import SecretStr
+
+from auto_listing.app import build_ai_workflow
+from auto_listing.config import Settings
+from auto_listing.domain.errors import ExternalConfigurationError
+from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
+
+
+def _settings(tmp_path: Path, **values: object) -> Settings:
+    """创建不读取本地环境的隔离配置。"""
+    return Settings(
+        project_root=tmp_path,
+        output_dir=Path("output"),
+        _env_file=None,
+        **values,
+    )
+
+
+def test_build_ai_workflow_returns_none_without_provider_configuration(
+    tmp_path: Path,
+) -> None:
+    """未配置平台时不装配空编排器。"""
+    settings = _settings(tmp_path)
+    repository = SQLiteTaskRepository(settings.resolved_task_database)
+
+    with httpx.Client() as http_client:
+        assert build_ai_workflow(settings, repository, http_client) is None
+
+
+def test_build_ai_workflow_rejects_partial_bailian_configuration(
+    tmp_path: Path,
+) -> None:
+    """百炼凭证只配置一半时必须拒绝启动。"""
+    settings = _settings(
+        tmp_path,
+        bailian_api_key=SecretStr("key"),
+    )
+    repository = SQLiteTaskRepository(settings.resolved_task_database)
+
+    with httpx.Client() as http_client:
+        with pytest.raises(ExternalConfigurationError, match="百炼"):
+            build_ai_workflow(settings, repository, http_client)
+
+
+def test_build_ai_workflow_enables_bailian_independently(tmp_path: Path) -> None:
+    """百炼配置完整时允许独立启用标题能力。"""
+    settings = _settings(
+        tmp_path,
+        bailian_api_key=SecretStr("key"),
+        bailian_app_id=SecretStr("app"),
+    )
+    repository = SQLiteTaskRepository(settings.resolved_task_database)
+
+    with httpx.Client() as http_client:
+        workflow = build_ai_workflow(settings, repository, http_client)
+
+    assert workflow is not None
+    assert workflow.bailian_client is not None
+    assert workflow.coze_client is None

@@ -12,6 +12,7 @@ from auto_listing.application.contracts import (
     ProductContextV1,
 )
 from auto_listing.domain.errors import ExternalWorkflowError
+from auto_listing.domain.ai_workflows import ImageGroups, TitleResult
 from auto_listing.domain.marketplace import NormalizedSchema, SchemaOption, SchemaProperty
 from auto_listing.domain.task import TaskState
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
@@ -145,3 +146,62 @@ def test_attribute_pipeline_returns_existing_draft_without_recalling_gateway(
 
     assert second == first
     assert len(gateway.calls) == 1
+
+
+class FakeAiResultReader:
+    """返回已经完成的标题候选和 Coze 图片分组。"""
+
+    title_enabled = True
+    images_enabled = True
+
+    def has_title_result(self, job_id: str) -> bool:
+        """表示标题结果已经完成。"""
+        return True
+
+    def has_image_groups(self, job_id: str) -> bool:
+        """表示图片结果已经完成。"""
+        return True
+
+    def load_title_result(self, job_id: str) -> TitleResult:
+        """返回固定标题候选。"""
+        return TitleResult(raw_text="生成标题", candidates=["生成标题"])
+
+    def load_image_groups(self, job_id: str) -> ImageGroups:
+        """返回固定图片分组。"""
+        return ImageGroups(
+            image_urls=[
+                "https://example.com/generated-main.jpg",
+                "https://example.com/generated-detail.jpg",
+            ],
+            image_urls_id=["1", "1", "0"],
+            main_images=["https://example.com/generated-main.jpg"],
+            detail_images=["https://example.com/generated-detail.jpg"],
+            sku_images=[],
+        )
+
+
+def test_attribute_pipeline_uses_completed_title_and_image_workflows(
+    tmp_path: Path,
+) -> None:
+    """AI 核心结果必须进入草稿，不能继续退化为商品名和占位图片。"""
+    gateway = FakeAttributeGateway()
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    repository.create("TASK-1")
+    service = AttributePipelineService(
+        repository,
+        DraftStore(tmp_path),
+        ArtifactStore(tmp_path),
+        gateway,
+        ai_result_reader=FakeAiResultReader(),
+    )
+
+    draft = service.run("TASK-1", _workflow_input())
+
+    assert draft.title_candidates == ["生成标题"]
+    assert draft.selected_title == "生成标题"
+    assert draft.images.main_images == [
+        "https://example.com/generated-main.jpg"
+    ]
+    assert draft.images.detail_images == [
+        "https://example.com/generated-detail.jpg"
+    ]

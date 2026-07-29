@@ -21,6 +21,7 @@ class BailianAsyncClient:
         app_id: str,
         http_client: httpx.Client,
     ) -> None:
+        """保存认证信息、应用 ID 和可注入的 HTTP 连接池。"""
         self.api_key = api_key.strip()
         self.app_id = app_id.strip()
         self.http_client = http_client
@@ -56,6 +57,7 @@ class BailianAsyncClient:
         return self._parse_result(response)
 
     def _responses_url(self) -> str:
+        """构造当前应用的官方 Responses API 地址。"""
         safe_app_id = quote(self.app_id, safe="")
         return (
             f"{BAILIAN_API_ROOT}/api/v2/apps/agent/{safe_app_id}"
@@ -69,6 +71,7 @@ class BailianAsyncClient:
         *,
         json_body: object | None = None,
     ) -> dict[str, object]:
+        """发送认证请求并统一处理网络、状态码和 JSON 错误。"""
         try:
             response = self.http_client.request(
                 method,
@@ -94,6 +97,7 @@ class BailianAsyncClient:
         return value
 
     def _parse_result(self, response: dict[str, object]) -> RemoteRunResult:
+        """校验远程 ID 和状态并转换成统一任务结果。"""
         remote_id = response.get("id")
         if not isinstance(remote_id, str) or not remote_id.strip():
             raise ExternalWorkflowError("百炼响应缺少任务 ID")
@@ -120,6 +124,7 @@ class BailianAsyncClient:
 
     @staticmethod
     def _extract_error_message(error: object) -> str | None:
+        """从字符串或对象错误字段提取可展示消息。"""
         if isinstance(error, str):
             return error
         if isinstance(error, dict):

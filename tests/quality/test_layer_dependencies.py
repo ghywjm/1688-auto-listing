@@ -48,20 +48,25 @@ def test_inner_layers_do_not_import_infrastructure_or_web() -> None:
     assert violations == []
 
 
-def test_legacy_runtime_modules_and_yaml_dependency_stay_removed() -> None:
-    """旧任务状态机、人工审核入口和 YAML 运行依赖不得重新进入生产包。"""
+def test_obsolete_runtime_stays_removed_and_core_workflows_remain() -> None:
+    """旧审核/YAML 层保持删除，但标题和图片核心能力必须存在。"""
     removed_paths = {
         "domain/states.py",
         "storage/job_store.py",
         "orchestration/yaml_job_runner.py",
         "web/page_routes.py",
         "web/draft_routes.py",
+    }
+    required_core_paths = {
+        "domain/ai_workflows.py",
+        "orchestration/ai_workflow.py",
         "web/ai_routes.py",
         "adapters/bailian_client.py",
         "adapters/coze_client.py",
     }
 
     assert all(not (SOURCE_ROOT / relative_path).exists() for relative_path in removed_paths)
+    assert all((SOURCE_ROOT / relative_path).is_file() for relative_path in required_core_paths)
 
     dependencies = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
         "project"
@@ -70,5 +75,5 @@ def test_legacy_runtime_modules_and_yaml_dependency_stay_removed() -> None:
         re.split(r"[<>=!~\s\[]", str(value), maxsplit=1)[0].lower() for value in dependencies
     }
     assert "pyyaml" not in normalized
-    assert "cozepy" not in normalized
+    assert "cozepy" in normalized
     assert "pillow" in normalized

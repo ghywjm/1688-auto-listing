@@ -45,12 +45,33 @@ class AiWorkflow:
         bailian_prompt: str = "根据我输入参数生成标题",
         coze_workflow_id: str = "",
     ) -> None:
+        """保存任务、产物、平台客户端和正式工作流配置。"""
         self.task_repository = task_repository
         self.artifact_store = artifact_store
         self.bailian_client = bailian_client
         self.coze_client = coze_client
         self.bailian_prompt = bailian_prompt
         self.coze_workflow_id = coze_workflow_id.strip()
+
+    @property
+    def title_enabled(self) -> bool:
+        """百炼客户端可用时要求标题结果进入草稿。"""
+        return self.bailian_client is not None
+
+    @property
+    def images_enabled(self) -> bool:
+        """Coze 客户端和工作流 ID 可用时要求图片结果进入草稿。"""
+        return self.coze_client is not None and bool(self.coze_workflow_id)
+
+    def has_title_result(self, job_id: str) -> bool:
+        """判断标题规范化结果是否存在。"""
+        self._ensure_task(job_id)
+        return self.artifact_store.exists(job_id, "title/normalized.json")
+
+    def has_image_groups(self, job_id: str) -> bool:
+        """判断图片规范化分组是否存在。"""
+        self._ensure_task(job_id)
+        return self.artifact_store.exists(job_id, "images/groups.json")
 
     def submit_title(
         self,
@@ -182,6 +203,7 @@ class AiWorkflow:
         )
 
     def _ensure_task(self, job_id: str) -> None:
+        """确认任务存在并触发统一任务标识校验。"""
         self.task_repository.load(job_id)
 
     def _save_or_verify_input(
@@ -190,6 +212,7 @@ class AiWorkflow:
         path: str,
         value: BaseModel,
     ) -> None:
+        """首次保存输入，重复提交时拒绝替换任务事实。"""
         serialized = value.model_dump(mode="json", by_alias=True)
         if not self.artifact_store.exists(job_id, path):
             self.artifact_store.write_json(job_id, path, serialized)
@@ -202,6 +225,7 @@ class AiWorkflow:
         job_id: str,
         path: str,
     ) -> RemoteRunResult | None:
+        """读取可选远程结果，文件不存在时返回空。"""
         if not self.artifact_store.exists(job_id, path):
             return None
         return RemoteRunResult.model_validate(self.artifact_store.read_json(job_id, path))
@@ -212,6 +236,7 @@ class AiWorkflow:
         path: str,
         label: str,
     ) -> RemoteRunResult:
+        """读取必需提交结果，缺失时返回可定位领域错误。"""
         result = self._load_optional_result(job_id, path)
         if result is None:
             raise WorkflowOutputError(f"{label}任务尚未提交")
@@ -223,12 +248,14 @@ class AiWorkflow:
         path: str,
         label: str,
     ) -> None:
+        """已有未知提交意图时禁止自动重发远程任务。"""
         if self.artifact_store.exists(job_id, path):
             raise ExternalWorkflowError(
                 f"{label}已有提交意图但结果不确定，禁止自动重复提交"
             )
 
     def _write_submission_intent(self, job_id: str, path: str) -> None:
+        """在远程写入前保存保守提交意图。"""
         self.artifact_store.write_json(
             job_id,
             path,
@@ -242,6 +269,7 @@ class AiWorkflow:
         intent_path: str,
         result: RemoteRunResult,
     ) -> None:
+        """保存远程任务 ID 并把提交意图更新为已确认。"""
         self.artifact_store.write_json(
             job_id,
             submission_path,
@@ -262,6 +290,7 @@ class AiWorkflow:
         directory: str,
         result: RemoteRunResult,
     ) -> None:
+        """保存最新远程状态及原始响应证据。"""
         self.artifact_store.write_json(
             job_id,
             f"{directory}/raw_response.json",
@@ -279,6 +308,7 @@ class AiWorkflow:
         normalized_path: str,
         status_path: str,
     ) -> RemoteRunResult | None:
+        """结果已规范化时读取完成状态，避免重复查询平台。"""
         if not self.artifact_store.exists(job_id, normalized_path):
             return None
         if not self.artifact_store.exists(job_id, status_path):
@@ -296,5 +326,6 @@ class AiWorkflow:
         refreshed: RemoteRunResult,
         label: str,
     ) -> None:
+        """确保查询结果属于最初提交的同一远程任务。"""
         if submission.remote_id != refreshed.remote_id:
             raise WorkflowOutputError(f"{label}查询结果的远程任务 ID 不一致")
