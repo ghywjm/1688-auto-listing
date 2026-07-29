@@ -71,7 +71,9 @@ class AttributePipelineService:
         else:
             workflow_output = self._load_output(task_id)
         try:
-            draft = assemble_attribute_result(workflow_input, workflow_output)
+            draft = assemble_attribute_result(workflow_input, workflow_output).model_copy(
+                update={"confirmed": True}
+            )
             draft = self._create_or_verify_draft(draft)
         except DraftValidationError as exc:
             self._save_error(task, str(exc))

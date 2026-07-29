@@ -12,9 +12,7 @@ from auto_listing.application.contracts import (
     AttributeWorkflowInputV1,
     AttributeWorkflowOutputV1,
 )
-from auto_listing.domain.ai_workflows import RemoteRunResult
 from auto_listing.domain.draft import DraftImages, ProductDraft
-from auto_listing.domain.models import JobRecord
 from auto_listing.domain.marketplace import NormalizedSchema
 from auto_listing.domain.payload import (
     PayloadValidationIssue,
@@ -24,30 +22,6 @@ from auto_listing.domain.payload import (
     UploadedImageReference,
 )
 from auto_listing.domain.task import ListingTask, TaskStateEvent
-
-
-class JobStateRepository(Protocol):
-    """声明任务聚合的读取和乐观锁保存能力。"""
-
-    def load(self, job_id: str) -> JobRecord:
-        """读取任务。"""
-        ...
-
-    def save(self, record: JobRecord, expected_revision: int) -> JobRecord:
-        """按期望版本保存任务。"""
-        ...
-
-
-class JobRepository(JobStateRepository, Protocol):
-    """声明任务容器创建和恢复能力。"""
-
-    def create(self, job_id: str) -> JobRecord:
-        """创建任务。"""
-        ...
-
-    def restore_missing_record(self, job_id: str) -> JobRecord:
-        """从既有任务容器恢复缺失记录。"""
-        ...
 
 
 class DraftReaderRepository(Protocol):
@@ -70,14 +44,6 @@ class DraftRepository(DraftReaderRepository, Protocol):
         ...
 
 
-class DraftWorkflowReader(Protocol):
-    """声明 Payload 用例读取已组装草稿的能力。"""
-
-    def get(self, job_id: str) -> ProductDraft:
-        """读取内部商品草稿。"""
-        ...
-
-
 class TaskArtifactCleaner(Protocol):
     """声明按任务删除文件产物的最小能力。"""
 
@@ -97,14 +63,6 @@ class ArtifactRepository(TaskArtifactCleaner, Protocol):
 
     def read_json(self, job_id: str, relative_path: str) -> object:
         """读取 JSON 产物。"""
-        ...
-
-    def read_yaml(self, job_id: str, relative_path: str) -> object:
-        """读取 YAML 产物。"""
-        ...
-
-    def write_yaml(self, job_id: str, relative_path: str, text: str) -> Path:
-        """写入 YAML 产物。"""
         ...
 
     def write_bytes(self, job_id: str, relative_path: str, value: bytes) -> Path:
@@ -177,38 +135,6 @@ class UploadEventRepository(Protocol):
         **details: object,
     ) -> None:
         """追加一条上传事件。"""
-        ...
-
-
-class BailianGateway(Protocol):
-    """声明标题编排使用的百炼异步能力。"""
-
-    def submit(self, prompt: str, biz_params: dict[str, object]) -> RemoteRunResult:
-        """提交百炼任务。"""
-        ...
-
-    def retrieve(self, task_id: str) -> RemoteRunResult:
-        """查询百炼任务。"""
-        ...
-
-
-class CozeGateway(Protocol):
-    """声明图片编排使用的 Coze 文件和异步能力。"""
-
-    def upload_parameters(self, parameters: dict[str, object]) -> dict[str, object]:
-        """上传输入图片并替换参数。"""
-        ...
-
-    def submit(
-        self,
-        workflow_id: str,
-        parameters: dict[str, object],
-    ) -> RemoteRunResult:
-        """提交 Coze 任务。"""
-        ...
-
-    def retrieve(self, workflow_id: str, execute_id: str) -> RemoteRunResult:
-        """查询 Coze 任务。"""
         ...
 
 

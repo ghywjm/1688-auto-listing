@@ -1,11 +1,11 @@
-"""验证供百炼调用的聚水潭 SKU 查询路由。"""
+"""验证供外部工作流调用的聚水潭 SKU 查询路由。"""
 
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from auto_listing.domain.errors import JushuitanApiError
-from auto_listing.storage.job_store import JobStore
+from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 from auto_listing.web.server import create_app
 
 
@@ -55,11 +55,11 @@ class FailingJushuitanSkuService(FakeJushuitanSkuService):
 
 
 def test_workflow_jushuitan_sku_query_is_api_key_protected(tmp_path: Path) -> None:
-    """百炼只能在携带统一 API Key 时查询 SKU。"""
+    """外部工作流只能在携带统一 API Key 时查询 SKU。"""
     service = FakeJushuitanSkuService()
     client = TestClient(
         create_app(
-            JobStore(tmp_path),
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
             workflow_jushuitan_sku_service=service,
             api_key="147258",
         )
@@ -95,7 +95,11 @@ def test_workflow_jushuitan_sku_query_is_api_key_protected(tmp_path: Path) -> No
 
 def test_workflow_jushuitan_sku_query_returns_stable_errors(tmp_path: Path) -> None:
     """凭证缺失和聚水潭业务错误使用稳定 HTTP 语义。"""
-    unavailable = TestClient(create_app(JobStore(tmp_path), api_key="147258"))
+    unavailable = TestClient(
+        create_app(
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"), api_key="147258"
+        )
+    )
     response = unavailable.post(
         "/workflow/jushuitan/sku/query",
         headers={"Authorization": "Bearer 147258"},
@@ -105,7 +109,7 @@ def test_workflow_jushuitan_sku_query_returns_stable_errors(tmp_path: Path) -> N
 
     failing = TestClient(
         create_app(
-            JobStore(tmp_path),
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
             workflow_jushuitan_sku_service=FailingJushuitanSkuService(),
             api_key="147258",
         )

@@ -23,16 +23,6 @@ def test_artifact_store_writes_and_reads_utf8_json(tmp_path: Path) -> None:
     assert list((tmp_path / "JOB-001").rglob("*.tmp")) == []
 
 
-def test_artifact_store_writes_yaml_text_without_changing_header(tmp_path: Path) -> None:
-    """验证已经序列化的中文 YAML 会按原文保存。"""
-    store = ArtifactStore(tmp_path)
-    text = "# 中文说明\ncategory_id: 125748004\n"
-
-    path = store.write_yaml("JOB-001", "attributes.yaml", text)
-
-    assert path.read_text(encoding="utf-8") == text
-
-
 @pytest.mark.parametrize("relative_path", ["../escape.json", "C:/escape.json", "/escape.json"])
 def test_artifact_store_rejects_unsafe_relative_path(
     tmp_path: Path,

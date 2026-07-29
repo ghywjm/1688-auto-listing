@@ -6,7 +6,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from auto_listing.storage.job_store import SAFE_JOB_ID_PATTERN
+from auto_listing.domain.identifiers import validate_task_id
 
 
 class UploadEventStore:
@@ -19,8 +19,7 @@ class UploadEventStore:
 
     def append(self, job_id: str, *, event: str, role: str, index: int, **details: object) -> None:
         """追加一条上传生命周期事件，拒绝不安全任务标识。"""
-        if not SAFE_JOB_ID_PATTERN.fullmatch(job_id):
-            raise ValueError("任务标识不合法")
+        validate_task_id(job_id)
         value = {
             "at": datetime.now(UTC).isoformat(),
             "event": event,

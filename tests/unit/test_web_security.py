@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from auto_listing.storage.job_store import JobStore
+from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 from auto_listing.web.server import create_app
 
 
@@ -12,7 +12,7 @@ def _client(tmp_path: Path) -> TestClient:
     """构造启用了公网边界防护的测试应用。"""
     return TestClient(
         create_app(
-            JobStore(tmp_path),
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
             api_key="test-api-key",
         )
     )

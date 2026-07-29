@@ -1,4 +1,4 @@
-"""安全并原子地保存任务原始响应、标准化 JSON 和 YAML 产物。"""
+"""安全并原子地保存任务 JSON 和二进制审计产物。"""
 
 from __future__ import annotations
 
@@ -8,17 +8,15 @@ import shutil
 import tempfile
 from pathlib import Path, PureWindowsPath
 
-import yaml
-
-from auto_listing.domain.errors import ArtifactPathError, InvalidJobIdError
-from auto_listing.storage.job_store import SAFE_JOB_ID_PATTERN
+from auto_listing.domain.errors import ArtifactPathError
+from auto_listing.domain.identifiers import validate_task_id
 
 
 class ArtifactStore:
     """在每个任务目录内安全读写 JSON 和 YAML 运行产物。"""
 
     def __init__(self, root: Path) -> None:
-        """初始化与 JobStore 相同的任务输出根目录。"""
+        """初始化任务输出根目录。"""
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
 
@@ -37,18 +35,9 @@ class ArtifactStore:
         path = self._resolve_path(job_id, relative_path)
         return json.loads(path.read_text(encoding="utf-8"))
 
-    def read_yaml(self, job_id: str, relative_path: str) -> object:
-        """安全读取任务目录中的 UTF-8 YAML 产物。"""
-        path = self._resolve_path(job_id, relative_path)
-        return yaml.safe_load(path.read_text(encoding="utf-8"))
-
     def exists(self, job_id: str, relative_path: str) -> bool:
         """返回经过安全路径校验的任务产物是否为普通文件。"""
         return self._resolve_path(job_id, relative_path).is_file()
-
-    def write_yaml(self, job_id: str, relative_path: str, text: str) -> Path:
-        """将已经序列化且带中文说明的 YAML 原文原子写入。"""
-        return self._write_text(job_id, relative_path, text)
 
     def write_bytes(self, job_id: str, relative_path: str, value: bytes) -> Path:
         """将图片等二进制任务产物原子写入当前任务目录。"""
@@ -64,8 +53,7 @@ class ArtifactStore:
 
     def delete_task_artifacts(self, job_id: str) -> None:
         """安全删除一个任务目录；目录不存在时保持幂等。"""
-        if not SAFE_JOB_ID_PATTERN.fullmatch(job_id):
-            raise InvalidJobIdError("任务标识只能包含英文字母、数字、短横线和下划线")
+        validate_task_id(job_id)
         task_directory = self.root / job_id
         if task_directory.is_symlink():
             raise ArtifactPathError("任务目录不能是符号链接")
@@ -77,8 +65,7 @@ class ArtifactStore:
 
     def _resolve_path(self, job_id: str, relative_path: str) -> Path:
         """校验任务和相对路径后返回不会逃逸任务目录的绝对路径。"""
-        if not SAFE_JOB_ID_PATTERN.fullmatch(job_id):
-            raise InvalidJobIdError("任务标识只能包含英文字母、数字、短横线和下划线")
+        validate_task_id(job_id)
         relative = Path(relative_path)
         job_directory = (self.root / job_id).resolve()
         if relative.is_absolute() or PureWindowsPath(relative_path).drive:

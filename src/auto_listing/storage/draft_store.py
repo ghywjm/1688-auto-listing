@@ -12,10 +12,9 @@ from auto_listing.domain.draft import ProductDraft
 from auto_listing.domain.errors import (
     DraftAlreadyExistsError,
     DraftNotFoundError,
-    InvalidJobIdError,
     RevisionConflictError,
 )
-from auto_listing.storage.job_store import SAFE_JOB_ID_PATTERN
+from auto_listing.domain.identifiers import validate_task_id
 
 
 class DraftStore:
@@ -70,8 +69,7 @@ class DraftStore:
 
     def _validate_job_id(self, job_id: str) -> None:
         """校验任务标识只包含安全字符，阻止路径逃逸。"""
-        if not SAFE_JOB_ID_PATTERN.fullmatch(job_id):
-            raise InvalidJobIdError("任务标识只能包含英文字母、数字、短横线和下划线")
+        validate_task_id(job_id)
 
     def _draft_file(self, job_id: str) -> Path:
         """返回任务目录中固定的内部草稿文件路径。"""

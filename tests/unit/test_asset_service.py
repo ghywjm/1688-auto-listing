@@ -1,4 +1,4 @@
-"""验证 Coze 图片下载校验、上传计划和断点续传相册引用复用。"""
+"""验证远程图片下载校验、上传计划和断点续传相册引用复用。"""
 
 import hashlib
 from collections.abc import Callable, Iterator
@@ -209,7 +209,7 @@ def test_upload_plan_and_album_upload_reuse_localized_file(tmp_path: Path) -> No
         image_urls_id=["1", "0", "0"],
         main_images=["images/original/main-01.png"],
     )
-    client = httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail("不应访问 Coze URL")))
+    client = httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail("不应访问远程 URL")))
 
     plan = build_upload_plan(
         "JOB-1", images, client, local_images=local_images, local_root=tmp_path

@@ -1,11 +1,11 @@
-"""验证供百炼调用的无状态 1688 物流查询接口。"""
+"""验证供外部工作流调用的无状态 1688 物流查询接口。"""
 
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from auto_listing.domain.errors import AlibabaApiError
-from auto_listing.storage.job_store import JobStore
+from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 from auto_listing.web.server import create_app
 
 
@@ -86,7 +86,7 @@ def test_workflow_logistics_addresses_are_normalized_and_private(
     service = FakeWorkflowLogisticsService()
     client = TestClient(
         create_app(
-            JobStore(tmp_path),
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
             workflow_logistics_service=service,
             api_key="147258",
         )
@@ -128,7 +128,7 @@ def test_workflow_logistics_templates_forward_selection_parameters(
     service = FakeWorkflowLogisticsService()
     client = TestClient(
         create_app(
-            JobStore(tmp_path),
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
             workflow_logistics_service=service,
             api_key="147258",
         )
@@ -179,7 +179,11 @@ def test_workflow_logistics_templates_forward_selection_parameters(
 def test_workflow_logistics_routes_return_stable_errors(tmp_path: Path) -> None:
     """服务缺失和1688业务失败分别映射为503与502。"""
     headers = {"X-API-Key": "147258"}
-    unavailable = TestClient(create_app(JobStore(tmp_path), api_key="147258"))
+    unavailable = TestClient(
+        create_app(
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"), api_key="147258"
+        )
+    )
 
     missing = unavailable.post(
         "/workflow/1688/logistics/addresses/list",
@@ -191,7 +195,7 @@ def test_workflow_logistics_routes_return_stable_errors(tmp_path: Path) -> None:
 
     failing = TestClient(
         create_app(
-            JobStore(tmp_path),
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
             workflow_logistics_service=FailingWorkflowLogisticsService(),
             api_key="147258",
         )

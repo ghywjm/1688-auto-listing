@@ -17,11 +17,10 @@ from auto_listing.domain.draft import (
     ProductDraft,
     create_product_draft,
 )
-from auto_listing.domain.errors import DraftValidationError, WorkflowOutputError
+from auto_listing.domain.errors import DraftValidationError
 from auto_listing.domain.marketplace import NormalizedSchema, SchemaProperty
-from auto_listing.services.draft_service import build_dynamic_sections
+from auto_listing.services.dynamic_section_service import build_dynamic_sections
 from auto_listing.services.draft_validation_service import validate_attribute_values
-from auto_listing.services.image_service import parse_image_groups
 from auto_listing.services.sku_service import generate_skus
 
 
@@ -236,20 +235,20 @@ def _build_images(workflow_input: AttributeWorkflowInputV1) -> DraftImages:
     result = workflow_input.image_result
     if not result.image_urls:
         return DraftImages()
-    try:
-        groups = parse_image_groups(
-            {
-                "image_urls": result.image_urls,
-                "image_urls_id": result.image_labels,
-            }
-        )
-    except WorkflowOutputError as exc:
-        raise DraftValidationError([str(exc)]) from exc
+    groups: dict[str, list[str]] = {"main": [], "detail": [], "sku": []}
+    prefixes = (("主图", "main"), ("详情图", "detail"), ("SKU图", "sku"))
+    for url, label in zip(result.image_urls, result.image_labels, strict=True):
+        group = next((name for prefix, name in prefixes if label.startswith(prefix)), None)
+        if group is None:
+            raise DraftValidationError([f"无法识别图片类别标签：{label}"])
+        groups[group].append(url)
+    if not groups["main"]:
+        raise DraftValidationError(["图片工作流结果至少需要一张主图"])
     return DraftImages(
-        image_urls_id=groups.image_urls_id,
-        main_images=groups.main_images,
-        detail_images=groups.detail_images,
-        sku_images=groups.sku_images,
+        image_urls_id=result.image_labels,
+        main_images=groups["main"],
+        detail_images=groups["detail"],
+        sku_images=groups["sku"],
     )
 
 

@@ -6,11 +6,11 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from auto_listing.domain.retention import TaskRetentionPolicy
+from auto_listing.domain.payload import PublishPayload
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.draft_store import DraftStore
-from auto_listing.storage.job_store import JobStore
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 from auto_listing.web.server import create_app
 from tests.unit.test_attribute_pipeline_service import (
@@ -19,7 +19,28 @@ from tests.unit.test_attribute_pipeline_service import (
 )
 
 
-def _client(tmp_path: Path, *, with_attribute_pipeline: bool = False) -> TestClient:
+class FakePayloadWorkflow:
+    """返回固定发布参数。"""
+
+    def prepare(self, task_id: str) -> PublishPayload:
+        """返回与任务无关的最小发布参数。"""
+        return PublishPayload(cat_id=1829, scene="popular", data_body={"task_id": task_id})
+
+
+class FakePublishWorkflow:
+    """返回固定发布结果并保留确认词。"""
+
+    def publish(self, task_id: str, confirmation: str) -> dict[str, object]:
+        """返回可断言的任务与确认词。"""
+        return {"task_id": task_id, "confirmation": confirmation, "item_id": "123"}
+
+
+def _client(
+    tmp_path: Path,
+    *,
+    with_attribute_pipeline: bool = False,
+    with_publish_workflows: bool = False,
+) -> TestClient:
     """创建已注入 v2 仓储和清理服务的测试客户端。"""
     repository = SQLiteTaskRepository(
         tmp_path / ".state/tasks.sqlite3",
@@ -38,10 +59,11 @@ def _client(tmp_path: Path, *, with_attribute_pipeline: bool = False) -> TestCli
     )
     return TestClient(
         create_app(
-            JobStore(tmp_path),
             task_repository=repository,
             task_cleanup_service=cleanup,
             attribute_pipeline_service=attribute_pipeline,
+            payload_workflow=FakePayloadWorkflow() if with_publish_workflows else None,
+            publish_workflow=FakePublishWorkflow() if with_publish_workflows else None,
         )
     )
 
@@ -88,3 +110,34 @@ def test_v2_attribute_workflow_endpoint_builds_draft_without_edit_wait(
     assert response.status_code == 200
     assert response.json()["attributes"]["p-1"]["value"] == 10
     assert client.get("/api/v2/tasks/TASK-1").json()["state"] == "DRAFT_READY"
+
+
+def test_v2_publish_routes_report_missing_platform_configuration(tmp_path: Path) -> None:
+    """未配置 1688 客户端时准备和发布接口必须明确返回 503。"""
+    client = _client(tmp_path)
+    client.post("/api/v2/tasks", json={"task_id": "TASK-1"})
+
+    prepared = client.post("/api/v2/tasks/TASK-1/prepare-payload")
+    published = client.post(
+        "/api/v2/tasks/TASK-1/publish",
+        json={"confirmation": "PUBLISH-TASK-1"},
+    )
+
+    assert prepared.status_code == 503
+    assert published.status_code == 503
+
+
+def test_v2_prepare_and_publish_routes_use_injected_workflows(tmp_path: Path) -> None:
+    """v2 路由通过窄协议调用准备和发布用例。"""
+    client = _client(tmp_path, with_publish_workflows=True)
+
+    prepared = client.post("/api/v2/tasks/TASK-1/prepare-payload")
+    published = client.post(
+        "/api/v2/tasks/TASK-1/publish",
+        json={"confirmation": "PUBLISH-TASK-1"},
+    )
+
+    assert prepared.status_code == 200
+    assert prepared.json()["cat_id"] == 1829
+    assert published.status_code == 200
+    assert published.json()["confirmation"] == "PUBLISH-TASK-1"

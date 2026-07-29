@@ -1,12 +1,12 @@
-"""编排具有人工确认和持久化回执的 1688 商品正式发布。"""
+"""编排具有显式确认词和持久化回执的 1688 商品正式发布。"""
 
 from __future__ import annotations
 
 from auto_listing.application.ports import (
     ArtifactRepository,
     DraftReaderRepository,
-    JobStateRepository,
     PublisherGateway,
+    TaskRepository,
 )
 from auto_listing.domain.errors import (
     AlibabaApiError,
@@ -19,8 +19,7 @@ from auto_listing.domain.payload import (
     PublishPayload,
     compute_payload_sha256,
 )
-from auto_listing.domain.states import BranchState, JobState
-from auto_listing.orchestration.state_machine import transition_job_state
+from auto_listing.domain.task import TaskState, transition_task_state
 
 
 class PublishWorkflow:
@@ -28,13 +27,13 @@ class PublishWorkflow:
 
     def __init__(
         self,
-        job_store: JobStateRepository,
+        task_repository: TaskRepository,
         draft_reader: DraftReaderRepository,
         artifacts: ArtifactRepository,
         publisher: PublisherGateway,
     ) -> None:
         """保存任务、产物和可替换的远程发布客户端。"""
-        self.job_store = job_store
+        self.task_repository = task_repository
         self.draft_reader = draft_reader
         self.artifacts = artifacts
         self.publisher = publisher
@@ -67,8 +66,7 @@ class PublishWorkflow:
         )
         self._save_publish_state(
             job_id,
-            JobState.PUBLISHING,
-            BranchState.RUNNING,
+            TaskState.PUBLISHING,
             payload_sha256=digest,
         )
         try:
@@ -85,8 +83,7 @@ class PublishWorkflow:
             self.artifacts.write_json(job_id, "publish_rejected.json", rejection)
             self._save_publish_state(
                 job_id,
-                JobState.PUBLISH_REJECTED,
-                BranchState.FAILED,
+                TaskState.PUBLISH_REJECTED,
                 payload_sha256=digest,
                 last_error=str(exc),
             )
@@ -126,8 +123,7 @@ class PublishWorkflow:
         )
         self._save_publish_state(
             job_id,
-            JobState.PUBLISHED,
-            BranchState.SUCCEEDED,
+            TaskState.PUBLISHED,
             payload_sha256=digest,
             published_item_id=str(item_id),
         )
@@ -135,8 +131,8 @@ class PublishWorkflow:
 
     def _load_existing_success(self, job_id: str) -> dict[str, object] | None:
         """已成功发布时返回本地回执，保证重复调用不会再次触发远程写入。"""
-        record = self.job_store.load(job_id)
-        if record.state is not JobState.PUBLISHED:
+        task = self.task_repository.load(job_id)
+        if task.state is not TaskState.PUBLISHED:
             return None
         if not self.artifacts.exists(job_id, "publish_result.json"):
             raise PublishPreconditionError("已发布任务缺少 publish_result.json")
@@ -169,8 +165,7 @@ class PublishWorkflow:
         )
         self._save_publish_state(
             job_id,
-            JobState.PUBLISH_UNKNOWN,
-            BranchState.FAILED,
+            TaskState.PUBLISH_UNKNOWN,
             payload_sha256=digest,
             last_error=message,
         )
@@ -178,34 +173,31 @@ class PublishWorkflow:
     def _save_publish_state(
         self,
         job_id: str,
-        target: JobState,
-        branch_state: BranchState,
+        target: TaskState,
         *,
         payload_sha256: str,
         last_error: str | None = None,
         published_item_id: str | None = None,
     ) -> None:
         """用 revision CAS 推进顶层状态并同步发布分支和摘要字段。"""
-        current = self.job_store.load(job_id)
-        branches = {**current.branches, "publish": branch_state}
+        current = self.task_repository.load(job_id)
         updated = current.model_copy(
             update={
-                "state": transition_job_state(current.state, target),
-                "branches": branches,
+                "state": transition_task_state(current.state, target),
                 "active_payload_sha256": payload_sha256,
                 "published_item_id": published_item_id,
                 "last_error": last_error,
             }
         )
-        self.job_store.save(updated, expected_revision=current.revision)
+        self.task_repository.save(updated, expected_revision=current.revision)
 
     def _load_verified_payload(
         self,
         job_id: str,
     ) -> tuple[PublishPayload, PreparedPayloadManifest]:
         """验证任务状态、当前草稿和发布清单均指向同一不可变版本。"""
-        record = self.job_store.load(job_id)
-        if record.state is not JobState.READY_FOR_PUBLISH:
+        task = self.task_repository.load(job_id)
+        if task.state is not TaskState.READY_FOR_PUBLISH:
             raise PublishPreconditionError("任务必须处于 READY_FOR_PUBLISH 状态才能正式发布")
         draft = self.draft_reader.load(job_id)
         if not draft.confirmed:

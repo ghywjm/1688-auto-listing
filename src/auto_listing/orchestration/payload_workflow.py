@@ -9,18 +9,17 @@ import httpx
 
 from auto_listing.application.ports import (
     ArtifactRepository,
-    DraftWorkflowReader,
+    DraftReaderRepository,
     ImageWorkspaceFactory,
-    JobStateRepository,
     ListingMapper,
     SchemaAlbumGateway,
+    TaskRepository,
     UploadEventRepository,
     UploadRepository,
 )
 from auto_listing.domain.draft import DraftImages, ProductDraft
 from auto_listing.domain.errors import PayloadValidationError
 from auto_listing.domain.marketplace import NormalizedSchema
-from auto_listing.domain.models import JobRecord
 from auto_listing.domain.payload import (
     PayloadValidationIssue,
     PreparedPayloadManifest,
@@ -29,8 +28,7 @@ from auto_listing.domain.payload import (
     UploadedImageReference,
     compute_payload_sha256,
 )
-from auto_listing.domain.states import BranchState, JobState
-from auto_listing.orchestration.state_machine import transition_job_state
+from auto_listing.domain.task import ListingTask, TaskState, transition_task_state
 from auto_listing.services.asset_service import (
     build_upload_plan,
     upload_missing_images,
@@ -44,8 +42,8 @@ class PayloadWorkflow:
 
     def __init__(
         self,
-        job_store: JobStateRepository,
-        draft_workflow: DraftWorkflowReader,
+        task_repository: TaskRepository,
+        draft_reader: DraftReaderRepository,
         artifact_store: ArtifactRepository,
         upload_store: UploadRepository,
         upload_events: UploadEventRepository,
@@ -56,8 +54,8 @@ class PayloadWorkflow:
         album_name: str,
     ) -> None:
         """保存任务、草稿、产物、相册和图片下载依赖。"""
-        self.job_store = job_store
-        self.draft_workflow = draft_workflow
+        self.task_repository = task_repository
+        self.draft_reader = draft_reader
         self.artifact_store = artifact_store
         self.upload_store = upload_store
         self.upload_events = upload_events
@@ -69,20 +67,24 @@ class PayloadWorkflow:
 
     def prepare(self, job_id: str) -> PublishPayload:
         """上传缺失图片、生成最终参数并在零错误时推进到可发布准备状态。"""
-        draft = self.draft_workflow.get(job_id)
+        draft = self.draft_reader.load(job_id)
         if not draft.confirmed:
             raise PayloadValidationError(
                 [
                     PayloadValidationIssue(
                         code="DRAFT_NOT_CONFIRMED",
                         field="confirmed",
-                        message="请先在本地审核页确认商品内容",
+                        message="草稿尚未通过自动流水线确认",
                     )
                 ]
             )
-        record = self.job_store.load(job_id)
-        if record.state is JobState.DRAFT_REVIEW:
-            self._save_job_state(record, JobState.ASSET_PREPARING, BranchState.RUNNING)
+        task = self.task_repository.load(job_id)
+        if task.state is TaskState.READY_FOR_PUBLISH:
+            return self.upload_store.load_payload(job_id)
+        if task.state is TaskState.DRAFT_READY:
+            task = self._save_task_state(task, TaskState.ASSET_PREPARING)
+        elif task.state is not TaskState.ASSET_PREPARING:
+            raise PayloadValidationError([f"任务处于 {task.state.value}，不能准备发布参数"])
         workspace_stack = ExitStack()
         try:
             workspace = workspace_stack.enter_context(self.image_workspace_factory())
@@ -172,22 +174,31 @@ class PayloadWorkflow:
             if any(issue.severity == "error" for issue in issues):
                 raise PayloadValidationError(issues)
             self.upload_store.save_payload(job_id, payload)
+            digest = compute_payload_sha256(payload)
             self.upload_store.save_manifest(
                 PreparedPayloadManifest(
                     job_id=job_id,
                     draft_revision=draft.revision,
                     schema_hash=draft.category.schema_hash,
-                    payload_sha256=compute_payload_sha256(payload),
+                    payload_sha256=digest,
                     prepared_at=datetime.now(UTC),
                 )
             )
-            latest = self.job_store.load(job_id)
-            self._save_job_state(latest, JobState.READY_FOR_PUBLISH, BranchState.SUCCEEDED)
+            latest = self.task_repository.load(job_id)
+            self._save_task_state(
+                latest,
+                TaskState.READY_FOR_PUBLISH,
+                payload_sha256=digest,
+            )
             return payload
-        except Exception:
-            latest = self.job_store.load(job_id)
-            if latest.state is JobState.ASSET_PREPARING:
-                self._save_job_state(latest, JobState.ASSET_PREPARING, BranchState.FAILED)
+        except Exception as exc:
+            latest = self.task_repository.load(job_id)
+            if latest.state is TaskState.ASSET_PREPARING:
+                self._save_task_state(
+                    latest,
+                    TaskState.ASSET_PREPARING,
+                    last_error=str(exc),
+                )
             raise
         finally:
             workspace_stack.close()
@@ -287,28 +298,33 @@ class PayloadWorkflow:
 
     def get_payload(self, job_id: str) -> PublishPayload:
         """读取已经生成的最终发布参数，不触发上传或发布操作。"""
-        self.job_store.load(job_id)
+        self.task_repository.load(job_id)
         return self.upload_store.load_payload(job_id)
 
     def get_validation(self, job_id: str) -> list[PayloadValidationIssue]:
         """读取最近一次最终参数校验结果。"""
-        self.job_store.load(job_id)
+        self.task_repository.load(job_id)
         return self.upload_store.load_validation(job_id)
 
-    def _save_job_state(
+    def _save_task_state(
         self,
-        record: JobRecord,
-        target: JobState,
-        branch: BranchState,
-    ) -> None:
-        """以统一状态机和 revision 原子保存资产、参数两个分支状态。"""
-        target_state = (
-            transition_job_state(record.state, target) if record.state != target else target
-        )
-        branches = {**record.branches, "assets": branch, "payload": branch}
-        self.job_store.save(
-            record.model_copy(
-                update={"state": target_state, "branches": branches, "last_error": None}
+        task: ListingTask,
+        target: TaskState,
+        *,
+        payload_sha256: str | None = None,
+        last_error: str | None = None,
+    ) -> ListingTask:
+        """以新状态机和 revision 原子保存资产准备进度。"""
+        target_state = transition_task_state(task.state, target) if task.state != target else target
+        return self.task_repository.save(
+            task.model_copy(
+                update={
+                    "state": target_state,
+                    "active_payload_sha256": payload_sha256
+                    if payload_sha256 is not None
+                    else task.active_payload_sha256,
+                    "last_error": last_error,
+                }
             ),
-            expected_revision=record.revision,
+            expected_revision=task.revision,
         )

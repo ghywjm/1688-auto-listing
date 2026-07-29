@@ -19,6 +19,7 @@ def test_new_task_state_machine_allows_ordered_pipeline() -> None:
         TaskState.WORKFLOWS_RUNNING,
         TaskState.RESULTS_READY,
         TaskState.DRAFT_READY,
+        TaskState.ASSET_PREPARING,
         TaskState.READY_FOR_PUBLISH,
         TaskState.PUBLISHING,
         TaskState.PUBLISHED,

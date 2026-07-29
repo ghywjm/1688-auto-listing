@@ -15,14 +15,6 @@ class RevisionConflictError(AutoListingError):
     """表示保存任务时使用的 revision 已经过期。"""
 
 
-class JobNotFoundError(AutoListingError):
-    """表示指定任务在本地任务目录中不存在。"""
-
-
-class JobAlreadyExistsError(AutoListingError):
-    """表示尝试创建已经存在的任务标识。"""
-
-
 class InvalidJobIdError(AutoListingError):
     """表示任务标识包含不安全字符或路径片段。"""
 
@@ -64,23 +56,15 @@ class SchemaStructureError(AutoListingError):
 
 
 class CategorySelectionError(AutoListingError):
-    """表示人工提交的类目不在候选中或无法用于商品发布。"""
+    """表示工作流提交的类目不在候选中或无法用于商品发布。"""
 
 
 class ExternalConfigurationError(AutoListingError):
     """表示外部平台凭证只配置了一部分或无法安全启用。"""
 
 
-class WorkflowOutputError(AutoListingError):
-    """表示百炼或 Coze 工作流输出不符合约定且不能安全猜测。"""
-
-
 class ExternalWorkflowError(AutoListingError):
-    """表示百炼或 Coze 的远程工作流提交、查询或文件上传失败。"""
-
-
-class YamlRunnerError(AutoListingError):
-    """表示单任务 YAML 交互运行器无法安全继续。"""
+    """表示外部属性工作流的请求或契约校验失败。"""
 
 
 class DraftNotFoundError(AutoListingError):
@@ -88,7 +72,7 @@ class DraftNotFoundError(AutoListingError):
 
 
 class DraftAlreadyExistsError(AutoListingError):
-    """表示初始化动作试图覆盖已经存在的人工商品草稿。"""
+    """表示初始化动作试图覆盖已经存在的商品草稿。"""
 
 
 class DraftValidationError(AutoListingError):
@@ -109,7 +93,7 @@ class PayloadValidationError(AutoListingError):
     """表示最终发布参数存在阻断问题，不能进入可发布状态。"""
 
     def __init__(self, issues: Sequence[object] | str) -> None:
-        """保存结构化问题并形成便于本地页面显示的错误文本。"""
+        """保存结构化问题并形成便于 API 与日志显示的错误文本。"""
         self.issues = [issues] if isinstance(issues, str) else list(issues)
         messages = [str(getattr(issue, "message", issue)) for issue in self.issues]
         super().__init__("；".join(messages) or "发布参数校验失败")

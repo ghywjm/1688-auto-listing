@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Self
+from typing import Protocol, Self
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field, model_validator
@@ -15,8 +15,13 @@ from auto_listing.domain.errors import (
     InvalidStateTransitionError,
     TaskAlreadyExistsError,
     TaskNotFoundError,
+    PayloadValidationError,
+    PublishPreconditionError,
+    PublishRejectedError,
+    PublishUnknownError,
 )
 from auto_listing.domain.draft import ProductDraft
+from auto_listing.domain.payload import PublishPayload
 from auto_listing.domain.task import ListingTask, TaskStateEvent
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.application.contracts import AttributeWorkflowInputV1
@@ -26,6 +31,22 @@ from auto_listing.services.task_cleanup_service import (
 )
 
 DELETE_CONFIRMATION = "DELETE_EXPIRED_TASKS"
+
+
+class PayloadPreparationProtocol(Protocol):
+    """声明 v2 路由需要的发布参数准备能力。"""
+
+    def prepare(self, task_id: str) -> PublishPayload:
+        """生成并保存发布参数。"""
+        ...
+
+
+class PublishWorkflowProtocol(Protocol):
+    """声明 v2 路由需要的正式发布能力。"""
+
+    def publish(self, task_id: str, confirmation: str) -> dict[str, object]:
+        """使用任务确认词正式发布。"""
+        ...
 
 
 class CreateTaskRequest(BaseModel):
@@ -49,6 +70,12 @@ class CleanupRequest(BaseModel):
         return self
 
 
+class PublishTaskRequest(BaseModel):
+    """声明正式发布所需的任务绑定确认词。"""
+
+    confirmation: str = Field(min_length=1, max_length=200)
+
+
 def _task_repository(request: Request) -> TaskRepository:
     """取得 v2 任务仓储，未装配时明确返回服务不可用。"""
     repository = request.app.state.task_repository
@@ -70,6 +97,22 @@ def _attribute_pipeline(request: Request) -> AttributePipelineService:
     service = request.app.state.attribute_pipeline_service
     if service is None:
         raise HTTPException(status_code=503, detail="属性工作流尚未配置")
+    return service
+
+
+def _payload_workflow(request: Request) -> PayloadPreparationProtocol:
+    """取得发布参数准备服务，未配置 1688 凭证时返回服务不可用。"""
+    service = request.app.state.payload_workflow
+    if service is None:
+        raise HTTPException(status_code=503, detail="发布参数准备服务尚未配置")
+    return service
+
+
+def _publish_workflow(request: Request) -> PublishWorkflowProtocol:
+    """取得正式发布服务，未配置 1688 凭证时返回服务不可用。"""
+    service = request.app.state.publish_workflow
+    if service is None:
+        raise HTTPException(status_code=503, detail="正式发布服务尚未配置")
     return service
 
 
@@ -129,6 +172,37 @@ def create_task_v2_router() -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except ExternalWorkflowError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @router.post(
+        "/tasks/{task_id}/prepare-payload",
+        response_model=PublishPayload,
+    )
+    def prepare_payload(task_id: str, request: Request) -> PublishPayload:
+        """使用临时图片工作区生成并保存最终发布参数。"""
+        try:
+            return _payload_workflow(request).prepare(task_id)
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PayloadValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/tasks/{task_id}/publish", response_model=dict[str, object])
+    def publish_task(
+        task_id: str,
+        value: PublishTaskRequest,
+        request: Request,
+    ) -> dict[str, object]:
+        """在确认词匹配后执行一次具备未知结果保护的正式发布。"""
+        try:
+            return _publish_workflow(request).publish(task_id, value.confirmation)
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PublishPreconditionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except PublishRejectedError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except PublishUnknownError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.post("/maintenance/cleanup", response_model=TaskCleanupReport)
     def cleanup_tasks(value: CleanupRequest, request: Request) -> TaskCleanupReport:

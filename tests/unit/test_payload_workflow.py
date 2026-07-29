@@ -13,20 +13,20 @@ from auto_listing.domain.payload import (
     PreparedPayloadManifest,
     compute_payload_sha256,
 )
-from auto_listing.domain.states import JobState
+from auto_listing.domain.task import TaskState
 from auto_listing.orchestration.payload_workflow import PayloadWorkflow
 from auto_listing.storage.artifact_store import ArtifactStore
-from auto_listing.storage.job_store import JobStore
+from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 from auto_listing.storage.upload_store import UploadStore
 from auto_listing.storage.upload_event_store import UploadEventStore
 from auto_listing.services.schema_service import parse_schema
 from auto_listing.services.temporary_image_workspace import TemporaryImageWorkspace
 
 
-class FakeDraftWorkflow:
+class FakeDraftReader:
     """提供一份已经人工确认且拥有主图的最小草稿。"""
 
-    def get(self, job_id: str) -> ProductDraft:
+    def load(self, job_id: str) -> ProductDraft:
         """返回可用于发布参数准备的内部草稿。"""
         now = datetime.now(UTC)
         return ProductDraft(
@@ -43,6 +43,23 @@ class FakeDraftWorkflow:
             created_at=now,
             updated_at=now,
         )
+
+
+def _draft_ready_repository(tmp_path: Path) -> SQLiteTaskRepository:
+    """创建并推进到草稿就绪的新任务仓储。"""
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    task = repository.create("JOB-1")
+    for state in (
+        TaskState.CONTEXT_READY,
+        TaskState.WORKFLOWS_RUNNING,
+        TaskState.RESULTS_READY,
+        TaskState.DRAFT_READY,
+    ):
+        task = repository.save(
+            task.model_copy(update={"state": state}),
+            expected_revision=task.revision,
+        )
+    return repository
 
 
 class FakeAlbumClient:
@@ -81,9 +98,7 @@ class DynamicSchemaClient(FakeAlbumClient):
 
 def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path: Path) -> None:
     """验证内容确认后上传图片并生成参数，但不会调用商品发布接口。"""
-    jobs = JobStore(tmp_path)
-    record = jobs.create("JOB-1")
-    jobs.save(record.model_copy(update={"state": JobState.DRAFT_REVIEW}), record.revision)
+    tasks = _draft_ready_repository(tmp_path)
     artifacts = ArtifactStore(tmp_path)
     artifacts.write_json(
         "JOB-1",
@@ -105,8 +120,8 @@ def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path:
         )
     )
     workflow = PayloadWorkflow(
-        jobs,
-        FakeDraftWorkflow(),
+        tasks,
+        FakeDraftReader(),
         artifacts,
         UploadStore(tmp_path),
         UploadEventStore(tmp_path),
@@ -122,7 +137,7 @@ def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path:
     assert payload.data_body["formValues"]["primaryPicture"]["imageList"] == [
         {"url": "img/ibank/main.jpg"}
     ]
-    assert jobs.load("JOB-1").state is JobState.READY_FOR_PUBLISH
+    assert tasks.load("JOB-1").state is TaskState.READY_FOR_PUBLISH
     manifest = PreparedPayloadManifest.model_validate(
         artifacts.read_json("JOB-1", "publish_manifest.json")
     )
@@ -134,9 +149,7 @@ def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path:
 
 def test_prepare_uses_current_values_to_refresh_sub_schema(tmp_path: Path) -> None:
     """发布前必须用当前表单值调 getSubSchema，并阻断新增必填项。"""
-    jobs = JobStore(tmp_path)
-    record = jobs.create("JOB-1")
-    jobs.save(record.model_copy(update={"state": JobState.DRAFT_REVIEW}), record.revision)
+    tasks = _draft_ready_repository(tmp_path)
     artifacts = ArtifactStore(tmp_path)
     raw_schema = {
         "global": {"systemParam": {"catId": 1001, "contextPath": "/popular"}},
@@ -159,8 +172,8 @@ def test_prepare_uses_current_values_to_refresh_sub_schema(tmp_path: Path) -> No
         )
     )
     workflow = PayloadWorkflow(
-        jobs,
-        FakeDraftWorkflow(),
+        tasks,
+        FakeDraftReader(),
         artifacts,
         UploadStore(tmp_path),
         UploadEventStore(tmp_path),

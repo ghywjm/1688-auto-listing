@@ -1,4 +1,4 @@
-"""验证供百炼调用的无状态 1688 查询接口。"""
+"""验证供外部工作流调用的无状态 1688 查询接口。"""
 
 from pathlib import Path
 
@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from auto_listing.domain.errors import AlibabaApiError, CategorySelectionError
 from auto_listing.domain.marketplace import CategoryCandidate, CategorySelection
-from auto_listing.storage.job_store import JobStore
+from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 from auto_listing.web.server import create_app
 
 
@@ -126,7 +126,7 @@ def test_workflow_category_search_does_not_require_local_job(tmp_path: Path) -> 
     service = FakeWorkflowCategoryService()
     client = TestClient(
         create_app(
-            JobStore(tmp_path),
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
             workflow_category_service=service,
             api_key="147258",
         )
@@ -148,7 +148,7 @@ def test_workflow_schema_get_returns_json_attribute_table(tmp_path: Path) -> Non
     service = FakeWorkflowCategoryService()
     client = TestClient(
         create_app(
-            JobStore(tmp_path),
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
             workflow_category_service=service,
             api_key="147258",
         )
@@ -180,7 +180,7 @@ def test_workflow_subschema_forwards_request_and_returns_raw_result(
     service = FakeWorkflowCategoryService()
     client = TestClient(
         create_app(
-            JobStore(tmp_path),
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
             workflow_category_service=service,
             api_key="147258",
         )
@@ -222,7 +222,7 @@ def test_workflow_subschema_maps_alibaba_error_to_502(tmp_path: Path) -> None:
     """getSubSchema 的平台错误保持与其他无状态路由一致的 502 语义。"""
     client = TestClient(
         create_app(
-            JobStore(tmp_path),
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
             workflow_category_service=FailingWorkflowCategoryService(),
             api_key="147258",
         )
@@ -246,7 +246,7 @@ def test_workflow_schema_get_rejects_invalid_category(tmp_path: Path) -> None:
     """不可发布类目返回明确的 400。"""
     client = TestClient(
         create_app(
-            JobStore(tmp_path),
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
             workflow_category_service=InvalidCategoryWorkflowService(),
             api_key="147258",
         )
@@ -266,7 +266,7 @@ def test_workflow_schema_get_maps_alibaba_error_to_502(tmp_path: Path) -> None:
     """Schema 查询的 Access Token 错误保持稳定的 502 语义。"""
     client = TestClient(
         create_app(
-            JobStore(tmp_path),
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
             workflow_category_service=FailingWorkflowCategoryService(),
             api_key="147258",
         )
@@ -286,7 +286,7 @@ def test_workflow_category_search_requires_api_key(tmp_path: Path) -> None:
     """公网无状态接口仍受统一 API Key 保护。"""
     client = TestClient(
         create_app(
-            JobStore(tmp_path),
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
             workflow_category_service=FakeWorkflowCategoryService(),
             api_key="147258",
         )
@@ -302,7 +302,11 @@ def test_workflow_category_search_requires_api_key(tmp_path: Path) -> None:
 
 def test_workflow_category_search_returns_503_without_credentials(tmp_path: Path) -> None:
     """未装配 1688 凭证时返回明确的服务不可用错误。"""
-    client = TestClient(create_app(JobStore(tmp_path), api_key="147258"))
+    client = TestClient(
+        create_app(
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"), api_key="147258"
+        )
+    )
 
     response = client.post(
         "/workflow/1688/category/search",
@@ -318,7 +322,7 @@ def test_workflow_category_search_maps_alibaba_error_to_502(tmp_path: Path) -> N
     """把 Access Token 等 1688 网关错误转换为稳定的 502。"""
     client = TestClient(
         create_app(
-            JobStore(tmp_path),
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
             workflow_category_service=FailingWorkflowCategoryService(),
             api_key="147258",
         )

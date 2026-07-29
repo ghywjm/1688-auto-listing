@@ -1,4 +1,4 @@
-"""定义不依赖人工编辑等待的新任务聚合与严格状态机。"""
+"""定义自动上架任务聚合与严格状态机。"""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ class TaskState(StrEnum):
     WORKFLOWS_RUNNING = "WORKFLOWS_RUNNING"
     RESULTS_READY = "RESULTS_READY"
     DRAFT_READY = "DRAFT_READY"
+    ASSET_PREPARING = "ASSET_PREPARING"
     READY_FOR_PUBLISH = "READY_FOR_PUBLISH"
     PUBLISHING = "PUBLISHING"
     PUBLISHED = "PUBLISHED"
@@ -30,7 +31,8 @@ TASK_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
     TaskState.CONTEXT_READY: frozenset({TaskState.WORKFLOWS_RUNNING}),
     TaskState.WORKFLOWS_RUNNING: frozenset({TaskState.RESULTS_READY}),
     TaskState.RESULTS_READY: frozenset({TaskState.DRAFT_READY}),
-    TaskState.DRAFT_READY: frozenset({TaskState.READY_FOR_PUBLISH}),
+    TaskState.DRAFT_READY: frozenset({TaskState.ASSET_PREPARING}),
+    TaskState.ASSET_PREPARING: frozenset({TaskState.DRAFT_READY, TaskState.READY_FOR_PUBLISH}),
     TaskState.READY_FOR_PUBLISH: frozenset({TaskState.DRAFT_READY, TaskState.PUBLISHING}),
     TaskState.PUBLISHING: frozenset(
         {

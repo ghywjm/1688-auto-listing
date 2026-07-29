@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
@@ -10,11 +9,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from auto_listing.domain.errors import (
-    InvalidJobIdError,
     RevisionConflictError,
     TaskAlreadyExistsError,
     TaskNotFoundError,
 )
+from auto_listing.domain.identifiers import validate_task_id
 from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.domain.task import (
     ListingTask,
@@ -24,7 +23,6 @@ from auto_listing.domain.task import (
     transition_task_state,
 )
 
-SAFE_TASK_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 SCHEMA_VERSION = 1
 PROTECTED_CLEANUP_STATES = (TaskState.PUBLISHING, TaskState.PUBLISH_UNKNOWN)
 
@@ -357,8 +355,7 @@ class SQLiteTaskRepository:
     @staticmethod
     def _validate_task_id(task_id: str) -> None:
         """拒绝可能造成日志、路径或跨系统主键歧义的任务标识。"""
-        if not SAFE_TASK_ID_PATTERN.fullmatch(task_id):
-            raise InvalidJobIdError("任务标识只能包含英文字母、数字、短横线和下划线")
+        validate_task_id(task_id)
 
     @staticmethod
     def _utc_text(value: datetime) -> str:

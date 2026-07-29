@@ -1,4 +1,4 @@
-"""提供百炼可直接调用的无状态1688物流查询接口。"""
+"""提供外部工作流可直接调用的无状态 1688 物流查询接口。"""
 
 from collections.abc import Mapping
 from typing import Protocol

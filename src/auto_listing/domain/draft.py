@@ -10,7 +10,7 @@ from auto_listing.domain.marketplace import SchemaOption
 
 
 class DraftCategory(BaseModel):
-    """保存人工确认类目及初始化时使用的实时 Schema 快照标识。"""
+    """保存工作流确认的类目及初始化时使用的实时 Schema 快照标识。"""
 
     category_id: int
     name: str
@@ -68,7 +68,7 @@ class DraftSku(BaseModel):
 
 
 class DraftImages(BaseModel):
-    """保存 Coze 连续结果切分后的主图、详情图和 SKU 图。"""
+    """保存属性工作流输出的主图、详情图和 SKU 图。"""
 
     image_urls_id: list[str] = Field(default_factory=lambda: ["0", "0", "0"])
     main_images: list[str] = Field(default_factory=list)
@@ -77,7 +77,7 @@ class DraftImages(BaseModel):
 
 
 class ProductDraft(BaseModel):
-    """作为页面编辑、重启恢复和后续 Payload 生成的内部唯一草稿。"""
+    """作为断点恢复和后续 Payload 生成的内部唯一草稿。"""
 
     job_id: str
     revision: int = Field(default=0, ge=0)
@@ -109,7 +109,7 @@ def create_product_draft(
     category: DraftCategory,
     **values: object,
 ) -> ProductDraft:
-    """使用统一时间戳创建尚未确认的内部商品草稿。"""
+    """使用统一时间戳创建内部商品草稿。"""
     now = datetime.now(UTC)
     return ProductDraft(
         job_id=job_id,

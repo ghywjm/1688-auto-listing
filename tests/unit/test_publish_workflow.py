@@ -17,11 +17,11 @@ from auto_listing.domain.payload import (
     PublishPayload,
     compute_payload_sha256,
 )
-from auto_listing.domain.states import JobState
+from auto_listing.domain.task import TaskState
 from auto_listing.orchestration.publish_workflow import PublishWorkflow
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.draft_store import DraftStore
-from auto_listing.storage.job_store import JobStore
+from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 
 
 class FakePublisher:
@@ -40,14 +40,22 @@ class FakePublisher:
 def _create_ready_workflow(
     tmp_path: Path,
     publisher: object,
-) -> tuple[PublishWorkflow, JobStore, DraftStore, ArtifactStore]:
+) -> tuple[PublishWorkflow, SQLiteTaskRepository, DraftStore, ArtifactStore]:
     """创建状态、草稿、Payload 和清单彼此一致的可发布任务。"""
-    jobs = JobStore(tmp_path)
-    record = jobs.create("JOB-1")
-    jobs.save(
-        record.model_copy(update={"state": JobState.READY_FOR_PUBLISH}),
-        record.revision,
-    )
+    tasks = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    task = tasks.create("JOB-1")
+    for state in (
+        TaskState.CONTEXT_READY,
+        TaskState.WORKFLOWS_RUNNING,
+        TaskState.RESULTS_READY,
+        TaskState.DRAFT_READY,
+        TaskState.ASSET_PREPARING,
+        TaskState.READY_FOR_PUBLISH,
+    ):
+        task = tasks.save(
+            task.model_copy(update={"state": state}),
+            expected_revision=task.revision,
+        )
     drafts = DraftStore(tmp_path)
     now = datetime.now(UTC)
     draft = drafts.create(
@@ -83,20 +91,20 @@ def _create_ready_workflow(
             prepared_at=now,
         ).model_dump(mode="json"),
     )
-    return PublishWorkflow(jobs, drafts, artifacts, publisher), jobs, drafts, artifacts
+    return PublishWorkflow(tasks, drafts, artifacts, publisher), tasks, drafts, artifacts
 
 
 def test_publish_requires_exact_confirmation_before_calling_remote(tmp_path: Path) -> None:
     """确认词不匹配时不得调用任何真实发布动作。"""
-    jobs = JobStore(tmp_path)
-    jobs.create("JOB-1")
+    tasks = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    tasks.create("JOB-1")
     drafts = DraftStore(tmp_path)
     artifacts = ArtifactStore(tmp_path)
     artifacts.write_json(
         "JOB-1", "publish_payload.json", {"cat_id": 1, "scene": "popular", "data_body": {}}
     )
     publisher = FakePublisher()
-    workflow = PublishWorkflow(jobs, drafts, artifacts, publisher)
+    workflow = PublishWorkflow(tasks, drafts, artifacts, publisher)
 
     with pytest.raises(PublishUnknownError, match="确认词"):
         workflow.publish("JOB-1", "wrong")
@@ -107,10 +115,10 @@ def test_publish_requires_exact_confirmation_before_calling_remote(tmp_path: Pat
 def test_publish_rejects_job_that_is_not_ready(tmp_path: Path) -> None:
     """任务未完成发布准备时，即使确认词正确也不得调用远程发布。"""
     publisher = FakePublisher()
-    workflow, jobs, _, _ = _create_ready_workflow(tmp_path, publisher)
-    current = jobs.load("JOB-1")
-    jobs.save(
-        current.model_copy(update={"state": JobState.DRAFT_REVIEW}),
+    workflow, tasks, _, _ = _create_ready_workflow(tmp_path, publisher)
+    current = tasks.load("JOB-1")
+    tasks.save(
+        current.model_copy(update={"state": TaskState.DRAFT_READY}),
         current.revision,
     )
 
@@ -203,20 +211,20 @@ class MissingItemIdPublisher:
 class StateCheckingPublisher(FakePublisher):
     """验证真正调用远程接口前任务已经进入 PUBLISHING。"""
 
-    def __init__(self, jobs: JobStore) -> None:
+    def __init__(self, tasks: SQLiteTaskRepository) -> None:
         """保存待检查的任务存储。"""
         super().__init__()
-        self.jobs = jobs
+        self.tasks = tasks
 
     def publish_product(self, payload: PublishPayload) -> dict[str, object]:
         """在模拟远程写入前检查已持久化发布中状态。"""
-        assert self.jobs.load("JOB-1").state is JobState.PUBLISHING
+        assert self.tasks.load("JOB-1").state is TaskState.PUBLISHING
         return super().publish_product(payload)
 
 
 def test_publish_records_underlying_error_message_when_remote_fails(tmp_path: Path) -> None:
     """远程失败时必须把真实错误消息保存进 publish_unknown.json 并附在异常上。"""
-    workflow, jobs, _, artifacts = _create_ready_workflow(
+    workflow, tasks, _, artifacts = _create_ready_workflow(
         tmp_path,
         FailingPublisher(),
     )
@@ -227,12 +235,12 @@ def test_publish_records_underlying_error_message_when_remote_fails(tmp_path: Pa
     unknown = artifacts.read_json("JOB-1", "publish_unknown.json")
     assert unknown["reason"] == "RuntimeError"
     assert "缺少必填属性" in unknown["message"]
-    assert jobs.load("JOB-1").state is JobState.PUBLISH_UNKNOWN
+    assert tasks.load("JOB-1").state is TaskState.PUBLISH_UNKNOWN
 
 
 def test_definitive_business_rejection_does_not_lock_retry(tmp_path: Path) -> None:
     """明确业务拒绝必须形成可修正但不可直接重发的终止状态。"""
-    workflow, jobs, _, artifacts = _create_ready_workflow(
+    workflow, tasks, _, artifacts = _create_ready_workflow(
         tmp_path,
         RejectedPublisher(),
     )
@@ -240,7 +248,7 @@ def test_definitive_business_rejection_does_not_lock_retry(tmp_path: Path) -> No
     with pytest.raises(PublishRejectedError, match="CHK_BASIC_REQUIRED"):
         workflow.publish("JOB-1", "PUBLISH-JOB-1")
     assert artifacts.read_json("JOB-1", "publish_intent.json")["status"] == "REJECTED"
-    assert jobs.load("JOB-1").state is JobState.PUBLISH_REJECTED
+    assert tasks.load("JOB-1").state is TaskState.PUBLISH_REJECTED
 
     workflow.publisher = FakePublisher()
     with pytest.raises(PublishPreconditionError, match="READY_FOR_PUBLISH"):
@@ -249,7 +257,7 @@ def test_definitive_business_rejection_does_not_lock_retry(tmp_path: Path) -> No
 
 def test_missing_item_id_is_persisted_as_publish_unknown(tmp_path: Path) -> None:
     """发布响应缺少 itemId 时必须留下未知意图和不可自动重发状态。"""
-    workflow, jobs, _, artifacts = _create_ready_workflow(
+    workflow, tasks, _, artifacts = _create_ready_workflow(
         tmp_path,
         MissingItemIdPublisher(),
     )
@@ -257,15 +265,15 @@ def test_missing_item_id_is_persisted_as_publish_unknown(tmp_path: Path) -> None
     with pytest.raises(PublishUnknownError, match="缺少 itemId"):
         workflow.publish("JOB-1", "PUBLISH-JOB-1")
 
-    assert jobs.load("JOB-1").state is JobState.PUBLISH_UNKNOWN
+    assert tasks.load("JOB-1").state is TaskState.PUBLISH_UNKNOWN
     assert artifacts.read_json("JOB-1", "publish_intent.json")["status"] == "UNKNOWN"
 
 
 def test_remote_call_observes_publishing_state(tmp_path: Path) -> None:
     """副作用发生之前必须已经保存发布意图并进入 PUBLISHING。"""
     bootstrap = FakePublisher()
-    workflow, jobs, _, _ = _create_ready_workflow(tmp_path, bootstrap)
-    workflow.publisher = StateCheckingPublisher(jobs)
+    workflow, tasks, _, _ = _create_ready_workflow(tmp_path, bootstrap)
+    workflow.publisher = StateCheckingPublisher(tasks)
 
     workflow.publish("JOB-1", "PUBLISH-JOB-1")
 
@@ -273,7 +281,7 @@ def test_remote_call_observes_publishing_state(tmp_path: Path) -> None:
 def test_publish_saves_item_id_result_after_success(tmp_path: Path) -> None:
     """发布成功后应保存 itemId、状态和可点击的商品地址。"""
     publisher = FakePublisher()
-    workflow, jobs, _, artifacts = _create_ready_workflow(
+    workflow, tasks, _, artifacts = _create_ready_workflow(
         tmp_path,
         publisher,
     )
@@ -284,7 +292,7 @@ def test_publish_saves_item_id_result_after_success(tmp_path: Path) -> None:
     assert result["product_url"] == "https://detail.1688.com/offer/123456.html"
     assert artifacts.read_json("JOB-1", "publish_result.json") == result
     assert artifacts.read_json("JOB-1", "publish_intent.json")["status"] == "PUBLISHED"
-    assert jobs.load("JOB-1").state is JobState.PUBLISHED
+    assert tasks.load("JOB-1").state is TaskState.PUBLISHED
 
     assert workflow.publish("JOB-1", "PUBLISH-JOB-1") == result
     assert publisher.calls == 1

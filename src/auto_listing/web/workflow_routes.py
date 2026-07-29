@@ -1,4 +1,4 @@
-"""提供百炼可直接调用、无需本地任务的 1688 查询接口。"""
+"""提供外部工作流可直接调用、无需本地任务的 1688 查询接口。"""
 
 from typing import Literal, Protocol
 
@@ -46,7 +46,7 @@ class WorkflowCategoryServiceProtocol(Protocol):
 
 
 class WorkflowCategorySearchRequest(BaseModel):
-    """表示百炼提交的类目搜索关键词。"""
+    """表示外部工作流提交的类目搜索关键词。"""
 
     keyword: str = Field(min_length=1, max_length=100)
 
@@ -58,7 +58,7 @@ class WorkflowCategorySearchResponse(BaseModel):
 
 
 class WorkflowSchemaGetRequest(BaseModel):
-    """表示百炼已匹配完成的类目。"""
+    """表示外部工作流已匹配完成的类目。"""
 
     category_id: int = Field(gt=0)
 
@@ -73,7 +73,7 @@ class WorkflowSchemaGetResponse(BaseModel):
 
 
 class WorkflowSubSchemaRequest(BaseModel):
-    """表示百炼直接提交给 1688 getSubSchema 的业务参数。"""
+    """表示外部工作流直接提交给 1688 getSubSchema 的业务参数。"""
 
     category_id: int = Field(gt=0)
     scene: Literal["cbu", "industry", "popular"]
