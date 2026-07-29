@@ -20,19 +20,19 @@ def test_settings_default_server_is_loopback(tmp_path: Path) -> None:
     assert settings.port == 4060
 
 
-def test_settings_expose_only_generic_attribute_workflow_configuration(
+def test_settings_expose_attribute_and_ai_provider_configuration(
     tmp_path: Path,
 ) -> None:
-    """验证新配置不再暴露已经删除的百炼和 Coze 客户端字段。"""
+    """验证属性、百炼标题和 Coze 图片工作流配置同时保留。"""
     settings = Settings(project_root=tmp_path)
 
     assert hasattr(settings, "attribute_workflow_url")
     assert hasattr(settings, "attribute_workflow_api_key")
-    assert not hasattr(settings, "bailian_api_key")
-    assert not hasattr(settings, "bailian_app_id")
-    assert not hasattr(settings, "bailian_prompt")
-    assert not hasattr(settings, "coze_access_token")
-    assert not hasattr(settings, "coze_workflow_id")
-    assert not hasattr(settings, "coze_base_url")
-    assert not hasattr(settings, "coze_bot_id")
-    assert not hasattr(settings, "coze_app_id")
+    assert hasattr(settings, "bailian_api_key")
+    assert hasattr(settings, "bailian_app_id")
+    assert hasattr(settings, "bailian_prompt")
+    assert hasattr(settings, "coze_access_token")
+    assert hasattr(settings, "coze_workflow_id")
+    assert hasattr(settings, "coze_base_url")
+    assert hasattr(settings, "coze_bot_id")
+    assert hasattr(settings, "coze_app_id")

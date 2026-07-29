@@ -43,6 +43,38 @@ class Settings(BaseSettings):
             "AUTO_LISTING_ATTRIBUTE_WORKFLOW_API_KEY",
         ),
     )
+    bailian_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "BAILIAN_API_KEY",
+            "AUTO_LISTING_BAILIAN_API_KEY",
+        ),
+    )
+    bailian_app_id: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "BAILIAN_APP_ID",
+            "AUTO_LISTING_BAILIAN_APP_ID",
+        ),
+    )
+    bailian_prompt: str = "根据我输入参数生成标题"
+    coze_access_token: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "COZE_ACCESS_TOKEN",
+            "AUTO_LISTING_COZE_ACCESS_TOKEN",
+        ),
+    )
+    coze_workflow_id: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "COZE_WORKFLOW_ID",
+            "AUTO_LISTING_COZE_WORKFLOW_ID",
+        ),
+    )
+    coze_base_url: str = "https://api.coze.cn"
+    coze_bot_id: str = ""
+    coze_app_id: str = ""
 
     alibaba_app_key: SecretStr | None = Field(
         default=None,
