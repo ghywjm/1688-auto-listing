@@ -63,7 +63,7 @@ class UploadStore:
         )
 
     def save_manifest(self, manifest: PreparedPayloadManifest) -> None:
-        """保存绑定草稿版本、Schema 和 Payload 摘要的发布清单。"""
+        """保存绑定草稿、最终 Schema、运营配置和 Payload 的清单。"""
         self.artifacts.write_json(
             manifest.job_id,
             "publish_manifest.json",

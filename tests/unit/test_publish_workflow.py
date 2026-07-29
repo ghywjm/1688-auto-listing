@@ -168,6 +168,51 @@ def test_publish_rejects_changed_schema_hash(tmp_path: Path) -> None:
     assert publisher.calls == 0
 
 
+def test_publish_rejects_changed_operations_hash(tmp_path: Path) -> None:
+    """草稿运营摘要与清单不一致时不得调用远程发布。"""
+    publisher = FakePublisher()
+    workflow, _, drafts, artifacts = _create_ready_workflow(tmp_path, publisher)
+    current = drafts.load("JOB-1")
+    changed = drafts.save(
+        current.model_copy(update={"operations_sha256": "a" * 64}),
+        current.revision,
+    )
+    manifest = artifacts.read_json("JOB-1", "publish_manifest.json")
+    manifest["draft_revision"] = changed.revision
+    manifest["operations_sha256"] = "b" * 64
+    artifacts.write_json("JOB-1", "publish_manifest.json", manifest)
+
+    with pytest.raises(PublishPreconditionError, match="运营配置"):
+        workflow.publish("JOB-1", "PUBLISH-JOB-1")
+
+    assert publisher.calls == 0
+
+
+def test_publish_rejects_tampered_final_schema_snapshot(tmp_path: Path) -> None:
+    """最终 Schema 快照摘要变化时旧 Manifest 必须失效。"""
+    publisher = FakePublisher()
+    workflow, _, _, artifacts = _create_ready_workflow(tmp_path, publisher)
+    artifacts.write_json(
+        "JOB-1",
+        "schema/final.normalized.json",
+        {
+            "category_id": 1,
+            "scene": "popular",
+            "context_path": "/popular",
+            "active_component_ids": [],
+            "components": [],
+            "item_properties": [],
+            "sale_properties": [],
+            "schema_hash": "b" * 64,
+        },
+    )
+
+    with pytest.raises(PublishPreconditionError, match="最终 Schema"):
+        workflow.publish("JOB-1", "PUBLISH-JOB-1")
+
+    assert publisher.calls == 0
+
+
 def test_publish_rejects_tampered_payload(tmp_path: Path) -> None:
     """磁盘 Payload 内容被替换后，SHA 校验必须在远程调用前阻断。"""
     publisher = FakePublisher()

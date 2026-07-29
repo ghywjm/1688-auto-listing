@@ -19,6 +19,8 @@ from auto_listing.domain.payload import (
     PublishPayload,
     compute_payload_sha256,
 )
+from auto_listing.domain.marketplace import NormalizedSchema
+from auto_listing.domain.operations import EffectiveOperationsProfile
 from auto_listing.domain.task import TaskState, transition_task_state
 
 
@@ -217,8 +219,33 @@ class PublishWorkflow:
             raise PublishPreconditionError("发布清单 job_id 与当前任务不一致")
         if manifest.draft_revision != draft.revision:
             raise PublishPreconditionError("发布清单 draft revision 已过期，请重新准备发布参数")
-        if manifest.schema_hash != draft.category.schema_hash:
-            raise PublishPreconditionError("发布清单 Schema hash 已过期，请重新准备发布参数")
+        if manifest.operations_sha256 != draft.operations_sha256:
+            raise PublishPreconditionError("发布清单运营配置摘要已过期，请重新准备发布参数")
+        if self.artifacts.exists(job_id, "schema/final.normalized.json"):
+            final_schema = NormalizedSchema.model_validate(
+                self.artifacts.read_json(job_id, "schema/final.normalized.json")
+            )
+            current_schema_hash = final_schema.schema_hash
+        else:
+            current_schema_hash = draft.category.schema_hash
+        if manifest.schema_hash != current_schema_hash:
+            raise PublishPreconditionError("发布清单最终 Schema hash 已过期，请重新准备发布参数")
+        if draft.operations_sha256:
+            if not self.artifacts.exists(job_id, "operations/effective_profile.v1.json"):
+                raise PublishPreconditionError("缺少已锁定运营配置快照，请重新组装草稿")
+            profile = EffectiveOperationsProfile.model_validate(
+                self.artifacts.read_json(
+                    job_id,
+                    "operations/effective_profile.v1.json",
+                )
+            )
+            if profile.source_sha256 != manifest.operations_sha256:
+                raise PublishPreconditionError("运营配置快照摘要与发布清单不一致")
+            if not self.artifacts.exists(job_id, "operations/source_sha256.json"):
+                raise PublishPreconditionError("缺少运营配置源文件摘要")
+            source = self.artifacts.read_json(job_id, "operations/source_sha256.json")
+            if not isinstance(source, dict) or source.get("sha256") != manifest.operations_sha256:
+                raise PublishPreconditionError("运营配置源文件摘要与发布清单不一致")
         if compute_payload_sha256(payload) != manifest.payload_sha256:
             raise PublishPreconditionError("发布参数 SHA 与发布清单不一致，请重新准备发布参数")
         return payload, manifest
