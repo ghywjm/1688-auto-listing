@@ -22,6 +22,9 @@ python -m pip install -e ".[dev]"
 cp .env.example .env
 ```
 
+主工作区和其下所有 Git worktree 自动共享主项目根目录的同一份 `.env`，无需复制配置或创建
+软链接。
+
 `.env` 至少需要 API 访问密钥：
 
 ```dotenv

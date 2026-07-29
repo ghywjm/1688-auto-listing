@@ -3,14 +3,41 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings.sources import ENV_FILE_SENTINEL, DotenvType
 
 
 def _default_project_root() -> Path:
     """根据当前源码位置返回独立项目根目录。"""
     return Path(__file__).resolve().parents[2]
+
+
+def _shared_env_file(project_root: Path) -> Path:
+    """让 linked worktree 与主工作区共享主根目录的 .env。"""
+    local_env = project_root / ".env"
+    git_pointer = project_root / ".git"
+    if not git_pointer.is_file():
+        return local_env
+    try:
+        marker = git_pointer.read_text(encoding="utf-8").strip()
+        prefix = "gitdir:"
+        if not marker.lower().startswith(prefix):
+            return local_env
+        git_dir = Path(marker[len(prefix) :].strip()).expanduser()
+        if not git_dir.is_absolute():
+            git_dir = (project_root / git_dir).resolve()
+        common_dir_marker = git_dir / "commondir"
+        if not common_dir_marker.is_file():
+            return local_env
+        common_dir = Path(common_dir_marker.read_text(encoding="utf-8").strip())
+        if not common_dir.is_absolute():
+            common_dir = (git_dir / common_dir).resolve()
+        return common_dir.parent / ".env"
+    except OSError:
+        return local_env
 
 
 class Settings(BaseSettings):
@@ -23,6 +50,22 @@ class Settings(BaseSettings):
         extra="ignore",
         populate_by_name=True,
     )
+
+    def __init__(
+        self,
+        _env_file: DotenvType | None = ENV_FILE_SENTINEL,
+        **values: Any,
+    ) -> None:
+        """默认按项目 Git 归属解析唯一配置文件，同时允许显式禁用。"""
+        if _env_file == ENV_FILE_SENTINEL:
+            configured_root = values.get("project_root")
+            project_root = (
+                Path(configured_root)
+                if isinstance(configured_root, (str, Path))
+                else _default_project_root()
+            )
+            _env_file = _shared_env_file(project_root.resolve())
+        super().__init__(_env_file=_env_file, **values)
 
     project_root: Path = Field(default_factory=_default_project_root)
     output_dir: Path = Path("output")
