@@ -67,6 +67,14 @@ class ExternalWorkflowError(AutoListingError):
     """表示外部属性工作流的请求或契约校验失败。"""
 
 
+class WorkflowInputError(AutoListingError):
+    """表示标题或图片工作流的本地输入不完整或不可读取。"""
+
+
+class WorkflowOutputError(AutoListingError):
+    """表示标题或图片工作流返回了无法可靠解释的结果。"""
+
+
 class DraftNotFoundError(AutoListingError):
     """表示指定任务尚未初始化内部商品草稿。"""
 

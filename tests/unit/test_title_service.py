@@ -1,0 +1,82 @@
+"""验证百炼标题工作流输入构造和输出标准化行为。"""
+
+import json
+
+import pytest
+
+from auto_listing.domain.ai_workflows import TitleWorkflowInput
+from auto_listing.domain.errors import WorkflowOutputError
+from auto_listing.services.title_service import (
+    build_bailian_biz_params,
+    extract_bailian_output_text,
+    parse_title_candidates,
+)
+
+
+def _title_input() -> TitleWorkflowInput:
+    return TitleWorkflowInput(
+        image_url=["https://example.com/main.jpg"],
+        product_info="不锈钢保温杯",
+        current_title="旧标题",
+        task_type="generate",
+        max_results=10,
+        top_k=8,
+        candidate_count=6,
+        brand_name="示例品牌",
+    )
+
+
+def test_build_bailian_biz_params_keeps_all_formal_fields() -> None:
+    payload = build_bailian_biz_params(_title_input())
+
+    assert payload == {
+        "image_url": {"url": ["https://example.com/main.jpg"]},
+        "product_info": "不锈钢保温杯",
+        "current_title": "旧标题",
+        "task_type": "generate",
+        "max_results": 10,
+        "top_k": 8,
+        "candidate_count": 6,
+        "brand_name": "示例品牌",
+    }
+
+
+def test_extract_bailian_output_text_joins_all_output_text_parts() -> None:
+    response = {
+        "output": [
+            {
+                "type": "message",
+                "content": [
+                    {"type": "output_text", "text": "标题一\n"},
+                    {"type": "reasoning", "text": "不应纳入"},
+                ],
+            },
+            {
+                "type": "message",
+                "content": [{"type": "output_text", "text": "标题二"}],
+            },
+        ]
+    }
+
+    assert extract_bailian_output_text(response) == "标题一\n标题二"
+
+
+def test_parse_title_candidates_accepts_json_and_plain_text() -> None:
+    raw_text = json.dumps(
+        {"titles": [" 304不锈钢保温杯 ", "大容量便携保温杯"]},
+        ensure_ascii=False,
+    )
+
+    assert parse_title_candidates(raw_text).candidates == [
+        "304不锈钢保温杯",
+        "大容量便携保温杯",
+    ]
+    assert parse_title_candidates("1. 标题甲\n2、标题乙\n标题甲").candidates == [
+        "标题甲",
+        "标题乙",
+    ]
+
+
+def test_parse_title_candidates_rejects_empty_output() -> None:
+    with pytest.raises(WorkflowOutputError, match="没有可用候选"):
+        parse_title_candidates("\n")
