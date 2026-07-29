@@ -26,6 +26,7 @@ class Settings(BaseSettings):
 
     project_root: Path = Field(default_factory=_default_project_root)
     output_dir: Path = Path("output")
+    input_dir: Path = Path("inputs")
     host: str = "127.0.0.1"
     port: int = Field(default=4060, ge=1, le=65535)
     api_key: SecretStr | None = Field(
@@ -131,6 +132,18 @@ class Settings(BaseSettings):
         # 输出目录必须位于独立项目内，防止错误配置覆盖旧测试项目或系统文件。
         if not resolved.is_relative_to(project_root):
             raise ValueError("任务输出目录必须位于当前项目根目录内")
+        return resolved
+
+    @property
+    def resolved_input_dir(self) -> Path:
+        """返回位于项目根目录内的绝对工作流输入目录。"""
+        project_root = self.project_root.resolve()
+        candidate = self.input_dir
+        if not candidate.is_absolute():
+            candidate = project_root / candidate
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(project_root):
+            raise ValueError("工作流输入目录必须位于当前项目根目录内")
         return resolved
 
     @property

@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+import base64
+from io import BytesIO
+from pathlib import Path, PureWindowsPath
+
+from PIL import Image, UnidentifiedImageError
 
 from auto_listing.domain.errors import WorkflowInputError
 
 _SUPPORTED_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
+_BAILIAN_IMAGE_MIME_TYPES = {
+    "JPEG": "image/jpeg",
+    "PNG": "image/png",
+    "WEBP": "image/webp",
+}
+_BAILIAN_IMAGE_MAX_BYTES = 20 * 1024 * 1024
 _ARRAY_DIRECTORIES = {
     "main_image": "main",
     "detail_image": "detail_image",
@@ -14,6 +24,38 @@ _ARRAY_DIRECTORIES = {
     "sku_info": "sku",
 }
 _REQUIRED_ARRAY_FIELDS = {"main_image", "detail_image", "comimage"}
+
+
+class InputDirectoryResolver:
+    """把外部输入引用安全地解析到配置的项目输入根目录内。"""
+
+    def __init__(self, root: Path) -> None:
+        """保存规范化输入根目录，不隐式创建用户源数据目录。"""
+        self.root = Path(root).resolve()
+
+    def resolve(self, input_ref: str) -> Path:
+        """验证相对引用不会逃逸，并返回存在的真实输入目录。"""
+        value = input_ref.strip()
+        relative = Path(value)
+        windows = PureWindowsPath(value)
+        if (
+            not value
+            or relative.is_absolute()
+            or windows.is_absolute()
+            or bool(windows.drive)
+            or ".." in relative.parts
+            or ".." in windows.parts
+        ):
+            raise WorkflowInputError("输入目录引用必须是输入根目录内的安全相对路径")
+
+        resolved = (self.root / relative).resolve()
+        if resolved == self.root:
+            raise WorkflowInputError("输入目录引用不能直接指向输入根目录")
+        if not resolved.is_relative_to(self.root):
+            raise WorkflowInputError("输入目录引用解析后逃逸输入根目录")
+        if not resolved.is_dir():
+            raise WorkflowInputError(f"工作流输入目录不存在：{input_ref}")
+        return resolved
 
 
 def discover_coze_input_images(root: Path) -> dict[str, object]:
@@ -50,6 +92,32 @@ def discover_bailian_main_images(root: Path) -> list[Path]:
     if not paths:
         raise WorkflowInputError(f"百炼标题至少需要一张主图：{root / 'main'}")
     return paths
+
+
+def encode_bailian_main_images(root: Path) -> list[str]:
+    """验证本地主图并在内存中编码为百炼可接收的 Base64 Data URL。"""
+    encoded_images: list[str] = []
+    for path in discover_bailian_main_images(root):
+        try:
+            content = path.read_bytes()
+        except OSError as exc:
+            raise WorkflowInputError(f"百炼标题图片不可读取：{path}") from exc
+        if len(content) > _BAILIAN_IMAGE_MAX_BYTES:
+            raise WorkflowInputError(f"百炼标题图片超过 20 MiB：{path.name}")
+
+        try:
+            with Image.open(BytesIO(content)) as image:
+                image_format = (image.format or "").upper()
+                image.verify()
+        except (OSError, UnidentifiedImageError) as exc:
+            raise WorkflowInputError(f"百炼标题输入不是有效图片：{path.name}") from exc
+
+        mime_type = _BAILIAN_IMAGE_MIME_TYPES.get(image_format)
+        if mime_type is None:
+            raise WorkflowInputError(f"百炼标题图片格式不受支持：{path.name}")
+        encoded = base64.b64encode(content).decode("ascii")
+        encoded_images.append(f"data:{mime_type};base64,{encoded}")
+    return encoded_images
 
 
 def _discover_images(directory: Path) -> list[Path]:

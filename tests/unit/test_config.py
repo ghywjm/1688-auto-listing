@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from auto_listing.config import Settings
 
 
@@ -10,6 +12,24 @@ def test_settings_resolve_output_under_project(tmp_path: Path) -> None:
     settings = Settings(project_root=tmp_path, output_dir=Path("output"))
 
     assert settings.resolved_output_dir == tmp_path / "output"
+
+
+def test_settings_resolve_input_under_project(tmp_path: Path) -> None:
+    """验证相对输入目录会解析到指定项目根目录下。"""
+    settings = Settings(project_root=tmp_path, input_dir=Path("inputs"))
+
+    assert settings.resolved_input_dir == tmp_path / "inputs"
+
+
+def test_settings_reject_input_outside_project(tmp_path: Path) -> None:
+    """验证输入目录不能逃逸当前项目根目录。"""
+    settings = Settings(
+        project_root=tmp_path,
+        input_dir=tmp_path.parent / "outside",
+    )
+
+    with pytest.raises(ValueError, match="输入目录"):
+        _ = settings.resolved_input_dir
 
 
 def test_settings_default_server_is_loopback(tmp_path: Path) -> None:

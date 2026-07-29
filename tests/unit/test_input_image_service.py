@@ -3,9 +3,14 @@
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from auto_listing.domain.errors import WorkflowInputError
-from auto_listing.services.input_image_service import discover_coze_input_images
+from auto_listing.services.input_image_service import (
+    InputDirectoryResolver,
+    discover_coze_input_images,
+    encode_bailian_main_images,
+)
 
 
 def _write_image(path: Path, content: bytes = b"image") -> Path:
@@ -84,3 +89,78 @@ def test_discover_requires_exactly_one_nonempty_template(tmp_path: Path) -> None
 
     with pytest.raises(WorkflowInputError, match="moban"):
         discover_coze_input_images(root)
+
+
+def test_resolve_input_directory_stays_under_root(tmp_path: Path) -> None:
+    """安全引用应解析到输入根目录中的真实目录。"""
+    directory = tmp_path / "inputs" / "nested" / "product"
+    directory.mkdir(parents=True)
+
+    resolved = InputDirectoryResolver(tmp_path / "inputs").resolve("nested/product")
+
+    assert resolved == directory
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", ".", "../escape", "nested/../../escape", "/tmp/escape", r"C:\escape"],
+)
+def test_resolve_input_directory_rejects_unsafe_reference(
+    tmp_path: Path,
+    value: str,
+) -> None:
+    """空值、绝对路径、盘符和父级跳转都必须被拒绝。"""
+    with pytest.raises(WorkflowInputError, match="输入目录引用"):
+        InputDirectoryResolver(tmp_path / "inputs").resolve(value)
+
+
+def test_resolve_input_directory_rejects_symlink_escape(tmp_path: Path) -> None:
+    """解析后逃逸根目录的符号链接必须被拒绝。"""
+    input_root = tmp_path / "inputs"
+    outside = tmp_path / "outside"
+    input_root.mkdir()
+    outside.mkdir()
+    (input_root / "linked").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(WorkflowInputError, match="逃逸"):
+        InputDirectoryResolver(input_root).resolve("linked")
+
+
+def test_resolve_input_directory_requires_existing_directory(tmp_path: Path) -> None:
+    """安全但不存在的引用应返回清晰错误。"""
+    with pytest.raises(WorkflowInputError, match="不存在"):
+        InputDirectoryResolver(tmp_path / "inputs").resolve("missing")
+
+
+def test_encode_bailian_images_as_data_urls(tmp_path: Path) -> None:
+    """本地主图应在内存中转换成匹配真实格式的 Data URL。"""
+    root = tmp_path / "product"
+    path = root / "main" / "main.png"
+    path.parent.mkdir(parents=True)
+    Image.new("RGB", (2, 2), "white").save(path)
+
+    encoded = encode_bailian_main_images(root)
+
+    assert len(encoded) == 1
+    assert encoded[0].startswith("data:image/png;base64,")
+
+
+def test_encode_bailian_images_rejects_invalid_content(tmp_path: Path) -> None:
+    """伪装成图片扩展名的无效内容必须在远程提交前失败。"""
+    root = tmp_path / "product"
+    _write_image(root / "main" / "main.jpg", b"not-an-image")
+
+    with pytest.raises(WorkflowInputError, match="有效图片"):
+        encode_bailian_main_images(root)
+
+
+def test_encode_bailian_images_rejects_oversize(tmp_path: Path) -> None:
+    """超过百炼本地图片上限的文件不得编码进请求。"""
+    root = tmp_path / "product"
+    _write_image(
+        root / "main" / "main.jpg",
+        b"x" * (20 * 1024 * 1024 + 1),
+    )
+
+    with pytest.raises(WorkflowInputError, match="20 MiB"):
+        encode_bailian_main_images(root)
