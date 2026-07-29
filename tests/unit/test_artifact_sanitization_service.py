@@ -32,3 +32,28 @@ def test_sanitize_artifact_value_keeps_stable_content_fingerprint() -> None:
 
     assert first == repeated
     assert first != changed
+
+
+def test_sanitize_artifact_value_redacts_entire_noncanonical_data_url_text() -> None:
+    """百分号编码、换行和混合文本中的图片载荷都不得残留可恢复片段。"""
+    values_and_secrets = [
+        (
+            "echo=data:image/png;base64,%51%55%46%42%51%51%3D%3D;tail",
+            "%51%55%46%42",
+        ),
+        (
+            "echo=data:image/png;base64,QUFB\nQkJC\nQ0ND;tail",
+            "QkJC",
+        ),
+        (
+            'prefix {"image":"data:image/png;base64,QUFBQQ=="} suffix',
+            "prefix",
+        ),
+    ]
+
+    for value, secret_fragment in values_and_secrets:
+        sanitized = str(sanitize_artifact_value(value))
+
+        assert sanitized.startswith("[image-data-redacted ")
+        assert secret_fragment not in sanitized
+        assert "tail" not in sanitized

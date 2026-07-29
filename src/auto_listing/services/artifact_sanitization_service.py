@@ -6,9 +6,8 @@ import hashlib
 import re
 from collections.abc import Mapping, Sequence
 
-_IMAGE_DATA_URL_PATTERN = re.compile(
-    r"data:image/[a-z0-9.+-]+(?:;[a-z0-9.+-]+=[^;,]*)*;"
-    r"base64,[a-z0-9+/=_-]*",
+_IMAGE_DATA_URL_MARKER = re.compile(
+    r"data:image/[a-z0-9.+-]+(?:;[^,;\r\n]+)*;base64,",
     flags=re.IGNORECASE,
 )
 
@@ -29,11 +28,12 @@ def sanitize_artifact_value(value: object) -> object:
 
 def _sanitize_text(value: str) -> str:
     """清理一段可能混有图片 Data URL 的文本。"""
-    return _IMAGE_DATA_URL_PATTERN.sub(_redacted_image_reference, value)
+    if _IMAGE_DATA_URL_MARKER.search(value) is None:
+        return value
+    return _redacted_image_reference(value)
 
 
-def _redacted_image_reference(match: re.Match[str]) -> str:
-    """用不可逆摘要替代单个图片 Data URL。"""
-    value = match.group(0)
+def _redacted_image_reference(value: str) -> str:
+    """用不可逆摘要替代含图片 Data URL 的完整文本。"""
     digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
     return f"[image-data-redacted sha256={digest} characters={len(value)}]"
