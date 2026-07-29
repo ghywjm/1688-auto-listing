@@ -41,7 +41,7 @@ def build_initial_draft(job_id: str, artifact_store: ArtifactStore) -> ProductDr
         scene=selection.scene,
         schema_hash=schema.schema_hash,
     )
-    trade, logistics = _build_dynamic_sections(schema)
+    trade, logistics = build_dynamic_sections(schema)
     return create_product_draft(
         job_id,
         category,
@@ -55,7 +55,7 @@ def build_initial_draft(job_id: str, artifact_store: ArtifactStore) -> ProductDr
     )
 
 
-def _build_dynamic_sections(
+def build_dynamic_sections(
     schema: NormalizedSchema,
 ) -> tuple[dict[str, object], dict[str, object]]:
     """从实时 Schema 导出交易/物流填写项，不预置业务选项。"""
