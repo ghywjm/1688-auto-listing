@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from auto_listing.domain.errors import AssetValidationError
+from auto_listing.domain.errors import AssetValidationError, DraftNotFoundError
 from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.domain.payload import PayloadValidationIssue, PublishPayload
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
@@ -65,6 +65,14 @@ class InvalidAssetWorkflow(FakePayloadWorkflow):
     def prepare(self, task_id: str) -> PublishPayload:
         """阻断不合格图片进入发布参数。"""
         raise AssetValidationError(f"任务 {task_id} 的主图不合格")
+
+
+class MissingDraftWorkflow(FakePayloadWorkflow):
+    """模拟任务已创建但属性工作流尚未生成内部草稿。"""
+
+    def prepare(self, task_id: str) -> PublishPayload:
+        """阻止没有草稿的任务准备发布参数。"""
+        raise DraftNotFoundError(f"任务 {task_id} 尚未初始化商品草稿")
 
 
 class FakePublishWorkflow:
@@ -291,4 +299,25 @@ def test_prepare_routes_report_asset_validation_as_unprocessable(
     assert current.status_code == 422
     assert "主图不合格" in current.json()["detail"]
     assert legacy.status_code == 422
+    assert legacy.json() == current.json()
+
+
+def test_prepare_routes_report_missing_draft_as_conflict(tmp_path: Path) -> None:
+    """草稿尚未生成时 v2 与兼容准备接口都返回 409。"""
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    repository.create("TASK-1")
+    client = TestClient(
+        create_app(
+            task_repository=repository,
+            payload_workflow=MissingDraftWorkflow(),
+        ),
+        raise_server_exceptions=False,
+    )
+
+    current = client.post("/api/v2/tasks/TASK-1/prepare-payload")
+    legacy = client.post("/api/jobs/TASK-1/prepare-payload")
+
+    assert current.status_code == 409
+    assert "尚未初始化商品草稿" in current.json()["detail"]
+    assert legacy.status_code == 409
     assert legacy.json() == current.json()

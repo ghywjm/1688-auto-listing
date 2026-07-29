@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, model_validator
 from auto_listing.application.ports import TaskRepository
 from auto_listing.domain.errors import (
     AssetValidationError,
+    DraftNotFoundError,
     DraftValidationError,
     ExternalWorkflowError,
     InvalidJobIdError,
@@ -161,6 +162,8 @@ def _prepare_payload(task_id: str, request: Request) -> PublishPayload:
     _load_task(task_id, request)
     try:
         return _payload_workflow(request).prepare(task_id)
+    except DraftNotFoundError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except AssetValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except PayloadValidationError as exc:
