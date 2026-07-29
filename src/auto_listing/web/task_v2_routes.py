@@ -21,7 +21,7 @@ from auto_listing.domain.errors import (
     PublishUnknownError,
 )
 from auto_listing.domain.draft import ProductDraft
-from auto_listing.domain.payload import PublishPayload
+from auto_listing.domain.payload import PayloadValidationIssue, PublishPayload
 from auto_listing.domain.task import ListingTask, TaskStateEvent
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.application.contracts import AttributeWorkflowInputV1
@@ -34,10 +34,18 @@ DELETE_CONFIRMATION = "DELETE_EXPIRED_TASKS"
 
 
 class PayloadPreparationProtocol(Protocol):
-    """声明 v2 路由需要的发布参数准备能力。"""
+    """声明 v2 路由需要的发布参数准备与读取能力。"""
 
     def prepare(self, task_id: str) -> PublishPayload:
         """生成并保存发布参数。"""
+        ...
+
+    def get_payload(self, task_id: str) -> PublishPayload:
+        """读取已经生成的发布参数。"""
+        ...
+
+    def get_validation(self, task_id: str) -> list[PayloadValidationIssue]:
+        """读取最近一次发布参数校验结果。"""
         ...
 
 
@@ -116,6 +124,31 @@ def _publish_workflow(request: Request) -> PublishWorkflowProtocol:
     return service
 
 
+def _load_task(task_id: str, request: Request) -> ListingTask:
+    """读取任务并转换为稳定 HTTP 错误。"""
+    try:
+        return _task_repository(request).load(task_id)
+    except InvalidJobIdError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except TaskNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+def _read_payload(task_id: str, request: Request) -> PublishPayload:
+    """读取任务已生成的最终发布参数。"""
+    _load_task(task_id, request)
+    return _payload_workflow(request).get_payload(task_id)
+
+
+def _read_validation(
+    task_id: str,
+    request: Request,
+) -> list[PayloadValidationIssue]:
+    """读取任务最近一次结构化发布参数校验结果。"""
+    _load_task(task_id, request)
+    return _payload_workflow(request).get_validation(task_id)
+
+
 def create_task_v2_router() -> APIRouter:
     """创建新流水线任务、事件和生命周期维护接口。"""
     router = APIRouter(prefix="/api/v2")
@@ -185,6 +218,25 @@ def create_task_v2_router() -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except PayloadValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.get(
+        "/tasks/{task_id}/payload",
+        response_model=PublishPayload,
+    )
+    def get_payload(task_id: str, request: Request) -> PublishPayload:
+        """读取已经生成且持久化的最终发布参数。"""
+        return _read_payload(task_id, request)
+
+    @router.get(
+        "/tasks/{task_id}/validation",
+        response_model=list[PayloadValidationIssue],
+    )
+    def get_validation(
+        task_id: str,
+        request: Request,
+    ) -> list[PayloadValidationIssue]:
+        """读取最近一次最终发布参数校验的结构化结果。"""
+        return _read_validation(task_id, request)
 
     @router.post("/tasks/{task_id}/publish", response_model=dict[str, object])
     def publish_task(

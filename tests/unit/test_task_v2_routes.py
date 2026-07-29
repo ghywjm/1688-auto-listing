@@ -6,7 +6,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from auto_listing.domain.retention import TaskRetentionPolicy
-from auto_listing.domain.payload import PublishPayload
+from auto_listing.domain.payload import PayloadValidationIssue, PublishPayload
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.storage.artifact_store import ArtifactStore
@@ -25,6 +25,21 @@ class FakePayloadWorkflow:
     def prepare(self, task_id: str) -> PublishPayload:
         """返回与任务无关的最小发布参数。"""
         return PublishPayload(cat_id=1829, scene="popular", data_body={"task_id": task_id})
+
+    def get_payload(self, task_id: str) -> PublishPayload:
+        """返回已经生成的固定发布参数。"""
+        return self.prepare(task_id)
+
+    def get_validation(self, task_id: str) -> list[PayloadValidationIssue]:
+        """返回可验证任务透传的固定校验结果。"""
+        return [
+            PayloadValidationIssue(
+                code="TEST",
+                field="data_body",
+                message=f"任务 {task_id} 的测试问题",
+                severity="warning",
+            )
+        ]
 
 
 class FakePublishWorkflow:
@@ -141,3 +156,17 @@ def test_v2_prepare_and_publish_routes_use_injected_workflows(tmp_path: Path) ->
     assert prepared.json()["cat_id"] == 1829
     assert published.status_code == 200
     assert published.json()["confirmation"] == "PUBLISH-TASK-1"
+
+
+def test_v2_reads_prepared_payload_and_validation(tmp_path: Path) -> None:
+    """v2 读取接口返回已保存 Payload 和结构化校验问题。"""
+    client = _client(tmp_path, with_publish_workflows=True)
+    client.post("/api/v2/tasks", json={"task_id": "TASK-1"})
+
+    payload = client.get("/api/v2/tasks/TASK-1/payload")
+    validation = client.get("/api/v2/tasks/TASK-1/validation")
+
+    assert payload.status_code == 200
+    assert payload.json()["data_body"]["task_id"] == "TASK-1"
+    assert validation.status_code == 200
+    assert validation.json()[0]["code"] == "TEST"
