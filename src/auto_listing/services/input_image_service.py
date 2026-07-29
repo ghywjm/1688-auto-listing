@@ -48,7 +48,9 @@ class InputDirectoryResolver:
         ):
             raise WorkflowInputError("输入目录引用必须是输入根目录内的安全相对路径")
 
-        resolved = (self.root / relative).resolve()
+        candidate = self.root / relative
+        _ensure_no_symlink_components(candidate, self.root)
+        resolved = candidate.resolve()
         if resolved == self.root:
             raise WorkflowInputError("输入目录引用不能直接指向输入根目录")
         if not resolved.is_relative_to(self.root):
@@ -60,20 +62,20 @@ class InputDirectoryResolver:
 
 def discover_coze_input_images(root: Path) -> dict[str, object]:
     """按稳定目录映射发现图片，并返回 Coze 正式输入字段。"""
-    root = Path(root)
+    root = Path(root).resolve()
     if not root.is_dir():
         raise WorkflowInputError(f"Coze 图片输入目录不存在：{root}")
 
     result: dict[str, object] = {}
     for field, directory_name in _ARRAY_DIRECTORIES.items():
-        paths = _discover_images(root / directory_name)
+        paths = _discover_images(root / directory_name, trusted_root=root)
         if field in _REQUIRED_ARRAY_FIELDS and not paths:
             raise WorkflowInputError(
                 f"Coze 图片字段 {field} 至少需要一张图片：{root / directory_name}"
             )
         result[field] = [str(path) for path in paths]
 
-    templates = _discover_images(root / "moban")
+    templates = _discover_images(root / "moban", trusted_root=root)
     if len(templates) != 1:
         raise WorkflowInputError(
             f"Coze 图片字段 moban 必须恰好包含一张非空图片，当前为 "
@@ -85,10 +87,10 @@ def discover_coze_input_images(root: Path) -> dict[str, object]:
 
 def discover_bailian_main_images(root: Path) -> list[Path]:
     """发现百炼标题使用的 main 图片并校验至少一张。"""
-    root = Path(root)
+    root = Path(root).resolve()
     if not root.is_dir():
         raise WorkflowInputError(f"百炼图片输入目录不存在：{root}")
-    paths = _discover_images(root / "main")
+    paths = _discover_images(root / "main", trusted_root=root)
     if not paths:
         raise WorkflowInputError(f"百炼标题至少需要一张主图：{root / 'main'}")
     return paths
@@ -120,15 +122,19 @@ def encode_bailian_main_images(root: Path) -> list[str]:
     return encoded_images
 
 
-def _discover_images(directory: Path) -> list[Path]:
+def _discover_images(directory: Path, *, trusted_root: Path) -> list[Path]:
     """递归发现支持格式的非空可读文件并稳定排序。"""
+    trusted_root = Path(trusted_root).resolve()
+    directory = Path(directory)
+    _ensure_no_symlink_components(directory, trusted_root)
     if not directory.is_dir():
         return []
-    paths = [
-        path
-        for path in directory.rglob("*")
-        if path.is_file() and path.suffix.lower() in _SUPPORTED_IMAGE_SUFFIXES
-    ]
+
+    paths: list[Path] = []
+    for path in directory.rglob("*"):
+        _ensure_no_symlink_components(path, trusted_root)
+        if path.is_file() and path.suffix.lower() in _SUPPORTED_IMAGE_SUFFIXES:
+            paths.append(path)
     paths.sort(key=lambda path: path.relative_to(directory).as_posix().casefold())
     for path in paths:
         try:
@@ -138,3 +144,19 @@ def _discover_images(directory: Path) -> list[Path]:
         except OSError as exc:
             raise WorkflowInputError(f"工作流图片文件不可读取：{path}：{exc}") from exc
     return paths
+
+
+def _ensure_no_symlink_components(path: Path, trusted_root: Path) -> None:
+    """拒绝受信根目录之外的路径及其任意符号链接组件。"""
+    try:
+        relative = path.relative_to(trusted_root)
+    except ValueError as exc:
+        raise WorkflowInputError(f"工作流图片路径逃逸输入目录：{path}") from exc
+
+    current = trusted_root
+    for part in relative.parts:
+        current /= part
+        if current.is_symlink():
+            raise WorkflowInputError(
+                f"工作流输入路径不得包含可能逃逸的符号链接：{current}"
+            )

@@ -126,10 +126,47 @@ def test_resolve_input_directory_rejects_symlink_escape(tmp_path: Path) -> None:
         InputDirectoryResolver(input_root).resolve("linked")
 
 
+def test_resolve_input_directory_rejects_symlink_inside_root(tmp_path: Path) -> None:
+    """即使目标仍在输入根目录内，引用路径也不得经过符号链接。"""
+    input_root = tmp_path / "inputs"
+    product = input_root / "product"
+    product.mkdir(parents=True)
+    (input_root / "linked").symlink_to(product, target_is_directory=True)
+
+    with pytest.raises(WorkflowInputError, match="符号链接"):
+        InputDirectoryResolver(input_root).resolve("linked")
+
+
 def test_resolve_input_directory_requires_existing_directory(tmp_path: Path) -> None:
     """安全但不存在的引用应返回清晰错误。"""
     with pytest.raises(WorkflowInputError, match="不存在"):
         InputDirectoryResolver(tmp_path / "inputs").resolve("missing")
+
+
+def test_discover_rejects_symlinked_category_directory(tmp_path: Path) -> None:
+    """分类目录不得通过符号链接读取输入目录之外的图片。"""
+    root = tmp_path / "product"
+    outside = tmp_path / "outside"
+    _valid_tree(root)
+    (root / "main" / "01.jpg").unlink()
+    (root / "main").rmdir()
+    _write_image(outside / "01.jpg")
+    (root / "main").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(WorkflowInputError, match="符号链接"):
+        discover_coze_input_images(root)
+
+
+def test_discover_rejects_symlinked_image_file(tmp_path: Path) -> None:
+    """图片文件不得通过符号链接读取输入目录之外的内容。"""
+    root = tmp_path / "product"
+    outside = _write_image(tmp_path / "outside" / "secret.jpg")
+    _valid_tree(root)
+    (root / "main" / "01.jpg").unlink()
+    (root / "main" / "linked.jpg").symlink_to(outside)
+
+    with pytest.raises(WorkflowInputError, match="符号链接"):
+        discover_coze_input_images(root)
 
 
 def test_encode_bailian_images_as_data_urls(tmp_path: Path) -> None:
