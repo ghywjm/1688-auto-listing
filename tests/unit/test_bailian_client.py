@@ -55,6 +55,7 @@ def test_retrieve_normalizes_remote_status(
     expected: RemoteRunStatus,
 ) -> None:
     """验证百炼生命周期状态统一映射为项目内部状态。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         """返回指定状态的查询响应。"""
         assert request.url.path.endswith("/responses/resp-123")

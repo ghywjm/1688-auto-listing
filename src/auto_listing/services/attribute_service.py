@@ -53,6 +53,5 @@ def dump_attribute_draft(draft: Mapping[str, object]) -> str:
         "# 本文件根据实时 1688 Schema 生成，供人工填写。\n"
         "# 普通属性只填写 text：下拉项填官方中文名称；多选项用英文逗号分隔。\n"
         "# 程序会用本次实时 Schema 自动反查并写入官方 value，切勿手填 value 或复制完整 options。\n"
-        "# 完整实时选项仅保存在 schema.normalized.json，供程序校验和后续工作流使用。\n"
-        + yaml_text
+        "# 完整实时选项仅保存在 schema.normalized.json，供程序校验和后续工作流使用。\n" + yaml_text
     )

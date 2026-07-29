@@ -123,11 +123,15 @@ def prepare_file_payload(settings: Settings, job_id: str) -> object:
     http_client = httpx.Client()
     try:
         draft_workflow = DraftWorkflow(
-            job_store, DraftStore(settings.resolved_output_dir), ArtifactStore(settings.resolved_output_dir)
+            job_store,
+            DraftStore(settings.resolved_output_dir),
+            ArtifactStore(settings.resolved_output_dir),
         )
         payload_workflow = build_payload_workflow(settings, job_store, draft_workflow, http_client)
         if payload_workflow is None:
-            raise ExternalConfigurationError("准备发布参数需要完整的 1688 App Key、App Secret 和 Access Token")
+            raise ExternalConfigurationError(
+                "准备发布参数需要完整的 1688 App Key、App Secret 和 Access Token"
+            )
         return payload_workflow.prepare(job_id)
     finally:
         http_client.close()
@@ -139,12 +143,19 @@ def publish_job(settings: Settings, job_id: str, confirmation: str) -> dict[str,
     app_secret = _secret_value(settings.alibaba_app_secret)
     access_token = _secret_value(settings.alibaba_access_token)
     if not all((app_key, app_secret, access_token)):
-        raise ExternalConfigurationError("正式发布需要完整的 1688 App Key、App Secret 和 Access Token")
+        raise ExternalConfigurationError(
+            "正式发布需要完整的 1688 App Key、App Secret 和 Access Token"
+        )
     http_client = httpx.Client()
     try:
         store = _create_store(settings)
         client = Alibaba1688Client(app_key, app_secret, access_token, http_client)
-        return PublishWorkflow(store, ArtifactStore(settings.resolved_output_dir), client).publish(job_id, confirmation)
+        return PublishWorkflow(
+            store,
+            DraftStore(settings.resolved_output_dir),
+            ArtifactStore(settings.resolved_output_dir),
+            client,
+        ).publish(job_id, confirmation)
     finally:
         http_client.close()
 
@@ -161,8 +172,7 @@ def build_category_workflow(
         settings.alibaba_access_token,
     )
     secret_values = [
-        secret.get_secret_value().strip() if secret is not None else ""
-        for secret in secret_fields
+        secret.get_secret_value().strip() if secret is not None else "" for secret in secret_fields
     ]
     if not any(secret_values):
         return None
@@ -195,8 +205,7 @@ def build_jushuitan_client(
         settings.jushuitan_access_token,
     )
     secret_values = [
-        secret.get_secret_value().strip() if secret is not None else ""
-        for secret in secret_fields
+        secret.get_secret_value().strip() if secret is not None else "" for secret in secret_fields
     ]
     if not any(secret_values):
         return None
@@ -234,9 +243,7 @@ def build_ai_workflow(
     bailian_values = (bailian_api_key, bailian_app_id)
     coze_values = (coze_token, coze_workflow_id)
     if any(bailian_values) and not all(bailian_values):
-        raise ExternalConfigurationError(
-            "启用百炼标题工作流需要同时配置 API Key 和应用 ID"
-        )
+        raise ExternalConfigurationError("启用百炼标题工作流需要同时配置 API Key 和应用 ID")
     if any(coze_values) and not all(coze_values):
         raise ExternalConfigurationError(
             "启用 Coze 图片工作流需要同时配置 Access Token 和工作流 ID"
@@ -334,7 +341,6 @@ def run_yaml_job(
             job_store,
             http_client,
         )
-        jushuitan_client = build_jushuitan_client(settings, http_client)
         ai_workflow = build_ai_workflow(settings, job_store, http_client)
         title_image_assets = build_title_image_asset_service(settings, http_client)
         draft_workflow = DraftWorkflow(
@@ -362,9 +368,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     """使用配置或命令行覆盖值启动本地审核服务。"""
     api_key = _secret_value(settings.api_key)
     if not api_key:
-        raise ExternalConfigurationError(
-            "启动审核服务需要设置 AUTO_LISTING_API_KEY"
-        )
+        raise ExternalConfigurationError("启动审核服务需要设置 AUTO_LISTING_API_KEY")
     job_store = _create_store(settings)
     http_client = httpx.Client()
     try:
@@ -393,9 +397,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             draft_workflow=draft_workflow,
             payload_workflow=payload_workflow,
             workflow_category_service=(
-                category_workflow.category_service
-                if category_workflow is not None
-                else None
+                category_workflow.category_service if category_workflow is not None else None
             ),
             workflow_jushuitan_sku_service=jushuitan_client,
             workflow_logistics_service=(
@@ -444,7 +446,9 @@ def main(
             continue_file_job(active_settings, job_id)
             print("草稿校验通过，开始逐张上传 1688 相册图片...")
             prepare_file_payload(active_settings, job_id)
-            print(f"发布参数已生成：{active_settings.resolved_output_dir / job_id / 'publish_payload.json'}")
+            print(
+                f"发布参数已生成：{active_settings.resolved_output_dir / job_id / 'publish_payload.json'}"
+            )
             print(f"下一步发布命令：python -m auto_listing.app publish --job {job_id}")
             return 0
         if args.command == "continue":

@@ -116,9 +116,7 @@ def _address_label(raw: Mapping[str, object]) -> str:
     """将官方三级分隔地址转换为稳定且可读的展示文本。"""
     full_address = str(raw.get("fullAddress") or "").strip()
     if full_address:
-        return " ".join(
-            part.strip() for part in full_address.split("^^^") if part.strip()
-        )
+        return " ".join(part.strip() for part in full_address.split("^^^") if part.strip())
     return " ".join(
         part
         for part in (

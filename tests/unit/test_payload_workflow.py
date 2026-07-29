@@ -8,6 +8,10 @@ import pytest
 
 from auto_listing.domain.draft import DraftCategory, DraftImages, ProductDraft
 from auto_listing.domain.errors import PayloadValidationError
+from auto_listing.domain.payload import (
+    PreparedPayloadManifest,
+    compute_payload_sha256,
+)
 from auto_listing.domain.states import JobState
 from auto_listing.orchestration.payload_workflow import PayloadWorkflow
 from auto_listing.storage.artifact_store import ArtifactStore
@@ -24,9 +28,13 @@ class FakeDraftWorkflow:
         now = datetime.now(UTC)
         return ProductDraft(
             job_id=job_id,
-            category=DraftCategory(category_id=1001, name="杯子", scene="popular", schema_hash="a" * 64),
+            category=DraftCategory(
+                category_id=1001, name="杯子", scene="popular", schema_hash="a" * 64
+            ),
             selected_title="保温杯",
-            images=DraftImages(image_urls_id=["1", "0", "0"], main_images=["https://source/main.jpg"]),
+            images=DraftImages(
+                image_urls_id=["1", "0", "0"], main_images=["https://source/main.jpg"]
+            ),
             confirmed=True,
             created_at=now,
             updated_at=now,
@@ -48,7 +56,9 @@ class DynamicSchemaClient(FakeAlbumClient):
         """初始化增量 Schema 请求记录。"""
         self.sub_requests: list[dict[str, object]] = []
 
-    def get_sub_schema(self, category_id: int, scene: str, data_body: dict[str, object]) -> dict[str, object]:
+    def get_sub_schema(
+        self, category_id: int, scene: str, data_body: dict[str, object]
+    ) -> dict[str, object]:
         """返回供货方式动态变为必填的增量规则。"""
         self.sub_requests.append(data_body)
         return {
@@ -74,7 +84,16 @@ def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path:
     artifacts.write_json(
         "JOB-1",
         "schema.normalized.json",
-        {"category_id": 1001, "scene": "popular", "context_path": "/popular", "active_component_ids": [], "components": [], "item_properties": [], "sale_properties": [], "schema_hash": "a" * 64},
+        {
+            "category_id": 1001,
+            "scene": "popular",
+            "context_path": "/popular",
+            "active_component_ids": [],
+            "components": [],
+            "item_properties": [],
+            "sale_properties": [],
+            "schema_hash": "a" * 64,
+        },
     )
     workflow = PayloadWorkflow(
         jobs,
@@ -82,14 +101,28 @@ def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path:
         artifacts,
         UploadStore(tmp_path),
         FakeAlbumClient(),
-        httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=b"image", headers={"content-type": "image/jpeg"}))),
+        httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    200, content=b"image", headers={"content-type": "image/jpeg"}
+                )
+            )
+        ),
         "自动上架",
     )
 
     payload = workflow.prepare("JOB-1")
 
-    assert payload.data_body["formValues"]["primaryPicture"]["imageList"] == [{"url": "img/ibank/main.jpg"}]
+    assert payload.data_body["formValues"]["primaryPicture"]["imageList"] == [
+        {"url": "img/ibank/main.jpg"}
+    ]
     assert jobs.load("JOB-1").state is JobState.READY_FOR_PUBLISH
+    manifest = PreparedPayloadManifest.model_validate(
+        artifacts.read_json("JOB-1", "publish_manifest.json")
+    )
+    assert manifest.draft_revision == 0
+    assert manifest.schema_hash == "a" * 64
+    assert manifest.payload_sha256 == compute_payload_sha256(payload)
 
 
 def test_prepare_uses_current_values_to_refresh_sub_schema(tmp_path: Path) -> None:
@@ -102,7 +135,10 @@ def test_prepare_uses_current_values_to_refresh_sub_schema(tmp_path: Path) -> No
         "global": {"systemParam": {"catId": 1001, "contextPath": "/popular"}},
         "data": {
             "primaryPicture": {"type": "image", "fields": {"label": "主图", "required": True}},
-            "supplyType": {"type": "cbu_supply_type", "fields": {"uiType": "cbu_supply_type", "label": "供货方式", "required": False}},
+            "supplyType": {
+                "type": "cbu_supply_type",
+                "fields": {"uiType": "cbu_supply_type", "label": "供货方式", "required": False},
+            },
         },
         "hierarchy": {"root": "root", "structure": {"root": ["primaryPicture", "supplyType"]}},
     }
@@ -116,7 +152,13 @@ def test_prepare_uses_current_values_to_refresh_sub_schema(tmp_path: Path) -> No
         artifacts,
         UploadStore(tmp_path),
         client,
-        httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=b"image", headers={"content-type": "image/jpeg"}))),
+        httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    200, content=b"image", headers={"content-type": "image/jpeg"}
+                )
+            )
+        ),
         "自动上架",
     )
 

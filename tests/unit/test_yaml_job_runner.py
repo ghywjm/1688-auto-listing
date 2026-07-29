@@ -423,9 +423,7 @@ def test_runner_uses_directory_images_before_submitting_bailian_title(
     runner.prepare(value)
 
     assert title_images.prepared == [("TEST-001", root)]
-    assert ai.submitted_title_values[0].image_url == [
-        "https://cbu01.alicdn.com/title.jpg"
-    ]
+    assert ai.submitted_title_values[0].image_url == ["https://cbu01.alicdn.com/title.jpg"]
 
 
 def test_runner_does_not_create_bailian_submission_intent_when_title_image_upload_fails(

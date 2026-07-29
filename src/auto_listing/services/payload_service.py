@@ -50,9 +50,7 @@ def build_publish_payload(
     form_values.update(_build_dynamic_components(draft, schema, raw_schema))
     form_values.update(_build_logistics_weight_values(draft, form_values, sale_values))
     raw_global = raw_schema.get("global") if isinstance(raw_schema, Mapping) else None
-    global_values = (
-        deepcopy(dict(raw_global)) if isinstance(raw_global, Mapping) else {}
-    )
+    global_values = deepcopy(dict(raw_global)) if isinstance(raw_global, Mapping) else {}
     system_param = global_values.get("systemParam")
     if not isinstance(system_param, dict):
         system_param = {}
@@ -81,15 +79,11 @@ def _build_category_properties(draft: ProductDraft) -> dict[str, object]:
         text: object = attribute.text
         if attribute.ui_type.lower() == "checkbox":
             values = _split_multi_value(attribute.value)
-            coerced_values = [
-                _coerce_option_value(item, attribute.options) for item in values
-            ]
+            coerced_values = [_coerce_option_value(item, attribute.options) for item in values]
             value = coerced_values[0] if len(coerced_values) == 1 else coerced_values
             if attribute.text is not None:
                 text_values = _split_multi_value(attribute.text)
-                text = (
-                    text_values[0] if len(text_values) == 1 else ",".join(text_values)
-                )
+                text = text_values[0] if len(text_values) == 1 else ",".join(text_values)
         result[name] = {"value": value, "text": text}
     return result
 
@@ -354,9 +348,7 @@ def _build_sku_table(
         sku_props: list[dict[str, object]] = []
         for name, value in sku.sale_values.items():
             property_rule = draft.sale_properties[name]
-            selected = next(
-                option for option in property_rule.values if option.value == value
-            )
+            selected = next(option for option in property_rule.values if option.value == value)
             sku_props.append(
                 {
                     "id": property_rule.property_id,

@@ -184,9 +184,7 @@ def load_job_input(path: Path) -> JobYamlInput:
         bailian_directory = job_input.bailian.input_directory
         if bailian_directory is not None and not bailian_directory.is_absolute():
             resolved_bailian = job_input.bailian.model_copy(
-                update={
-                    "input_directory": (path.parent / bailian_directory).resolve()
-                }
+                update={"input_directory": (path.parent / bailian_directory).resolve()}
             )
             job_input = job_input.model_copy(update={"bailian": resolved_bailian})
         return job_input

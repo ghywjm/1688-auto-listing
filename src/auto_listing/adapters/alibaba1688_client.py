@@ -29,11 +29,15 @@ def generate_signature(
     sign_text = url_path + "".join(
         f"{key}{value}" for key, value in sorted(filtered_params.items())
     )
-    return hmac.new(
-        app_secret.encode("utf-8"),
-        sign_text.encode("utf-8"),
-        hashlib.sha1,
-    ).hexdigest().upper()
+    return (
+        hmac.new(
+            app_secret.encode("utf-8"),
+            sign_text.encode("utf-8"),
+            hashlib.sha1,
+        )
+        .hexdigest()
+        .upper()
+    )
 
 
 def _current_timestamp_ms() -> int:
@@ -251,15 +255,25 @@ class Alibaba1688Client:
         """调用新版商品发布接口并解码 itemId 等发布结果。"""
         raw = self._call(
             "alibaba.new.product.add",
-            {"catId": payload.cat_id, "scene": payload.scene, "dataBody": json.dumps(payload.data_body, ensure_ascii=False, separators=(",", ":"))},
+            {
+                "catId": payload.cat_id,
+                "scene": payload.scene,
+                "dataBody": json.dumps(
+                    payload.data_body, ensure_ascii=False, separators=(",", ":")
+                ),
+            },
         )
         result = raw.get("result")
         if not isinstance(result, Mapping):
-            raise AlibabaApiError(f"新版商品发布业务失败：响应缺少 result，原始响应={json.dumps(raw, ensure_ascii=False)}")
+            raise AlibabaApiError(
+                f"新版商品发布业务失败：响应缺少 result，原始响应={json.dumps(raw, ensure_ascii=False)}"
+            )
         if not _is_success(result.get("success")):
             biz_code = result.get("bizCode") or "UNKNOWN"
             biz_message = result.get("bizMsg") or "未知错误"
-            raise AlibabaApiError(f"新版商品发布业务失败：{biz_code} {biz_message}，原始 result={json.dumps(result, ensure_ascii=False)}")
+            raise AlibabaApiError(
+                f"新版商品发布业务失败：{biz_code} {biz_message}，原始 result={json.dumps(result, ensure_ascii=False)}"
+            )
         biz_data = result.get("bizData")
         if not isinstance(biz_data, Mapping):
             raise AlibabaResponseError("新版商品发布响应缺少 bizData")
@@ -362,9 +376,7 @@ class Alibaba1688Client:
         if not _is_success(result.get("success")):
             biz_code = result.get("bizCode") or "UNKNOWN"
             biz_message = result.get("bizMsg") or "未知错误"
-            raise AlibabaApiError(
-                f"{operation_name} 业务失败：{biz_code} {biz_message}"
-            )
+            raise AlibabaApiError(f"{operation_name} 业务失败：{biz_code} {biz_message}")
 
         biz_data = result.get("bizData")
         if isinstance(biz_data, Mapping):
@@ -374,9 +386,7 @@ class Alibaba1688Client:
         try:
             decoded = json.loads(biz_data)
         except json.JSONDecodeError as exc:
-            raise AlibabaResponseError(
-                f"{operation_name} bizData 不是有效 JSON"
-            ) from exc
+            raise AlibabaResponseError(f"{operation_name} bizData 不是有效 JSON") from exc
         if not isinstance(decoded, dict):
             raise AlibabaResponseError(f"{operation_name} bizData 根节点必须是对象")
         return decoded

@@ -57,9 +57,7 @@ class FakeWorkflowLogisticsService:
         query_rate: bool = False,
     ) -> list[dict[str, object]]:
         """记录模板详情参数并返回官方风格详情。"""
-        self.freight_detail_calls.append(
-            (template_id, query_sub_template, query_rate)
-        )
+        self.freight_detail_calls.append((template_id, query_sub_template, query_rate))
         return [
             {
                 "addressCodeText": "湖北省 荆门市 东宝区",

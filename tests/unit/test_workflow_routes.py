@@ -52,9 +52,7 @@ class FakeWorkflowCategoryService:
                                     "label": "材质",
                                     "uiType": "select",
                                     "required": True,
-                                    "dataSource": [
-                                        {"value": 1, "text": "木浆纸"}
-                                    ],
+                                    "dataSource": [{"value": 1, "text": "木浆纸"}],
                                 }
                             ]
                         }

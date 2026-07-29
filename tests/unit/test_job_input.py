@@ -110,9 +110,7 @@ bailian:
 
     value = load_job_input(path)
 
-    assert value.bailian.input_directory == (
-        tmp_path / "TEST-BAILIAN-images"
-    ).resolve()
+    assert value.bailian.input_directory == (tmp_path / "TEST-BAILIAN-images").resolve()
 
 
 def test_bailian_directory_mode_rejects_manual_image_urls(tmp_path: Path) -> None:

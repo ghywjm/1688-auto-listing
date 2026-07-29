@@ -60,10 +60,7 @@ class BailianAsyncClient:
     def _responses_url(self) -> str:
         """构造当前应用的官方 OpenAI 兼容 Responses API 地址。"""
         safe_app_id = quote(self.app_id, safe="")
-        return (
-            f"{BAILIAN_API_ROOT}/api/v2/apps/agent/{safe_app_id}"
-            "/compatible-mode/v1/responses"
-        )
+        return f"{BAILIAN_API_ROOT}/api/v2/apps/agent/{safe_app_id}/compatible-mode/v1/responses"
 
     def _request(self, method: str, url: str, **kwargs: object) -> dict[str, object]:
         """发送带认证的 JSON 请求并统一处理网络、状态码和响应格式错误。"""

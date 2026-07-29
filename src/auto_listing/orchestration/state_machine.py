@@ -6,9 +6,7 @@ from auto_listing.domain.states import JobState
 
 ALLOWED_TRANSITIONS: dict[JobState, frozenset[JobState]] = {
     JobState.CREATED: frozenset({JobState.WAITING_CATEGORY_SELECTION, JobState.FAILED}),
-    JobState.WAITING_CATEGORY_SELECTION: frozenset(
-        {JobState.WORKFLOWS_RUNNING, JobState.FAILED}
-    ),
+    JobState.WAITING_CATEGORY_SELECTION: frozenset({JobState.WORKFLOWS_RUNNING, JobState.FAILED}),
     JobState.WORKFLOWS_RUNNING: frozenset(
         {JobState.WAITING_ATTRIBUTES, JobState.DRAFT_REVIEW, JobState.FAILED}
     ),
@@ -28,7 +26,5 @@ ALLOWED_TRANSITIONS: dict[JobState, frozenset[JobState]] = {
 def transition_job_state(current: JobState, target: JobState) -> JobState:
     """在迁移合法时返回目标状态，否则抛出中文领域异常。"""
     if target not in ALLOWED_TRANSITIONS[current]:
-        raise InvalidStateTransitionError(
-            f"任务状态不允许从 {current.value} 迁移到 {target.value}"
-        )
+        raise InvalidStateTransitionError(f"任务状态不允许从 {current.value} 迁移到 {target.value}")
     return target

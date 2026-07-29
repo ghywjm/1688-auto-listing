@@ -64,56 +64,77 @@ def _validate_schema_components(
             continue
         value = form_values.get(component.component_id)
         if component.required and _is_empty(value):
-            issues.append(PayloadValidationIssue(
-                code="SCHEMA_REQUIRED",
-                field=f"data_body.formValues.{component.component_id}",
-                message=f"实时 Schema 必填字段“{component.label}”尚未填写",
-            ))
+            issues.append(
+                PayloadValidationIssue(
+                    code="SCHEMA_REQUIRED",
+                    field=f"data_body.formValues.{component.component_id}",
+                    message=f"实时 Schema 必填字段“{component.label}”尚未填写",
+                )
+            )
             continue
-        raw_component = raw_data.get(component.component_id) if isinstance(raw_data, Mapping) else None
+        raw_component = (
+            raw_data.get(component.component_id) if isinstance(raw_data, Mapping) else None
+        )
         fields = raw_component.get("fields") if isinstance(raw_component, Mapping) else None
         if component.required and isinstance(fields, Mapping):
             default = fields.get("value")
             if value == default and _contains_unresolved_value(value):
-                issues.append(PayloadValidationIssue(
-                    code="SCHEMA_VALUE_UNRESOLVED",
-                    field=f"data_body.formValues.{component.component_id}",
-                    message=f"“{component.label}”未解析成实时接口返回的有效值",
-                ))
+                issues.append(
+                    PayloadValidationIssue(
+                        code="SCHEMA_VALUE_UNRESOLVED",
+                        field=f"data_body.formValues.{component.component_id}",
+                        message=f"“{component.label}”未解析成实时接口返回的有效值",
+                    )
+                )
             data_source = fields.get("dataSource")
-            allowed = {
-                option.get("value")
-                for option in data_source
-                if isinstance(option, Mapping) and "value" in option
-            } if isinstance(data_source, list) else set()
+            allowed = (
+                {
+                    option.get("value")
+                    for option in data_source
+                    if isinstance(option, Mapping) and "value" in option
+                }
+                if isinstance(data_source, list)
+                else set()
+            )
             if component.ui_type == "cbu_freight" and isinstance(value, Mapping):
                 selected = value.get("freightId")
             else:
-                selected = value.get("value") if isinstance(value, Mapping) and "value" in value else value
+                selected = (
+                    value.get("value") if isinstance(value, Mapping) and "value" in value else value
+                )
             if allowed and selected not in allowed:
-                issues.append(PayloadValidationIssue(
-                    code="SCHEMA_OPTION_INVALID",
-                    field=f"data_body.formValues.{component.component_id}",
-                    message=f"“{component.label}”的值不在实时 Schema 选项中",
-                ))
+                issues.append(
+                    PayloadValidationIssue(
+                        code="SCHEMA_OPTION_INVALID",
+                        field=f"data_body.formValues.{component.component_id}",
+                        message=f"“{component.label}”的值不在实时 Schema 选项中",
+                    )
+                )
         if component.ui_type == "cbu_official_logistics" and form_values.get("skuTable"):
             sku_info = value.get("skuInfo") if isinstance(value, Mapping) else None
             if not isinstance(sku_info, list) or not sku_info:
-                issues.append(PayloadValidationIssue(
-                    code="OFFICIAL_LOGISTICS_REQUIRED",
-                    field=f"data_body.formValues.{component.component_id}.skuInfo",
-                    message=f"“{component.label}”需要从草稿填写每件重量和长宽高，不再使用程序默认值",
-                ))
+                issues.append(
+                    PayloadValidationIssue(
+                        code="OFFICIAL_LOGISTICS_REQUIRED",
+                        field=f"data_body.formValues.{component.component_id}.skuInfo",
+                        message=f"“{component.label}”需要从草稿填写每件重量和长宽高，不再使用程序默认值",
+                    )
+                )
             elif any(
                 not isinstance(item, Mapping)
-                or any(not isinstance(item.get(key), (int, float)) or item.get(key) <= 0 for key in ("weight", "length", "width", "height"))
+                or any(
+                    not isinstance(item.get(key), (int, float)) or item.get(key) <= 0
+                    for key in ("weight", "length", "width", "height")
+                )
                 for item in sku_info
             ):
-                issues.append(PayloadValidationIssue(
-                    code="OFFICIAL_LOGISTICS_INVALID",
-                    field=f"data_body.formValues.{component.component_id}.skuInfo",
-                    message=f"“{component.label}”的重量和长宽高必须全部为正数",
-                ))
+                issues.append(
+                    PayloadValidationIssue(
+                        code="OFFICIAL_LOGISTICS_INVALID",
+                        field=f"data_body.formValues.{component.component_id}.skuInfo",
+                        message=f"“{component.label}”的重量和长宽高必须全部为正数",
+                    )
+                )
     return issues
 
 
@@ -140,11 +161,13 @@ def _validate_custom_sale_references(
                 continue
             name, value = str(prop.get("name") or ""), prop.get("value")
             if value not in allowed.get(name, set()):
-                return [PayloadValidationIssue(
-                    code="SALE_VALUE_MISMATCH",
-                    field=f"data_body.formValues.skuTable.{index}.sku_props",
-                    message=f"SKU 销售属性“{name}”与 saleProp 的动态值不一致",
-                )]
+                return [
+                    PayloadValidationIssue(
+                        code="SALE_VALUE_MISMATCH",
+                        field=f"data_body.formValues.skuTable.{index}.sku_props",
+                        message=f"SKU 销售属性“{name}”与 saleProp 的动态值不一致",
+                    )
+                ]
     return []
 
 

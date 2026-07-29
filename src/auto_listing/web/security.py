@@ -26,7 +26,11 @@ class ApiKeyMiddleware(BaseHTTPMiddleware):
             return await call_next(request)  # type: ignore[misc]
 
         content_length = request.headers.get("content-length")
-        if content_length and content_length.isdigit() and int(content_length) > self._max_request_body_bytes:
+        if (
+            content_length
+            and content_length.isdigit()
+            and int(content_length) > self._max_request_body_bytes
+        ):
             return JSONResponse({"detail": "请求体超过允许大小"}, status_code=413)
 
         if not self._is_authorized(request):

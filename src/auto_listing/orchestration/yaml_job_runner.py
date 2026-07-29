@@ -137,9 +137,7 @@ class YamlJobRunner:
     def prepare(self, value: JobYamlInput) -> str:
         """准备类目、属性和草稿，后续版本在同一入口完成 AI 轮询。"""
         self._resolved_coze_inputs.clear()
-        self.progress = RunProgressLogger(
-            self.artifact_store.root, value.job_id, self.write_output
-        )
+        self.progress = RunProgressLogger(self.artifact_store.root, value.job_id, self.write_output)
         self._validate_local_inputs(value)
         self._create_or_load_job(value.job_id)
         self.progress.info("01/06", "任务准备", "开始运行 YAML 商品任务")
@@ -164,9 +162,7 @@ class YamlJobRunner:
                     sort_keys=False,
                 ),
             )
-            self._log_info(
-                "04/06", "草稿组装", "已生成 product_draft.yaml，等待人工填写"
-            )
+            self._log_info("04/06", "草稿组装", "已生成 product_draft.yaml，等待人工填写")
         self._log_info("06/06", "审核结果", "草稿已生成，等待人工审核")
         return value.job_id
 
@@ -259,11 +255,7 @@ class YamlJobRunner:
             value.job_id,
             "category_candidates.yaml",
             yaml.safe_dump(
-                {
-                    "candidates": [
-                        candidate.model_dump(mode="json") for candidate in candidates
-                    ]
-                },
+                {"candidates": [candidate.model_dump(mode="json") for candidate in candidates]},
                 allow_unicode=True,
                 sort_keys=False,
             ),
@@ -287,41 +279,28 @@ class YamlJobRunner:
             )
             return
         selection = self.artifact_store.read_json(job_id, "selected_category.json")
-        if not isinstance(selection, dict) or not isinstance(
-            selection.get("category_id"), int
-        ):
+        if not isinstance(selection, dict) or not isinstance(selection.get("category_id"), int):
             raise YamlRunnerError("已保存的类目选择结构不合法")
         if not self.artifact_store.exists(job_id, "category_candidates.json"):
             raise YamlRunnerError("类目选择不完整且缺少候选列表，无法安全恢复")
         assert self.category_workflow is not None
         self.category_workflow.select_for_job(job_id, selection["category_id"])
 
-    def _load_or_search_candidates(
-        self, value: JobYamlInput
-    ) -> list[CategoryCandidate]:
+    def _load_or_search_candidates(self, value: JobYamlInput) -> list[CategoryCandidate]:
         """中断恢复时复用候选产物，首次运行才调用类目搜索。"""
         if not self.artifact_store.exists(value.job_id, "category_candidates.json"):
             assert self.category_workflow is not None
-            return self.category_workflow.search_for_job(
-                value.job_id, value.category.keyword
-            )
-        raw_candidates = self.artifact_store.read_json(
-            value.job_id, "category_candidates.json"
-        )
+            return self.category_workflow.search_for_job(value.job_id, value.category.keyword)
+        raw_candidates = self.artifact_store.read_json(value.job_id, "category_candidates.json")
         if not isinstance(raw_candidates, list):
             raise YamlRunnerError("已保存的类目候选文件必须是数组")
         try:
-            return [
-                CategoryCandidate.model_validate(candidate)
-                for candidate in raw_candidates
-            ]
+            return [CategoryCandidate.model_validate(candidate) for candidate in raw_candidates]
         except (TypeError, ValueError) as exc:
             raise YamlRunnerError("已保存的类目候选文件结构不合法") from exc
 
     @staticmethod
-    def _resolve_category_choice(
-        choice: str, candidates: list[CategoryCandidate]
-    ) -> int:
+    def _resolve_category_choice(choice: str, candidates: list[CategoryCandidate]) -> int:
         """把终端输入解析为当前候选中的类目 ID。"""
         normalized = choice.strip()
         candidate_ids = {candidate.category_id for candidate in candidates}
@@ -379,9 +358,7 @@ class YamlJobRunner:
                 {"title": ("百炼标题", refresh, "title/normalized.json")},
             )
 
-    def _start_title(
-        self, value: JobYamlInput
-    ) -> Callable[[str], RemoteRunResult] | None:
+    def _start_title(self, value: JobYamlInput) -> Callable[[str], RemoteRunResult] | None:
         """幂等提交或恢复百炼任务，返回后续非阻塞轮询动作。"""
         if self.artifact_store.exists(value.job_id, "title/normalized.json"):
             self._log_info("03/06", "百炼标题", "结果已经存在，跳过远程调用")
@@ -422,9 +399,7 @@ class YamlJobRunner:
             assert workflow_input is not None
             return workflow_input
         if self.title_image_assets is None:
-            raise YamlRunnerError(
-                "百炼目录图片需要完整的 1688 相册上传凭证，请检查 .env"
-            )
+            raise YamlRunnerError("百炼目录图片需要完整的 1688 相册上传凭证，请检查 .env")
         self._log_info("03/06", "百炼标题图片", "开始发现 main 目录并准备相册图片")
         image_urls = self.title_image_assets.prepare(
             value.job_id,
@@ -448,9 +423,7 @@ class YamlJobRunner:
                 {"images": ("Coze 图片", refresh, "images/groups.json")},
             )
 
-    def _start_images(
-        self, value: JobYamlInput
-    ) -> Callable[[str], RemoteRunResult] | None:
+    def _start_images(self, value: JobYamlInput) -> Callable[[str], RemoteRunResult] | None:
         """幂等提交或恢复 Coze 任务，返回后续非阻塞轮询动作。"""
         if self.artifact_store.exists(value.job_id, "images/groups.json"):
             self._log_info("03/06", "Coze 图片", "结果已经存在，跳过远程调用")
@@ -465,12 +438,8 @@ class YamlJobRunner:
         record = self.job_store.load(value.job_id)
         if "coze_execute_id" not in record.remote_ids:
             # 无远程 ID 但已有意图时，平台是否收到提交无法判断，绝不能再次上传图片。
-            if self.artifact_store.exists(
-                value.job_id, "images/submission_intent.json"
-            ):
-                raise YamlRunnerError(
-                    "Coze 图片上次提交状态不确定，已拒绝自动重提以避免重复消耗"
-                )
+            if self.artifact_store.exists(value.job_id, "images/submission_intent.json"):
+                raise YamlRunnerError("Coze 图片上次提交状态不确定，已拒绝自动重提以避免重复消耗")
             workflow_input = self._resolve_coze_workflow_input(value)
             self._begin_submission(
                 value.job_id,
@@ -521,9 +490,7 @@ class YamlJobRunner:
     ) -> None:
         """原子记录提交意图，并阻止无法确认结果的任务被自动重提。"""
         if self.artifact_store.exists(job_id, intent_path):
-            raise YamlRunnerError(
-                f"{label}上次提交状态不确定，已拒绝自动重提以避免重复消耗"
-            )
+            raise YamlRunnerError(f"{label}上次提交状态不确定，已拒绝自动重提以避免重复消耗")
         self.artifact_store.write_json(
             job_id,
             intent_path,
@@ -576,9 +543,7 @@ class YamlJobRunner:
                     )
                     continue
                 if result.status in {RemoteRunStatus.FAILED, RemoteRunStatus.CANCELLED}:
-                    message = (
-                        result.error_message or f"远程状态为 {result.status.value}"
-                    )
+                    message = result.error_message or f"远程状态为 {result.status.value}"
                     self._log_failure(
                         "03/06",
                         label,
@@ -586,9 +551,7 @@ class YamlJobRunner:
                         message,
                         remote_id=result.remote_id,
                     )
-                    self.workflow_cache_reset.reset_confirmed_failure(
-                        job_id, branch_name
-                    )
+                    self.workflow_cache_reset.reset_confirmed_failure(job_id, branch_name)
                     self._log_info(
                         "03/06",
                         label,
@@ -597,9 +560,7 @@ class YamlJobRunner:
                     raise YamlRunnerError(f"{label}失败：{message}")
             if self.monotonic() - started_at >= self.timeout_seconds:
                 labels = "、".join(label for label, _, _ in active.values())
-                raise YamlRunnerError(
-                    f"{labels}等待超时；远程 ID 已保存，可再次运行继续查询"
-                )
+                raise YamlRunnerError(f"{labels}等待超时；远程 ID 已保存，可再次运行继续查询")
             self.sleep(self.poll_interval_seconds)
 
     def _persist_completed_images(self, job_id: str) -> None:
@@ -622,9 +583,7 @@ class YamlJobRunner:
             self._log_failure("05/06", "图片资产", "下载并校验 Coze 图片", str(exc))
             raise
         for path in sorted(
-            (self.artifact_store.root / job_id / "images" / "compression").glob(
-                "*.json"
-            )
+            (self.artifact_store.root / job_id / "images" / "compression").glob("*.json")
         ):
             value = json.loads(path.read_text(encoding="utf-8"))
             self._log_info(

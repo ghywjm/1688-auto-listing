@@ -169,5 +169,5 @@ def test_review_page_prefers_persisted_local_images(tmp_path: Path) -> None:
     response = client.get("/jobs/JOB-1")
 
     assert response.status_code == 200
-    assert '/jobs/JOB-1/images/main-01.png' in response.text
-    assert client.get('/jobs/JOB-1/images/main-01.png').status_code == 200
+    assert "/jobs/JOB-1/images/main-01.png" in response.text
+    assert client.get("/jobs/JOB-1/images/main-01.png").status_code == 200

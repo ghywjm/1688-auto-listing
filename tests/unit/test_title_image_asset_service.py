@@ -13,9 +13,7 @@ class FakeAlbumClient:
         """初始化上传次数和可预测的相册返回值。"""
         self.calls: list[tuple[str, str, bytes]] = []
 
-    def upload_photo(
-        self, album_name: str, file_name: str, image_bytes: bytes
-    ) -> tuple[str, str]:
+    def upload_photo(self, album_name: str, file_name: str, image_bytes: bytes) -> tuple[str, str]:
         """记录上传请求并返回一条 HTTPS 图片地址。"""
         self.calls.append((album_name, file_name, image_bytes))
         return str(len(self.calls)), f"https://cbu01.alicdn.com/title-{len(self.calls)}.jpg"
@@ -82,6 +80,4 @@ def test_prepare_normalizes_protocol_relative_album_url(tmp_path: Path) -> None:
         ArtifactStore(tmp_path / "output"), RelativeUrlAlbumClient(), "1688自动上架"
     )
 
-    assert service.prepare("JOB-3", image_root) == [
-        "https://cbu01.alicdn.com/title.jpg"
-    ]
+    assert service.prepare("JOB-3", image_root) == ["https://cbu01.alicdn.com/title.jpg"]

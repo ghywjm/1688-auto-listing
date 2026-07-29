@@ -118,9 +118,9 @@ def create_workflow_router() -> APIRouter:
     ) -> WorkflowSchemaGetResponse:
         """根据唯一的类目 ID 聚合返回 Schema 和 JSON 属性表。"""
         try:
-            category, raw_schema = _category_service(
-                request
-            ).get_schema_for_category(body.category_id)
+            category, raw_schema = _category_service(request).get_schema_for_category(
+                body.category_id
+            )
             normalized = parse_schema(
                 raw_schema,
                 category_id=category.category_id,

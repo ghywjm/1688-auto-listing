@@ -134,9 +134,7 @@ def test_build_initial_draft_converts_numeric_attribute_text_to_string(
     _write_required_artifacts(store, "JOB-1")
     raw = store.read_yaml("JOB-1", "attributes.yaml")
     raw["cat_prop"]["p-1"].update({"value": 13220, "text": 13220})
-    store.write_yaml(
-        "JOB-1", "attributes.yaml", yaml.safe_dump(raw, allow_unicode=True)
-    )
+    store.write_yaml("JOB-1", "attributes.yaml", yaml.safe_dump(raw, allow_unicode=True))
 
     draft = build_initial_draft("JOB-1", store)
 
@@ -153,9 +151,7 @@ def test_build_initial_draft_resolves_manual_attribute_text_from_live_schema(
     raw = store.read_yaml("JOB-1", "attributes.yaml")
     raw["cat_prop"]["p-1"].pop("value")
     raw["cat_prop"]["p-1"]["text"] = "不锈钢"
-    store.write_yaml(
-        "JOB-1", "attributes.yaml", yaml.safe_dump(raw, allow_unicode=True)
-    )
+    store.write_yaml("JOB-1", "attributes.yaml", yaml.safe_dump(raw, allow_unicode=True))
 
     draft = build_initial_draft("JOB-1", store)
 
@@ -174,9 +170,7 @@ def test_build_initial_draft_prefers_live_option_for_customizable_property(
     store.write_json("JOB-1", "schema.normalized.json", schema)
     raw = store.read_yaml("JOB-1", "attributes.yaml")
     raw["cat_prop"]["p-1"] = {"text": "不锈钢"}
-    store.write_yaml(
-        "JOB-1", "attributes.yaml", yaml.safe_dump(raw, allow_unicode=True)
-    )
+    store.write_yaml("JOB-1", "attributes.yaml", yaml.safe_dump(raw, allow_unicode=True))
 
     draft = build_initial_draft("JOB-1", store)
 

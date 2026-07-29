@@ -79,4 +79,3 @@ def test_parse_title_candidates_accepts_plain_lines_and_deduplicates() -> None:
     result = parse_title_candidates("1. 标题甲\n2、标题乙\n标题甲")
 
     assert result.candidates == ["标题甲", "标题乙"]
-

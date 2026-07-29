@@ -12,10 +12,13 @@ from auto_listing.orchestration.state_machine import transition_job_state
 
 def test_transition_created_to_waiting_category() -> None:
     """验证新任务可以进入等待类目选择状态。"""
-    assert transition_job_state(
-        JobState.CREATED,
-        JobState.WAITING_CATEGORY_SELECTION,
-    ) is JobState.WAITING_CATEGORY_SELECTION
+    assert (
+        transition_job_state(
+            JobState.CREATED,
+            JobState.WAITING_CATEGORY_SELECTION,
+        )
+        is JobState.WAITING_CATEGORY_SELECTION
+    )
 
 
 def test_transition_created_to_ready_is_rejected() -> None:

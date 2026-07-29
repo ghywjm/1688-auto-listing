@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+from datetime import datetime
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -51,6 +54,29 @@ class PublishPayload(BaseModel):
     cat_id: int = Field(gt=0)
     scene: str = Field(min_length=1)
     data_body: dict[str, object]
+
+
+def compute_payload_sha256(payload: PublishPayload) -> str:
+    """对规范化发布参数计算与字段顺序无关的稳定 SHA-256。"""
+    canonical = json.dumps(
+        payload.model_dump(mode="json"),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+class PreparedPayloadManifest(BaseModel):
+    """将最终 Payload 绑定到生成它的草稿版本和实时 Schema。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    draft_revision: int = Field(ge=0)
+    schema_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    payload_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    prepared_at: datetime
 
 
 class PayloadValidationIssue(BaseModel):

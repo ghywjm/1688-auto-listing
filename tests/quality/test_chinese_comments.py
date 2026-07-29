@@ -41,11 +41,11 @@ def test_collect_python_violations_accepts_complete_chinese_docs(tmp_path: Path)
     source = tmp_path / "good.py"
     source.write_text(
         '"""中文模块说明。"""\n'
-        'class Demo:\n'
+        "class Demo:\n"
         '    """说明示例类的职责。"""\n'
-        '    def run(self):\n'
+        "    def run(self):\n"
         '        """执行示例动作。"""\n'
-        '        return 1\n',
+        "        return 1\n",
         encoding="utf-8",
     )
 

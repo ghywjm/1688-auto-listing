@@ -33,6 +33,7 @@ def test_generate_signature_matches_official_business_example() -> None:
 
 def test_query_skus_sends_signed_form_with_product_name() -> None:
     """验证商品名称被序列化为 biz 且签名不泄露 App Secret。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         """检查聚水潭表单请求并返回官方分页结构。"""
         assert request.url.path == "/open/sku/query"
@@ -116,6 +117,7 @@ def test_query_skus_raises_for_jushuitan_business_error() -> None:
 
 def test_query_skus_uses_exactly_name_for_exact_match() -> None:
     """精确模式必须传官方 exactly_name 而非模糊查询 name。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         """验证 biz 仅包含精确商品名称字段。"""
         form = parse_qs(request.content.decode("utf-8"))

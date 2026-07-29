@@ -53,9 +53,7 @@ def test_build_payload_maps_uploaded_main_detail_and_sku_images() -> None:
                 required=True,
                 support_img=True,
                 values=[
-                    DraftSaleValue(
-                        value="white", text="白色", image_url="https://source/sku.jpg"
-                    )
+                    DraftSaleValue(value="white", text="白色", image_url="https://source/sku.jpg")
                 ],
             )
         },
@@ -245,9 +243,7 @@ def test_build_payload_maps_live_schema_terms_and_checkbox_values() -> None:
                     "dataSource": [{"value": "2", "text": "支付时扣减"}],
                 }
             },
-            "beginAmount": {
-                "fields": {"uiType": "cbu_begin_amount", "label": "最小起订量"}
-            },
+            "beginAmount": {"fields": {"uiType": "cbu_begin_amount", "label": "最小起订量"}},
             "upshelfTime": {
                 "fields": {
                     "label": "上架时间",
@@ -385,15 +381,9 @@ def test_dynamic_components_skip_ui_only_and_empty_components() -> None:
                 }
             },
             "globalMessage": {"fields": {"label": "错误提示", "uiType": "cbu_message"}},
-            "catNamer": {
-                "fields": {"label": "您选择的类目", "uiType": "cbu_cat_namer"}
-            },
-            "buyerProtection": {
-                "fields": {"label": "买家保障", "uiType": "cbu_buyer_protection"}
-            },
+            "catNamer": {"fields": {"label": "您选择的类目", "uiType": "cbu_cat_namer"}},
+            "buyerProtection": {"fields": {"label": "买家保障", "uiType": "cbu_buyer_protection"}},
         }
     }
 
-    assert _build_dynamic_components(draft, schema, raw_schema) == {
-        "supplyType": {"value": 1}
-    }
+    assert _build_dynamic_components(draft, schema, raw_schema) == {"supplyType": {"value": 1}}

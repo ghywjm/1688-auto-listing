@@ -4,6 +4,7 @@ from pathlib import Path
 
 from auto_listing.domain.payload import (
     PayloadValidationIssue,
+    PreparedPayloadManifest,
     PublishPayload,
     UploadPlan,
     UploadedImageReference,
@@ -28,13 +29,9 @@ class UploadStore:
 
     def load_plan(self, job_id: str) -> UploadPlan:
         """读取并校验指定任务当前图片上传计划。"""
-        return UploadPlan.model_validate(
-            self.artifacts.read_json(job_id, "image_upload_plan.json")
-        )
+        return UploadPlan.model_validate(self.artifacts.read_json(job_id, "image_upload_plan.json"))
 
-    def save_references(
-        self, job_id: str, references: dict[str, UploadedImageReference]
-    ) -> None:
+    def save_references(self, job_id: str, references: dict[str, UploadedImageReference]) -> None:
         """保存以 SHA-256 为键的已上传相册图片引用。"""
         self.artifacts.write_json(
             job_id,
@@ -49,10 +46,7 @@ class UploadStore:
         value = self.artifacts.read_json(job_id, "image_uploads.json")
         if not isinstance(value, dict):
             raise ValueError("图片上传引用文件必须是对象")
-        return {
-            key: UploadedImageReference.model_validate(item)
-            for key, item in value.items()
-        }
+        return {key: UploadedImageReference.model_validate(item) for key, item in value.items()}
 
     def save_payload(self, job_id: str, payload: PublishPayload) -> None:
         """保存不含凭证和签名的最终发布参数文件。"""
@@ -68,9 +62,21 @@ class UploadStore:
             self.artifacts.read_json(job_id, "publish_payload.json")
         )
 
-    def save_validation(
-        self, job_id: str, issues: list[PayloadValidationIssue]
-    ) -> None:
+    def save_manifest(self, manifest: PreparedPayloadManifest) -> None:
+        """保存绑定草稿版本、Schema 和 Payload 摘要的发布清单。"""
+        self.artifacts.write_json(
+            manifest.job_id,
+            "publish_manifest.json",
+            manifest.model_dump(mode="json"),
+        )
+
+    def load_manifest(self, job_id: str) -> PreparedPayloadManifest:
+        """读取并严格校验指定任务的发布清单。"""
+        return PreparedPayloadManifest.model_validate(
+            self.artifacts.read_json(job_id, "publish_manifest.json")
+        )
+
+    def save_validation(self, job_id: str, issues: list[PayloadValidationIssue]) -> None:
         """保存最后一次 Payload 校验的全部结构化问题。"""
         self.artifacts.write_json(
             job_id,

@@ -73,8 +73,7 @@ class JobStore:
             current = self.load(record.job_id)
             if current.revision != expected_revision:
                 raise RevisionConflictError(
-                    "任务 revision 已变化："
-                    f"期望 {expected_revision}，实际 {current.revision}"
+                    f"任务 revision 已变化：期望 {expected_revision}，实际 {current.revision}"
                 )
 
             # revision 只由存储层递增，避免页面或业务模块自行覆盖并发版本。

@@ -19,9 +19,7 @@ class FakeAlbumClient:
         """初始化空的上传调用记录。"""
         self.calls: list[tuple[str, str, bytes]] = []
 
-    def upload_photo(
-        self, album_name: str, file_name: str, image_bytes: bytes
-    ) -> tuple[str, str]:
+    def upload_photo(self, album_name: str, file_name: str, image_bytes: bytes) -> tuple[str, str]:
         """记录上传并返回由调用序号组成的官方图片引用。"""
         self.calls.append((album_name, file_name, image_bytes))
         sequence = len(self.calls)
@@ -68,7 +66,9 @@ def test_build_upload_plan_rejects_non_image_response() -> None:
             images,
             httpx.Client(
                 transport=httpx.MockTransport(
-                    lambda _: httpx.Response(200, content=b"text", headers={"content-type": "text/plain"})
+                    lambda _: httpx.Response(
+                        200, content=b"text", headers={"content-type": "text/plain"}
+                    )
                 )
             ),
         )
@@ -85,7 +85,9 @@ def test_upload_missing_images_reuses_existing_sha256_reference() -> None:
         ),
         httpx.Client(
             transport=httpx.MockTransport(
-                lambda _: httpx.Response(200, content=image_bytes, headers={"content-type": "image/jpeg"})
+                lambda _: httpx.Response(
+                    200, content=image_bytes, headers={"content-type": "image/jpeg"}
+                )
             )
         ),
     )

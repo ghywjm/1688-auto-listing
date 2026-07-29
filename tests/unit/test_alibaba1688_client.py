@@ -46,9 +46,7 @@ def test_search_categories_signs_form_without_exposing_secret() -> None:
             200,
             json={
                 "success": "true",
-                "products": [
-                    {"categoryID": 1829, "name": "成人帽", "isLeaf": True}
-                ],
+                "products": [{"categoryID": 1829, "name": "成人帽", "isLeaf": True}],
             },
         )
 
@@ -247,8 +245,7 @@ def test_list_send_goods_addresses_uses_logistics_namespace() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         """校验官方接口路径，并返回包含隐私字段的原始地址。"""
         assert request.url.path.endswith(
-            "/param2/1/com.alibaba.logistics/"
-            "alibaba.logistics.mySendGoodsAddress.list.get/123456"
+            "/param2/1/com.alibaba.logistics/alibaba.logistics.mySendGoodsAddress.list.get/123456"
         )
         form = parse_qs(request.content.decode("utf-8"))
         assert set(form) == {
@@ -294,8 +291,7 @@ def test_list_my_freight_templates_sends_official_optional_flags() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         """校验官方接口路径和三个应用级参数。"""
         assert request.url.path.endswith(
-            "/param2/1/com.alibaba.logistics/"
-            "alibaba.logistics.myFreightTemplate.list.get/123456"
+            "/param2/1/com.alibaba.logistics/alibaba.logistics.myFreightTemplate.list.get/123456"
         )
         form = parse_qs(request.content.decode("utf-8"))
         assert form["templateId"] == ["11864709"]

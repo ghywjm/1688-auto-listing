@@ -24,9 +24,7 @@ from auto_listing.domain.payload import (
 class AlbumClientProtocol(Protocol):
     """声明资产服务调用 1688 相册上传所需的最小能力。"""
 
-    def upload_photo(
-        self, album_name: str, file_name: str, image_bytes: bytes
-    ) -> tuple[str, str]:
+    def upload_photo(self, album_name: str, file_name: str, image_bytes: bytes) -> tuple[str, str]:
         """上传图片并返回 1688 图片 ID 和 URL。"""
         ...
 
@@ -43,14 +41,16 @@ def build_upload_plan(
     entries: list[UploadPlanEntry] = []
     for role, urls, local_paths in (
         (ImageRole.MAIN, images.main_images, local_images.main_images if local_images else []),
-        (ImageRole.DETAIL, images.detail_images, local_images.detail_images if local_images else []),
+        (
+            ImageRole.DETAIL,
+            images.detail_images,
+            local_images.detail_images if local_images else [],
+        ),
         (ImageRole.SKU, images.sku_images, local_images.sku_images if local_images else []),
     ):
         for position, source_url in enumerate(urls):
             local_path = local_paths[position] if len(local_paths) == len(urls) else None
-            image_bytes, media_type = _load_image(
-                source_url, local_path, local_root, http_client
-            )
+            image_bytes, media_type = _load_image(source_url, local_path, local_root, http_client)
             entries.append(
                 UploadPlanEntry(
                     role=role,
@@ -80,9 +80,7 @@ def upload_missing_images(
     for entry in plan.entries:
         if entry.sha256 in references:
             continue
-        image_bytes, _ = _load_image(
-            entry.source_url, entry.local_path, local_root, http_client
-        )
+        image_bytes, _ = _load_image(entry.source_url, entry.local_path, local_root, http_client)
         actual_sha256 = hashlib.sha256(image_bytes).hexdigest()
         if actual_sha256 != entry.sha256:
             raise AssetValidationError("图片下载内容已变化，需重新准备上传计划")

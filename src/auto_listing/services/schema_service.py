@@ -155,11 +155,7 @@ def _normalize_property_group(raw_component: object) -> list[SchemaProperty]:
     data_source = raw_fields.get("dataSource")
     if not isinstance(data_source, list):
         return []
-    return [
-        _normalize_property(item)
-        for item in data_source
-        if isinstance(item, Mapping)
-    ]
+    return [_normalize_property(item) for item in data_source if isinstance(item, Mapping)]
 
 
 def _normalize_property(raw_property: Mapping[str, object]) -> SchemaProperty:

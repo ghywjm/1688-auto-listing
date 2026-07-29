@@ -19,9 +19,7 @@ def generate_signature(app_secret: str, params: Mapping[str, object]) -> str:
         for key, value in sorted(params.items())
         if key.lower() != "sign" and value is not None and value != ""
     )
-    return hashlib.md5(
-        f"{app_secret}{sorted_text}".encode("utf-8")
-    ).hexdigest()
+    return hashlib.md5(f"{app_secret}{sorted_text}".encode("utf-8")).hexdigest()
 
 
 def _current_timestamp_seconds() -> int:

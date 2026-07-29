@@ -43,9 +43,7 @@ class RunProgressLogger:
     ) -> None:
         """记录可定位到分支和操作的失败日志，不写入完整远程 ID。"""
         suffix = f"，任务={self.short_id(remote_id)}" if remote_id else ""
-        self._write(
-            f"[{stage}][{branch}][失败] {operation}{suffix}；原因={reason}"
-        )
+        self._write(f"[{stage}][{branch}][失败] {operation}{suffix}；原因={reason}")
 
     @staticmethod
     def short_id(remote_id: str) -> str:

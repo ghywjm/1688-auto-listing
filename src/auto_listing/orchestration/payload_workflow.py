@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Protocol
 
 import httpx
@@ -11,13 +12,19 @@ from auto_listing.domain.errors import PayloadValidationError
 from auto_listing.domain.marketplace import NormalizedSchema
 from auto_listing.domain.payload import (
     PayloadValidationIssue,
+    PreparedPayloadManifest,
     PublishPayload,
     UploadPlan,
     UploadedImageReference,
+    compute_payload_sha256,
 )
 from auto_listing.domain.states import BranchState, JobState
 from auto_listing.orchestration.state_machine import transition_job_state
-from auto_listing.services.asset_service import AlbumClientProtocol, build_upload_plan, upload_missing_images
+from auto_listing.services.asset_service import (
+    AlbumClientProtocol,
+    build_upload_plan,
+    upload_missing_images,
+)
 from auto_listing.services.payload_service import build_publish_payload
 from auto_listing.services.payload_validation_service import validate_payload
 from auto_listing.services.schema_service import merge_sub_schema, parse_schema
@@ -113,20 +120,44 @@ class PayloadWorkflow:
             for entry in plan.entries:
                 if entry.sha256 in references:
                     continue
-                self.upload_events.append(job_id, event="album_upload_started", role=entry.role.value, index=entry.position + 1, file_name=entry.file_name)
+                self.upload_events.append(
+                    job_id,
+                    event="album_upload_started",
+                    role=entry.role.value,
+                    index=entry.position + 1,
+                    file_name=entry.file_name,
+                )
                 try:
                     updated = upload_missing_images(
                         type(plan)(job_id=plan.job_id, entries=[entry]),
-                        self.album_name, self.album_client, references, self.http_client,
+                        self.album_name,
+                        self.album_client,
+                        references,
+                        self.http_client,
                         local_root=local_root,
                     )
                 except Exception as exc:
-                    self.upload_events.append(job_id, event="album_upload_failed", role=entry.role.value, index=entry.position + 1, file_name=entry.file_name, reason=str(exc))
+                    self.upload_events.append(
+                        job_id,
+                        event="album_upload_failed",
+                        role=entry.role.value,
+                        index=entry.position + 1,
+                        file_name=entry.file_name,
+                        reason=str(exc),
+                    )
                     raise
                 references = updated
                 reference = references[entry.sha256]
                 self.upload_store.save_references(job_id, references)
-                self.upload_events.append(job_id, event="album_upload_succeeded", role=entry.role.value, index=entry.position + 1, file_name=entry.file_name, image_id=reference.image_id, image_url=reference.image_url)
+                self.upload_events.append(
+                    job_id,
+                    event="album_upload_succeeded",
+                    role=entry.role.value,
+                    index=entry.position + 1,
+                    file_name=entry.file_name,
+                    image_id=reference.image_id,
+                    image_url=reference.image_url,
+                )
             self.upload_store.save_references(job_id, references)
             schema = NormalizedSchema.model_validate(
                 self.artifact_store.read_json(job_id, "schema.normalized.json")
@@ -136,7 +167,9 @@ class PayloadWorkflow:
                 if self.artifact_store.exists(job_id, "schema.raw.json")
                 else None
             )
-            if raw_schema is not None and callable(getattr(self.album_client, "get_sub_schema", None)):
+            if raw_schema is not None and callable(
+                getattr(self.album_client, "get_sub_schema", None)
+            ):
                 raw_schema, schema = self._refresh_dynamic_schema(
                     draft, raw_schema, schema, plan, references
                 )
@@ -146,6 +179,15 @@ class PayloadWorkflow:
             if any(issue.severity == "error" for issue in issues):
                 raise PayloadValidationError(issues)
             self.upload_store.save_payload(job_id, payload)
+            self.upload_store.save_manifest(
+                PreparedPayloadManifest(
+                    job_id=job_id,
+                    draft_revision=draft.revision,
+                    schema_hash=draft.category.schema_hash,
+                    payload_sha256=compute_payload_sha256(payload),
+                    prepared_at=datetime.now(UTC),
+                )
+            )
             latest = self.job_store.load(job_id)
             self._save_job_state(latest, JobState.READY_FOR_PUBLISH, BranchState.SUCCEEDED)
             return payload
@@ -227,7 +269,9 @@ class PayloadWorkflow:
         address_id = address.get("value") if isinstance(address, dict) else None
         templates = loader(
             draft.category.category_id,
-            int(address_id) if isinstance(address_id, (int, str)) and str(address_id).isdigit() else None,
+            int(address_id)
+            if isinstance(address_id, (int, str)) and str(address_id).isdigit()
+            else None,
         )
         raw_data = raw_schema.get("data")
         freight = raw_data.get("freight") if isinstance(raw_data, dict) else None
@@ -250,15 +294,17 @@ class PayloadWorkflow:
         self.job_store.load(job_id)
         return self.upload_store.load_validation(job_id)
 
-    def _save_job_state(
-        self, record: object, target: JobState, branch: BranchState
-    ) -> None:
+    def _save_job_state(self, record: object, target: JobState, branch: BranchState) -> None:
         """以统一状态机和 revision 原子保存资产、参数两个分支状态。"""
         current = record
         assert hasattr(current, "state") and hasattr(current, "branches")
-        target_state = transition_job_state(current.state, target) if current.state != target else target
+        target_state = (
+            transition_job_state(current.state, target) if current.state != target else target
+        )
         branches = {**current.branches, "assets": branch, "payload": branch}
         self.job_store.save(
-            current.model_copy(update={"state": target_state, "branches": branches, "last_error": None}),
+            current.model_copy(
+                update={"state": target_state, "branches": branches, "last_error": None}
+            ),
             expected_revision=current.revision,
         )

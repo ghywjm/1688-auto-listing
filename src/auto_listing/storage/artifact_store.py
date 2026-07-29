@@ -64,9 +64,7 @@ class ArtifactStore:
     def _resolve_path(self, job_id: str, relative_path: str) -> Path:
         """校验任务和相对路径后返回不会逃逸任务目录的绝对路径。"""
         if not SAFE_JOB_ID_PATTERN.fullmatch(job_id):
-            raise InvalidJobIdError(
-                "任务标识只能包含英文字母、数字、短横线和下划线"
-            )
+            raise InvalidJobIdError("任务标识只能包含英文字母、数字、短横线和下划线")
         relative = Path(relative_path)
         job_directory = (self.root / job_id).resolve()
         if relative.is_absolute() or PureWindowsPath(relative_path).drive:

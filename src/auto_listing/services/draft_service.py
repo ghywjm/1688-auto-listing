@@ -63,11 +63,7 @@ def _build_dynamic_sections(
     logistics: dict[str, object] = {}
     core = {"title", "catProp", "saleProp", "skuTable", "primaryPicture", "description"}
     for component in schema.components:
-        if (
-            component.component_id in core
-            or not component.visible
-            or component.readonly
-        ):
+        if component.component_id in core or not component.visible or component.readonly:
             continue
         ui_type = component.ui_type.lower()
         target = (
@@ -160,9 +156,7 @@ def _resolve_attribute_value(
     if option is None:
         if getattr(prop, "customizable"):
             return text, text
-        raise WorkflowOutputError(
-            f"属性“{getattr(prop, 'label')}”没有实时 Schema 选项：{text}"
-        )
+        raise WorkflowOutputError(f"属性“{getattr(prop, 'label')}”没有实时 Schema 选项：{text}")
     return option.value, option.text
 
 

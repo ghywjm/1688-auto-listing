@@ -109,5 +109,9 @@ class PublishUnknownError(AutoListingError):
     """表示发布未确认或远程写入结果不确定，禁止自动重试。"""
 
 
+class PublishPreconditionError(AutoListingError):
+    """表示任务、草稿或发布清单不满足远程发布的安全前置条件。"""
+
+
 class PublishRejectedError(AutoListingError):
     """表示 1688 已明确拒绝发布，修正参数后可以再次提交。"""

@@ -133,13 +133,7 @@ def test_refresh_title_saves_raw_and_normalized_result(tmp_path: Path) -> None:
         raw_response={
             "id": "resp-1",
             "status": "completed",
-            "output": [
-                {
-                    "content": [
-                        {"type": "output_text", "text": '{"titles":["标题甲"]}'}
-                    ]
-                }
-            ],
+            "output": [{"content": [{"type": "output_text", "text": '{"titles":["标题甲"]}'}]}],
         },
     )
 

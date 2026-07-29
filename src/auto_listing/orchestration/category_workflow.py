@@ -38,9 +38,7 @@ class CategoryWorkflow:
         """搜索类目、保存标准候选并把任务置为等待人工选择。"""
         record = self.job_store.load(job_id)
         candidates = self.category_service.search(keyword)
-        candidate_payload = [
-            candidate.model_dump(mode="json") for candidate in candidates
-        ]
+        candidate_payload = [candidate.model_dump(mode="json") for candidate in candidates]
         self.artifact_store.write_json(
             job_id,
             "category_candidates.json",
@@ -124,9 +122,6 @@ class CategoryWorkflow:
         if not isinstance(raw_candidates, list):
             raise CategorySelectionError("任务类目候选产物不是数组")
         try:
-            return [
-                CategoryCandidate.model_validate(candidate)
-                for candidate in raw_candidates
-            ]
+            return [CategoryCandidate.model_validate(candidate) for candidate in raw_candidates]
         except (TypeError, ValueError) as exc:
             raise CategorySelectionError("任务类目候选产物结构不合法") from exc

@@ -56,8 +56,7 @@ class DraftStore:
             current = self.load(draft.job_id)
             if current.revision != expected_revision:
                 raise RevisionConflictError(
-                    "草稿 revision 已变化："
-                    f"期望 {expected_revision}，实际 {current.revision}"
+                    f"草稿 revision 已变化：期望 {expected_revision}，实际 {current.revision}"
                 )
             updated = draft.model_copy(
                 update={
@@ -72,9 +71,7 @@ class DraftStore:
     def _validate_job_id(self, job_id: str) -> None:
         """校验任务标识只包含安全字符，阻止路径逃逸。"""
         if not SAFE_JOB_ID_PATTERN.fullmatch(job_id):
-            raise InvalidJobIdError(
-                "任务标识只能包含英文字母、数字、短横线和下划线"
-            )
+            raise InvalidJobIdError("任务标识只能包含英文字母、数字、短横线和下划线")
 
     def _draft_file(self, job_id: str) -> Path:
         """返回任务目录中固定的内部草稿文件路径。"""

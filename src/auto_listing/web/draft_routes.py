@@ -49,15 +49,11 @@ class DraftWorkflowProtocol(Protocol):
         """保存销售属性并生成 SKU。"""
         ...
 
-    def update_skus(
-        self, job_id: str, revision: int, skus: list[DraftSku]
-    ) -> ProductDraft:
+    def update_skus(self, job_id: str, revision: int, skus: list[DraftSku]) -> ProductDraft:
         """保存 SKU 商业值。"""
         ...
 
-    def update_images(
-        self, job_id: str, revision: int, images: DraftImages
-    ) -> ProductDraft:
+    def update_images(self, job_id: str, revision: int, images: DraftImages) -> ProductDraft:
         """保存三类图片分组。"""
         ...
 
@@ -179,14 +175,10 @@ def create_draft_router() -> APIRouter:
         return _call(lambda: _workflow(request).get(job_id))
 
     @router.put("/title", response_model=ProductDraft)
-    def update_title(
-        job_id: str, body: TitleUpdateRequest, request: Request
-    ) -> ProductDraft:
+    def update_title(job_id: str, body: TitleUpdateRequest, request: Request) -> ProductDraft:
         """保存人工标题。"""
         return _call(
-            lambda: _workflow(request).update_title(
-                job_id, body.revision, body.selected_title
-            )
+            lambda: _workflow(request).update_title(job_id, body.revision, body.selected_title)
         )
 
     @router.put("/attributes", response_model=ProductDraft)
@@ -194,15 +186,8 @@ def create_draft_router() -> APIRouter:
         job_id: str, body: AttributesUpdateRequest, request: Request
     ) -> ProductDraft:
         """保存普通属性值和文本。"""
-        updates = {
-            name: value.model_dump(mode="json")
-            for name, value in body.attributes.items()
-        }
-        return _call(
-            lambda: _workflow(request).update_attributes(
-                job_id, body.revision, updates
-            )
-        )
+        updates = {name: value.model_dump(mode="json") for name, value in body.attributes.items()}
+        return _call(lambda: _workflow(request).update_attributes(job_id, body.revision, updates))
 
     @router.put("/sale-properties", response_model=ProductDraft)
     def update_sale_properties(
@@ -216,29 +201,17 @@ def create_draft_router() -> APIRouter:
         )
 
     @router.put("/skus", response_model=ProductDraft)
-    def update_skus(
-        job_id: str, body: SkusUpdateRequest, request: Request
-    ) -> ProductDraft:
+    def update_skus(job_id: str, body: SkusUpdateRequest, request: Request) -> ProductDraft:
         """保存当前 SKU 组合的价格、库存、编码和图片。"""
-        return _call(
-            lambda: _workflow(request).update_skus(job_id, body.revision, body.skus)
-        )
+        return _call(lambda: _workflow(request).update_skus(job_id, body.revision, body.skus))
 
     @router.put("/image-groups", response_model=ProductDraft)
-    def update_images(
-        job_id: str, body: ImagesUpdateRequest, request: Request
-    ) -> ProductDraft:
+    def update_images(job_id: str, body: ImagesUpdateRequest, request: Request) -> ProductDraft:
         """保存三类图片排序和分组。"""
-        return _call(
-            lambda: _workflow(request).update_images(
-                job_id, body.revision, body.images
-            )
-        )
+        return _call(lambda: _workflow(request).update_images(job_id, body.revision, body.images))
 
     @router.put("/terms", response_model=ProductDraft)
-    def update_terms(
-        job_id: str, body: TermsUpdateRequest, request: Request
-    ) -> ProductDraft:
+    def update_terms(job_id: str, body: TermsUpdateRequest, request: Request) -> ProductDraft:
         """保存人工填写的交易和物流草稿字段。"""
         return _call(
             lambda: _workflow(request).update_terms(
@@ -247,9 +220,7 @@ def create_draft_router() -> APIRouter:
         )
 
     @router.post("/approve-content", response_model=ProductDraft)
-    def approve(
-        job_id: str, body: RevisionRequest, request: Request
-    ) -> ProductDraft:
+    def approve(job_id: str, body: RevisionRequest, request: Request) -> ProductDraft:
         """完成内容校验并标记人工确认，不执行 1688 发布。"""
         return _call(lambda: _workflow(request).approve(job_id, body.revision))
 

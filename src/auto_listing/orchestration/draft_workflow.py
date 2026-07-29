@@ -107,13 +107,9 @@ class DraftWorkflow:
         schema = self._load_schema(job_id)
         validation = validate_attribute_values(attributes, schema)
         # 编辑阶段允许其他必填项暂时为空，但当前提交值本身必须合法。
-        issues.extend(
-            issue for issue in validation if issue.code != "ATTRIBUTE_REQUIRED"
-        )
+        issues.extend(issue for issue in validation if issue.code != "ATTRIBUTE_REQUIRED")
         self._raise_if_issues(issues)
-        updated = draft.model_copy(
-            update={"attributes": attributes, "confirmed": False}
-        )
+        updated = draft.model_copy(update={"attributes": attributes, "confirmed": False})
         return self.draft_store.save(updated, expected_revision=revision)
 
     def update_sale_properties(
@@ -137,9 +133,7 @@ class DraftWorkflow:
                     )
                 )
                 continue
-            legal_options = {
-                str(option.value): option.text for option in current.options
-            }
+            legal_options = {str(option.value): option.text for option in current.options}
             for value in values:
                 if legal_options and legal_options.get(str(value.value)) != value.text:
                     issues.append(
@@ -190,9 +184,7 @@ class DraftWorkflow:
         """保存人工排序后的三类图片，并重新验证字符串计数和 URL。"""
         draft = self.get(job_id)
         all_urls = images.main_images + images.detail_images + images.sku_images
-        parsed = parse_image_groups(
-            {"image_urls": all_urls, "image_urls_id": images.image_urls_id}
-        )
+        parsed = parse_image_groups({"image_urls": all_urls, "image_urls_id": images.image_urls_id})
         normalized = DraftImages(
             image_urls_id=parsed.image_urls_id,
             main_images=parsed.main_images,

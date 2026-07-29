@@ -53,9 +53,7 @@ def build_editable_draft_document(draft: ProductDraft) -> dict[str, object]:
     }
 
 
-def apply_editable_draft_document(
-    draft: ProductDraft, document: object
-) -> ProductDraft:
+def apply_editable_draft_document(draft: ProductDraft, document: object) -> ProductDraft:
     """将人工编辑的可读 YAML 映射回内部草稿并校验字段名称和值。"""
     if not isinstance(document, dict):
         raise DraftValidationError("product_draft.yaml 必须是对象")
@@ -86,7 +84,9 @@ def apply_editable_draft_document(
                 )
             continue
         option = next((item for item in attribute.options if item.text == text), None)
-        attributes[name] = attribute.model_copy(update={"value": option.value if option else text, "text": str(text)})
+        attributes[name] = attribute.model_copy(
+            update={"value": option.value if option else text, "text": str(text)}
+        )
     sale_properties = dict(draft.sale_properties)
     sale_labels = {item.label: name for name, item in sale_properties.items()}
     selections = _mapping(document.get("销售属性", {}), "销售属性")
@@ -109,9 +109,7 @@ def apply_editable_draft_document(
         sale_properties[name] = prop.model_copy(update={"values": selected})
 
     image_selections = _mapping(document.get("销售属性图片", {}), "销售属性图片")
-    image_labels = {
-        item.label: name for name, item in sale_properties.items() if item.support_img
-    }
+    image_labels = {item.label: name for name, item in sale_properties.items() if item.support_img}
     for label, values in image_selections.items():
         name = image_labels.get(label)
         if name is None or not isinstance(values, dict):
@@ -141,21 +139,27 @@ def apply_editable_draft_document(
     for generated_sku, value in zip(generated, sku_values, strict=True):
         if not isinstance(value, dict):
             raise DraftValidationError("SKU 每一行必须是对象")
-        updated_skus.append(generated_sku.model_copy(update={
-            "price": str(value.get("价格", "")) or None,
-            "stock": value.get("库存"),
-            "sku_code": str(value.get("商家编码", "")),
-            "image_url": str(value.get("SKU图片", "")) or None,
-        }))
-    return draft.model_copy(update={
-        "selected_title": title,
-        "attributes": attributes,
-        "sale_properties": sale_properties,
-        "skus": updated_skus,
-        "trade": _mapping(document.get("交易", {}), "交易"),
-        "logistics": _mapping(document.get("物流", {}), "物流"),
-        "confirmed": False,
-    })
+        updated_skus.append(
+            generated_sku.model_copy(
+                update={
+                    "price": str(value.get("价格", "")) or None,
+                    "stock": value.get("库存"),
+                    "sku_code": str(value.get("商家编码", "")),
+                    "image_url": str(value.get("SKU图片", "")) or None,
+                }
+            )
+        )
+    return draft.model_copy(
+        update={
+            "selected_title": title,
+            "attributes": attributes,
+            "sale_properties": sale_properties,
+            "skus": updated_skus,
+            "trade": _mapping(document.get("交易", {}), "交易"),
+            "logistics": _mapping(document.get("物流", {}), "物流"),
+            "confirmed": False,
+        }
+    )
 
 
 def _mapping(value: object, label: str) -> dict[str, object]:

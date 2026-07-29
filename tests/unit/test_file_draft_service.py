@@ -25,11 +25,42 @@ def test_build_editable_draft_document_uses_readable_labels_without_property_ids
     now = datetime.now(UTC)
     draft = ProductDraft(
         job_id="TEST-001",
-        category=DraftCategory(category_id=1829, name="成人帽", scene="popular", schema_hash="a" * 64),
+        category=DraftCategory(
+            category_id=1829, name="成人帽", scene="popular", schema_hash="a" * 64
+        ),
         selected_title="测试遮阳帽",
-        attributes={"p-1398": DraftAttribute(name="p-1398", property_id=1398, label="货号", ui_type="input", field_type="string", required=True, value="13220", text="13220")},
-        sale_properties={"p-450": DraftSaleProperty(name="p-450", property_id=450, label="尺码", required=True, support_img=False, options=[SchemaOption(value=1, text="均码")], values=[DraftSaleValue(value=1, text="均码")])},
-        skus=[DraftSku(combination_key='p-450="1"', sale_values={"p-450": 1}, price="19.90", stock=10, sku_code="HAT-01")],
+        attributes={
+            "p-1398": DraftAttribute(
+                name="p-1398",
+                property_id=1398,
+                label="货号",
+                ui_type="input",
+                field_type="string",
+                required=True,
+                value="13220",
+                text="13220",
+            )
+        },
+        sale_properties={
+            "p-450": DraftSaleProperty(
+                name="p-450",
+                property_id=450,
+                label="尺码",
+                required=True,
+                support_img=False,
+                options=[SchemaOption(value=1, text="均码")],
+                values=[DraftSaleValue(value=1, text="均码")],
+            )
+        },
+        skus=[
+            DraftSku(
+                combination_key='p-450="1"',
+                sale_values={"p-450": 1},
+                price="19.90",
+                stock=10,
+                sku_code="HAT-01",
+            )
+        ],
         created_at=now,
         updated_at=now,
     )
@@ -52,7 +83,11 @@ def test_apply_editable_draft_document_accepts_custom_text_when_options_empty() 
         category=DraftCategory(category_id=1, name="保温杯", scene="popular", schema_hash="a" * 64),
         sale_properties={
             "p-3216": DraftSaleProperty(
-                name="p-3216", property_id=3216, label="颜色", required=True, support_img=False,
+                name="p-3216",
+                property_id=3216,
+                label="颜色",
+                required=True,
+                support_img=False,
             ),
         },
         created_at=now,
@@ -65,7 +100,9 @@ def test_apply_editable_draft_document_accepts_custom_text_when_options_empty() 
 
     updated = apply_editable_draft_document(draft, document)
 
-    assert updated.sale_properties["p-3216"].values == [DraftSaleValue(value="彩虹渐变", text="彩虹渐变")]
+    assert updated.sale_properties["p-3216"].values == [
+        DraftSaleValue(value="彩虹渐变", text="彩虹渐变")
+    ]
     assert updated.skus[0].sale_values == {"p-3216": "彩虹渐变"}
 
 
@@ -77,7 +114,11 @@ def test_apply_editable_draft_document_rejects_unknown_text_when_options_present
         category=DraftCategory(category_id=1, name="保温杯", scene="popular", schema_hash="a" * 64),
         sale_properties={
             "p-450": DraftSaleProperty(
-                name="p-450", property_id=450, label="尺码", required=True, support_img=False,
+                name="p-450",
+                property_id=450,
+                label="尺码",
+                required=True,
+                support_img=False,
                 options=[SchemaOption(value=1, text="均码")],
             ),
         },
@@ -98,8 +139,12 @@ def test_apply_editable_draft_document_maps_multiple_checkbox_texts_to_values() 
         category=DraftCategory(category_id=1, name="保温杯", scene="popular", schema_hash="a" * 64),
         attributes={
             "p-1": DraftAttribute(
-                name="p-1", property_id=1, label="功能", ui_type="checkbox",
-                field_type="enum", required=False,
+                name="p-1",
+                property_id=1,
+                label="功能",
+                ui_type="checkbox",
+                field_type="enum",
+                required=False,
                 options=[SchemaOption(value=1, text="遮阳"), SchemaOption(value=2, text="透气")],
             )
         },
@@ -124,8 +169,12 @@ def test_apply_editable_draft_document_binds_image_to_supported_sale_value() -> 
         category=DraftCategory(category_id=1, name="帽子", scene="popular", schema_hash="a" * 64),
         sale_properties={
             "p-3216": DraftSaleProperty(
-                name="p-3216", property_id=3216, label="颜色", required=True,
-                support_img=True, customizable=True,
+                name="p-3216",
+                property_id=3216,
+                label="颜色",
+                required=True,
+                support_img=True,
+                customizable=True,
             )
         },
         created_at=now,
@@ -141,4 +190,6 @@ def test_apply_editable_draft_document_binds_image_to_supported_sale_value() -> 
         },
     )
 
-    assert updated.sale_properties["p-3216"].values[0].image_url == "https://example.test/rainbow.png"
+    assert (
+        updated.sale_properties["p-3216"].values[0].image_url == "https://example.test/rainbow.png"
+    )

@@ -69,9 +69,7 @@ def _is_label_format(counts: list[str]) -> bool:
     return any(item.startswith(prefix) for item in counts for prefix, _ in _LABEL_PREFIXES)
 
 
-def _split_by_counts(
-    urls: list[str], counts: list[str]
-) -> tuple[list[str], list[str], list[str]]:
+def _split_by_counts(urls: list[str], counts: list[str]) -> tuple[list[str], list[str], list[str]]:
     """按旧格式三元素字符串计数（顺序为详情图、主图、SKU 图），从连续 image_urls 中切分三类图片。"""
     detail_count, main_count, sku_count = (int(item) for item in counts)
     if detail_count + main_count + sku_count != len(urls):
@@ -81,9 +79,7 @@ def _split_by_counts(
     return urls[main_start:sku_start], urls[:main_start], urls[sku_start:]
 
 
-def _split_by_labels(
-    urls: list[str], labels: list[str]
-) -> tuple[list[str], list[str], list[str]]:
+def _split_by_labels(urls: list[str], labels: list[str]) -> tuple[list[str], list[str], list[str]]:
     """按新格式与 image_urls 一一对应的类别标签，把每张图片归入对应分组。"""
     if len(labels) != len(urls):
         raise WorkflowOutputError(
@@ -91,9 +87,7 @@ def _split_by_labels(
         )
     groups: dict[str, list[str]] = {"main": [], "detail": [], "sku": []}
     for url, label in zip(urls, labels):
-        category = next(
-            (key for prefix, key in _LABEL_PREFIXES if label.startswith(prefix)), None
-        )
+        category = next((key for prefix, key in _LABEL_PREFIXES if label.startswith(prefix)), None)
         if category is None:
             raise WorkflowOutputError(f"image_urls_id 存在无法识别的图片类别标签：{label}")
         groups[category].append(url)

@@ -17,9 +17,7 @@ FIXTURE_ROOT = Path(__file__).resolve().parents[1] / "fixtures"
 
 def test_build_attribute_draft_contains_empty_required_fields() -> None:
     """验证属性草稿保留必填规则但不自动编造属性值。"""
-    raw_schema = json.loads(
-        (FIXTURE_ROOT / "parsed_schema.json").read_text(encoding="utf-8")
-    )
+    raw_schema = json.loads((FIXTURE_ROOT / "parsed_schema.json").read_text(encoding="utf-8"))
     normalized = parse_schema(raw_schema, category_id=125748004, scene="popular")
 
     draft = build_attribute_draft(normalized)
@@ -36,9 +34,7 @@ def test_build_attribute_draft_contains_empty_required_fields() -> None:
 
 def test_dump_attribute_draft_has_chinese_header_and_valid_yaml() -> None:
     """验证属性草稿 YAML 含中文来源说明且可以被安全重新读取。"""
-    raw_schema = json.loads(
-        (FIXTURE_ROOT / "parsed_schema.json").read_text(encoding="utf-8")
-    )
+    raw_schema = json.loads((FIXTURE_ROOT / "parsed_schema.json").read_text(encoding="utf-8"))
     normalized = parse_schema(raw_schema, category_id=125748004, scene="popular")
     draft = build_attribute_draft(normalized)
 

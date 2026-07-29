@@ -24,9 +24,7 @@ import pytest
 
 def test_build_parser_accepts_serve_command() -> None:
     """验证命令行可以解析本地服务启动参数。"""
-    args = build_parser().parse_args(
-        ["serve", "--host", "127.0.0.1", "--port", "8765"]
-    )
+    args = build_parser().parse_args(["serve", "--host", "127.0.0.1", "--port", "8765"])
 
     assert args.command == "serve"
     assert args.port == 8765
@@ -71,9 +69,7 @@ def test_build_parser_uses_one_hour_timeout_by_default() -> None:
 def test_build_parser_rejects_timeout_outside_one_hour(value: str) -> None:
     """验证 YAML 运行命令拒绝非正数和超过一小时的等待时间。"""
     with pytest.raises(SystemExit):
-        build_parser().parse_args(
-            ["run", "--input", "inputs/job.yaml", "--timeout", value]
-        )
+        build_parser().parse_args(["run", "--input", "inputs/job.yaml", "--timeout", value])
 
 
 def test_create_empty_job_and_show_status(tmp_path: Path) -> None:
@@ -133,9 +129,7 @@ def test_main_run_prepares_yaml_job_and_prints_file_continue_instruction(
         )
         return "TEST-001"
 
-    def fake_run_server(
-        active_settings: Settings, host: str | None, port: int | None
-    ) -> None:
+    def fake_run_server(active_settings: Settings, host: str | None, port: int | None) -> None:
         """记录服务启动顺序而不监听端口。"""
         calls.append(("serve", active_settings, host, port))
 

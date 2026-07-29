@@ -58,9 +58,7 @@ def _download_image(
         response = http_client.get(source_url, timeout=30.0)
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
-        raise AssetValidationError(
-            f"图片本地化下载失败：HTTP {exc.response.status_code}"
-        ) from exc
+        raise AssetValidationError(f"图片本地化下载失败：HTTP {exc.response.status_code}") from exc
     except httpx.HTTPError as exc:
         raise AssetValidationError("图片本地化下载失败：网络请求异常") from exc
     content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
@@ -72,7 +70,11 @@ def _download_image(
     if details is not None:
         return compressed, suffix, details
     suffix = PurePosixPath(urlparse(source_url).path).suffix.lower()
-    return response.content, suffix if suffix in {".jpg", ".jpeg", ".png", ".webp"} else ".png", None
+    return (
+        response.content,
+        suffix if suffix in {".jpg", ".jpeg", ".png", ".webp"} else ".png",
+        None,
+    )
 
 
 def _fit_image_to_limit(image_bytes: bytes) -> tuple[bytes, str, dict[str, object] | None]:
@@ -95,13 +97,17 @@ def _fit_image_to_limit(image_bytes: bytes) -> tuple[bytes, str, dict[str, objec
             working.save(buffer, format="JPEG", quality=quality, optimize=True)
             result = buffer.getvalue()
             if len(result) <= limit:
-                return result, ".jpg", {
-                    "original_size_bytes": original_size,
-                    "compressed_size_bytes": len(result),
-                    "quality": quality,
-                    "width": working.width,
-                    "height": working.height,
-                }
+                return (
+                    result,
+                    ".jpg",
+                    {
+                        "original_size_bytes": original_size,
+                        "compressed_size_bytes": len(result),
+                        "quality": quality,
+                        "width": working.width,
+                        "height": working.height,
+                    },
+                )
         width = max(320, int(working.width * 0.85))
         height = max(320, int(working.height * 0.85))
         if (width, height) == working.size:

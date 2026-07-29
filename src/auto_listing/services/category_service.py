@@ -21,9 +21,7 @@ def scene_for_category_type(category_type: int) -> str:
     try:
         return CATEGORY_SCENES[category_type]
     except KeyError as exc:
-        raise UnsupportedCategoryTypeError(
-            f"不支持的 1688 类目类型：{category_type}"
-        ) from exc
+        raise UnsupportedCategoryTypeError(f"不支持的 1688 类目类型：{category_type}") from exc
 
 
 class CategoryGateway(Protocol):

@@ -9,7 +9,10 @@ from PIL import Image
 
 from auto_listing.domain.draft import DraftImages
 from auto_listing.domain.errors import AssetValidationError
-from auto_listing.services.image_persistence_service import _fit_image_to_limit, persist_image_groups
+from auto_listing.services.image_persistence_service import (
+    _fit_image_to_limit,
+    persist_image_groups,
+)
 from auto_listing.storage.artifact_store import ArtifactStore
 
 

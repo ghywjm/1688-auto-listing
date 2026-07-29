@@ -1,13 +1,26 @@
 """验证正式发布必须确认、保存回执且不对不确定结果自动重试。"""
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from auto_listing.domain.errors import AlibabaApiError, PublishRejectedError, PublishUnknownError
-from auto_listing.domain.payload import PublishPayload
+from auto_listing.domain.draft import DraftCategory, ProductDraft
+from auto_listing.domain.errors import (
+    AlibabaApiError,
+    PublishPreconditionError,
+    PublishRejectedError,
+    PublishUnknownError,
+)
+from auto_listing.domain.payload import (
+    PreparedPayloadManifest,
+    PublishPayload,
+    compute_payload_sha256,
+)
+from auto_listing.domain.states import JobState
 from auto_listing.orchestration.publish_workflow import PublishWorkflow
 from auto_listing.storage.artifact_store import ArtifactStore
+from auto_listing.storage.draft_store import DraftStore
 from auto_listing.storage.job_store import JobStore
 
 
@@ -24,17 +37,141 @@ class FakePublisher:
         return {"itemId": 123456, "offerStatus": "PUBLISHED", "qualityScore": 65}
 
 
+def _create_ready_workflow(
+    tmp_path: Path,
+    publisher: object,
+) -> tuple[PublishWorkflow, JobStore, DraftStore, ArtifactStore]:
+    """创建状态、草稿、Payload 和清单彼此一致的可发布任务。"""
+    jobs = JobStore(tmp_path)
+    record = jobs.create("JOB-1")
+    jobs.save(
+        record.model_copy(update={"state": JobState.READY_FOR_PUBLISH}),
+        record.revision,
+    )
+    drafts = DraftStore(tmp_path)
+    now = datetime.now(UTC)
+    draft = drafts.create(
+        ProductDraft(
+            job_id="JOB-1",
+            category=DraftCategory(
+                category_id=1,
+                name="测试类目",
+                scene="popular",
+                schema_hash="a" * 64,
+            ),
+            selected_title="测试商品",
+            confirmed=True,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    payload = PublishPayload(cat_id=1, scene="popular", data_body={})
+    artifacts = ArtifactStore(tmp_path)
+    artifacts.write_json(
+        "JOB-1",
+        "publish_payload.json",
+        payload.model_dump(mode="json"),
+    )
+    artifacts.write_json(
+        "JOB-1",
+        "publish_manifest.json",
+        PreparedPayloadManifest(
+            job_id="JOB-1",
+            draft_revision=draft.revision,
+            schema_hash=draft.category.schema_hash,
+            payload_sha256=compute_payload_sha256(payload),
+            prepared_at=now,
+        ).model_dump(mode="json"),
+    )
+    return PublishWorkflow(jobs, drafts, artifacts, publisher), jobs, drafts, artifacts
+
+
 def test_publish_requires_exact_confirmation_before_calling_remote(tmp_path: Path) -> None:
     """确认词不匹配时不得调用任何真实发布动作。"""
     jobs = JobStore(tmp_path)
     jobs.create("JOB-1")
+    drafts = DraftStore(tmp_path)
     artifacts = ArtifactStore(tmp_path)
-    artifacts.write_json("JOB-1", "publish_payload.json", {"cat_id": 1, "scene": "popular", "data_body": {}})
+    artifacts.write_json(
+        "JOB-1", "publish_payload.json", {"cat_id": 1, "scene": "popular", "data_body": {}}
+    )
     publisher = FakePublisher()
-    workflow = PublishWorkflow(jobs, artifacts, publisher)
+    workflow = PublishWorkflow(jobs, drafts, artifacts, publisher)
 
     with pytest.raises(PublishUnknownError, match="确认词"):
         workflow.publish("JOB-1", "wrong")
+
+    assert publisher.calls == 0
+
+
+def test_publish_rejects_job_that_is_not_ready(tmp_path: Path) -> None:
+    """任务未完成发布准备时，即使确认词正确也不得调用远程发布。"""
+    publisher = FakePublisher()
+    workflow, jobs, _, _ = _create_ready_workflow(tmp_path, publisher)
+    current = jobs.load("JOB-1")
+    jobs.save(
+        current.model_copy(update={"state": JobState.DRAFT_REVIEW}),
+        current.revision,
+    )
+
+    with pytest.raises(PublishPreconditionError, match="READY_FOR_PUBLISH"):
+        workflow.publish("JOB-1", "PUBLISH-JOB-1")
+
+    assert publisher.calls == 0
+
+
+def test_publish_rejects_changed_draft_revision(tmp_path: Path) -> None:
+    """准备 Payload 后草稿发生变化时，旧发布清单必须立即失效。"""
+    publisher = FakePublisher()
+    workflow, _, drafts, _ = _create_ready_workflow(tmp_path, publisher)
+    current = drafts.load("JOB-1")
+    drafts.save(
+        current.model_copy(update={"selected_title": "已经修改", "confirmed": True}),
+        current.revision,
+    )
+
+    with pytest.raises(PublishPreconditionError, match="revision"):
+        workflow.publish("JOB-1", "PUBLISH-JOB-1")
+
+    assert publisher.calls == 0
+
+
+def test_publish_rejects_changed_schema_hash(tmp_path: Path) -> None:
+    """当前草稿 Schema 与准备清单不一致时不得发布。"""
+    publisher = FakePublisher()
+    workflow, _, drafts, artifacts = _create_ready_workflow(tmp_path, publisher)
+    current = drafts.load("JOB-1")
+    changed = drafts.save(
+        current.model_copy(
+            update={
+                "category": current.category.model_copy(update={"schema_hash": "b" * 64}),
+                "confirmed": True,
+            }
+        ),
+        current.revision,
+    )
+    manifest = artifacts.read_json("JOB-1", "publish_manifest.json")
+    manifest["draft_revision"] = changed.revision
+    artifacts.write_json("JOB-1", "publish_manifest.json", manifest)
+
+    with pytest.raises(PublishPreconditionError, match="Schema"):
+        workflow.publish("JOB-1", "PUBLISH-JOB-1")
+
+    assert publisher.calls == 0
+
+
+def test_publish_rejects_tampered_payload(tmp_path: Path) -> None:
+    """磁盘 Payload 内容被替换后，SHA 校验必须在远程调用前阻断。"""
+    publisher = FakePublisher()
+    workflow, _, _, artifacts = _create_ready_workflow(tmp_path, publisher)
+    artifacts.write_json(
+        "JOB-1",
+        "publish_payload.json",
+        {"cat_id": 1, "scene": "popular", "data_body": {"title": "被篡改"}},
+    )
+
+    with pytest.raises(PublishPreconditionError, match="SHA"):
+        workflow.publish("JOB-1", "PUBLISH-JOB-1")
 
     assert publisher.calls == 0
 
@@ -57,11 +194,10 @@ class RejectedPublisher:
 
 def test_publish_records_underlying_error_message_when_remote_fails(tmp_path: Path) -> None:
     """远程失败时必须把真实错误消息保存进 publish_unknown.json 并附在异常上。"""
-    jobs = JobStore(tmp_path)
-    jobs.create("JOB-1")
-    artifacts = ArtifactStore(tmp_path)
-    artifacts.write_json("JOB-1", "publish_payload.json", {"cat_id": 1, "scene": "popular", "data_body": {}})
-    workflow = PublishWorkflow(jobs, artifacts, FailingPublisher())
+    workflow, _, _, artifacts = _create_ready_workflow(
+        tmp_path,
+        FailingPublisher(),
+    )
 
     with pytest.raises(PublishUnknownError, match="缺少必填属性"):
         workflow.publish("JOB-1", "PUBLISH-JOB-1")
@@ -73,11 +209,10 @@ def test_publish_records_underlying_error_message_when_remote_fails(tmp_path: Pa
 
 def test_definitive_business_rejection_does_not_lock_retry(tmp_path: Path) -> None:
     """明确业务拒绝不得被误记为结果不确定。"""
-    jobs = JobStore(tmp_path)
-    jobs.create("JOB-1")
-    artifacts = ArtifactStore(tmp_path)
-    artifacts.write_json("JOB-1", "publish_payload.json", {"cat_id": 1, "scene": "popular", "data_body": {}})
-    workflow = PublishWorkflow(jobs, artifacts, RejectedPublisher())
+    workflow, _, _, artifacts = _create_ready_workflow(
+        tmp_path,
+        RejectedPublisher(),
+    )
 
     with pytest.raises(PublishRejectedError, match="CHK_BASIC_REQUIRED"):
         workflow.publish("JOB-1", "PUBLISH-JOB-1")
@@ -89,11 +224,10 @@ def test_definitive_business_rejection_does_not_lock_retry(tmp_path: Path) -> No
 
 def test_publish_saves_item_id_result_after_success(tmp_path: Path) -> None:
     """发布成功后应保存 itemId、状态和可点击的商品地址。"""
-    jobs = JobStore(tmp_path)
-    jobs.create("JOB-1")
-    artifacts = ArtifactStore(tmp_path)
-    artifacts.write_json("JOB-1", "publish_payload.json", {"cat_id": 1, "scene": "popular", "data_body": {}})
-    workflow = PublishWorkflow(jobs, artifacts, FakePublisher())
+    workflow, _, _, artifacts = _create_ready_workflow(
+        tmp_path,
+        FakePublisher(),
+    )
 
     result = workflow.publish("JOB-1", "PUBLISH-JOB-1")
 
