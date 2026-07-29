@@ -159,6 +159,34 @@ def test_submit_title_persists_explicit_snapshot_instead_of_remote_data(
     assert "base64" not in json.dumps(saved)
 
 
+def test_submit_title_redacts_data_urls_from_all_persisted_evidence(
+    tmp_path: Path,
+) -> None:
+    """兼容接口的输入及平台回显也不得把 Base64 图片写入磁盘。"""
+    workflow, bailian, _ = _workflow(tmp_path)
+    data_url = "data:image/png;base64,QUFBQQ=="
+    bailian.result = RemoteRunResult(
+        remote_id="resp-1",
+        status=RemoteRunStatus.QUEUED,
+        raw_response={
+            "id": "resp-1",
+            "status": "queued",
+            "echo": {"image_url": [data_url]},
+        },
+    )
+    value = _title_input().model_copy(update={"image_url": [data_url]})
+
+    workflow.submit_title("JOB-1", value)
+
+    for relative_path in ("title/input.json", "title/submission.json"):
+        saved = json.dumps(
+            workflow.artifact_store.read_json("JOB-1", relative_path),
+        )
+        assert "data:image" not in saved
+        assert "base64" not in saved
+        assert "sha256=" in saved
+
+
 def test_submission_intent_without_result_blocks_unsafe_resubmit(
     tmp_path: Path,
 ) -> None:
@@ -208,6 +236,42 @@ def test_refresh_title_persists_normalized_result_and_resumes(tmp_path: Path) ->
     )
     resumed.refresh_title("JOB-1")
     assert bailian.retrieve_calls == ["resp-1"]
+
+
+def test_refresh_title_redacts_data_urls_from_remote_evidence(tmp_path: Path) -> None:
+    """刷新响应与状态快照中的平台回显不得持久化 Base64 图片。"""
+    workflow, bailian, _ = _workflow(tmp_path)
+    workflow.submit_title("JOB-1", _title_input())
+    data_url = "data:image/jpeg;base64,QUFBQQ=="
+    bailian.result = RemoteRunResult(
+        remote_id="resp-1",
+        status=RemoteRunStatus.COMPLETED,
+        raw_response={
+            "id": "resp-1",
+            "status": "completed",
+            "echo": data_url,
+            "output": [
+                {
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": '{"titles":["标题甲"]}',
+                        }
+                    ]
+                }
+            ],
+        },
+    )
+
+    workflow.refresh_title("JOB-1")
+
+    for relative_path in ("title/raw_response.json", "title/status.json"):
+        saved = json.dumps(
+            workflow.artifact_store.read_json("JOB-1", relative_path),
+        )
+        assert "data:image" not in saved
+        assert "base64" not in saved
+        assert "sha256=" in saved
 
 
 def test_submit_and_refresh_images_persists_groups(tmp_path: Path) -> None:

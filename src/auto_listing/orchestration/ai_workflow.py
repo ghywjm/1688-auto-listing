@@ -24,6 +24,9 @@ from auto_listing.domain.errors import (
     WorkflowInputError,
     WorkflowOutputError,
 )
+from auto_listing.services.artifact_sanitization_service import (
+    sanitize_artifact_value,
+)
 from auto_listing.services.image_service import build_coze_parameters, parse_image_groups
 from auto_listing.services.title_service import (
     build_bailian_biz_params,
@@ -125,7 +128,7 @@ class AiWorkflow:
         if result.status is RemoteRunStatus.COMPLETED:
             raw_text = extract_bailian_output_text(result.raw_response)
             normalized = parse_title_candidates(raw_text)
-            self.artifact_store.write_json(
+            self._write_artifact(
                 job_id,
                 "title/normalized.json",
                 normalized.model_dump(mode="json"),
@@ -158,7 +161,7 @@ class AiWorkflow:
                 raise WorkflowOutputError("Coze 已上传参数快照必须是 JSON 对象")
         else:
             uploaded = self.coze_client.upload_parameters(build_coze_parameters(value))
-            self.artifact_store.write_json(job_id, uploaded_path, uploaded)
+            self._write_artifact(job_id, uploaded_path, uploaded)
         self._reject_unknown_submission(
             job_id,
             "images/submission_intent.json",
@@ -193,7 +196,7 @@ class AiWorkflow:
         if result.status is RemoteRunStatus.COMPLETED:
             output = result.raw_response.get("output", result.raw_response)
             groups = parse_image_groups(output)
-            self.artifact_store.write_json(
+            self._write_artifact(
                 job_id,
                 "images/groups.json",
                 groups.model_dump(mode="json"),
@@ -225,9 +228,9 @@ class AiWorkflow:
         value: BaseModel,
     ) -> None:
         """首次保存输入，重复提交时拒绝替换任务事实。"""
-        serialized = value.model_dump(mode="json", by_alias=True)
+        serialized = sanitize_artifact_value(value.model_dump(mode="json", by_alias=True))
         if not self.artifact_store.exists(job_id, path):
-            self.artifact_store.write_json(job_id, path, serialized)
+            self._write_artifact(job_id, path, serialized)
             return
         if self.artifact_store.read_json(job_id, path) != serialized:
             raise WorkflowInputError(f"{path} 与任务已锁定输入快照不一致")
@@ -266,7 +269,7 @@ class AiWorkflow:
 
     def _write_submission_intent(self, job_id: str, path: str) -> None:
         """在远程写入前保存保守提交意图。"""
-        self.artifact_store.write_json(
+        self._write_artifact(
             job_id,
             path,
             {"status": "SUBMISSION_STARTED"},
@@ -280,12 +283,12 @@ class AiWorkflow:
         result: RemoteRunResult,
     ) -> None:
         """保存远程任务 ID 并把提交意图更新为已确认。"""
-        self.artifact_store.write_json(
+        self._write_artifact(
             job_id,
             submission_path,
             result.model_dump(mode="json"),
         )
-        self.artifact_store.write_json(
+        self._write_artifact(
             job_id,
             intent_path,
             {
@@ -301,15 +304,28 @@ class AiWorkflow:
         result: RemoteRunResult,
     ) -> None:
         """保存最新远程状态及原始响应证据。"""
-        self.artifact_store.write_json(
+        self._write_artifact(
             job_id,
             f"{directory}/raw_response.json",
             result.raw_response,
         )
-        self.artifact_store.write_json(
+        self._write_artifact(
             job_id,
             f"{directory}/status.json",
             result.model_dump(mode="json"),
+        )
+
+    def _write_artifact(
+        self,
+        job_id: str,
+        path: str,
+        value: object,
+    ) -> None:
+        """通过统一安全边界写入 AI 任务 JSON 产物。"""
+        self.artifact_store.write_json(
+            job_id,
+            path,
+            sanitize_artifact_value(value),
         )
 
     def _load_completed_result(
