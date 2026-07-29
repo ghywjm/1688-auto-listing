@@ -188,6 +188,41 @@ def test_deferred_title_retry_reuses_submission_before_reading_source(
     ) == _input_manifest().model_dump(mode="json")
 
 
+def test_failed_deferred_title_prepare_does_not_lock_task_input(
+    tmp_path: Path,
+) -> None:
+    """首次目录校验失败不得阻止同一任务改用合法目录重试。"""
+    workflow, bailian, _ = _workflow(tmp_path)
+    invalid_snapshot = DirectoryTitleWorkflowInput(
+        input_ref="",
+        product_info="保温杯",
+        task_type="generate",
+    )
+
+    def invalid_prepare() -> tuple[TitleWorkflowInput, DirectoryInputManifest]:
+        """模拟目录解析或图片校验失败。"""
+        raise WorkflowInputError("输入目录引用无效")
+
+    with pytest.raises(WorkflowInputError, match="输入目录引用"):
+        workflow.submit_title_deferred(
+            "JOB-1",
+            invalid_snapshot,
+            invalid_prepare,
+        )
+
+    assert not workflow.artifact_store.exists("JOB-1", "title/input.json")
+
+    valid_snapshot = invalid_snapshot.model_copy(update={"input_ref": "product"})
+    result = workflow.submit_title_deferred(
+        "JOB-1",
+        valid_snapshot,
+        lambda: (_title_input(), _input_manifest()),
+    )
+
+    assert result.remote_id == "resp-1"
+    assert len(bailian.submit_calls) == 1
+
+
 def test_submit_title_persists_explicit_snapshot_instead_of_remote_data(
     tmp_path: Path,
 ) -> None:
@@ -390,6 +425,43 @@ def test_deferred_image_retry_reuses_submission_before_reading_source(
 
     assert first.remote_id == second.remote_id == "exec-1"
     assert prepare_calls == 1
+    assert len(coze.upload_calls) == 1
+    assert len(coze.submit_calls) == 1
+
+
+def test_failed_deferred_image_prepare_does_not_lock_task_input(
+    tmp_path: Path,
+) -> None:
+    """首次 Coze 目录校验失败后应允许合法目录重新提交。"""
+    workflow, _, coze = _workflow(tmp_path)
+    invalid_snapshot = DirectoryImageWorkflowInput(
+        input_ref="missing",
+        category="杯子",
+        Product_Name="保温杯",
+        filename="cup-1",
+    )
+
+    def invalid_prepare() -> tuple[ImageWorkflowInput, DirectoryInputManifest]:
+        """模拟目录不存在。"""
+        raise WorkflowInputError("工作流输入目录不存在")
+
+    with pytest.raises(WorkflowInputError, match="不存在"):
+        workflow.submit_images_deferred(
+            "JOB-1",
+            invalid_snapshot,
+            invalid_prepare,
+        )
+
+    assert not workflow.artifact_store.exists("JOB-1", "images/input.json")
+
+    valid_snapshot = invalid_snapshot.model_copy(update={"input_ref": "product"})
+    result = workflow.submit_images_deferred(
+        "JOB-1",
+        valid_snapshot,
+        lambda: (_image_input(), _input_manifest()),
+    )
+
+    assert result.remote_id == "exec-1"
     assert len(coze.upload_calls) == 1
     assert len(coze.submit_calls) == 1
 

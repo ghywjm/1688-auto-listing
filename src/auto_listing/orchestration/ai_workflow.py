@@ -106,18 +106,26 @@ class AiWorkflow:
     ) -> RemoteRunResult:
         """共享直接输入与延迟目录输入的标题提交事务边界。"""
         self._ensure_task(job_id)
-        self._save_or_verify_input(
+        input_is_locked = self._verify_input_if_present(
             job_id,
             "title/input.json",
             input_snapshot,
         )
         existing = self._load_optional_result(job_id, "title/submission.json")
         if existing is not None:
+            if not input_is_locked:
+                raise WorkflowOutputError("百炼标题提交缺少对应输入快照")
             return existing
         self._reject_unknown_submission(job_id, "title/submission_intent.json", "百炼标题")
         if self.bailian_client is None:
             raise ExternalConfigurationError("百炼标题工作流尚未配置")
         value, manifest = prepare()
+        if not input_is_locked:
+            self._save_or_verify_input(
+                job_id,
+                "title/input.json",
+                input_snapshot,
+            )
         if manifest is not None:
             self._save_or_verify_input(
                 job_id,
@@ -191,23 +199,38 @@ class AiWorkflow:
     ) -> RemoteRunResult:
         """共享直接输入与延迟目录输入的 Coze 提交事务边界。"""
         self._ensure_task(job_id)
-        self._save_or_verify_input(
+        input_is_locked = self._verify_input_if_present(
             job_id,
             "images/input.json",
             input_snapshot,
         )
         existing = self._load_optional_result(job_id, "images/submission.json")
         if existing is not None:
+            if not input_is_locked:
+                raise WorkflowOutputError("Coze 图片提交缺少对应输入快照")
             return existing
         if self.coze_client is None or not self.coze_workflow_id:
             raise ExternalConfigurationError("Coze 图片工作流尚未配置")
+        self._reject_unknown_submission(
+            job_id,
+            "images/submission_intent.json",
+            "Coze 图片",
+        )
         uploaded_path = "images/uploaded_parameters.json"
         if self.artifact_store.exists(job_id, uploaded_path):
+            if not input_is_locked:
+                raise WorkflowOutputError("Coze 已上传参数缺少对应输入快照")
             uploaded = self.artifact_store.read_json(job_id, uploaded_path)
             if not isinstance(uploaded, dict):
                 raise WorkflowOutputError("Coze 已上传参数快照必须是 JSON 对象")
         else:
             value, manifest = prepare()
+            if not input_is_locked:
+                self._save_or_verify_input(
+                    job_id,
+                    "images/input.json",
+                    input_snapshot,
+                )
             if manifest is not None:
                 self._save_or_verify_input(
                     job_id,
@@ -216,11 +239,6 @@ class AiWorkflow:
                 )
             uploaded = self.coze_client.upload_parameters(build_coze_parameters(value))
             self._write_artifact(job_id, uploaded_path, uploaded)
-        self._reject_unknown_submission(
-            job_id,
-            "images/submission_intent.json",
-            "Coze 图片",
-        )
         self._write_submission_intent(job_id, "images/submission_intent.json")
         result = self.coze_client.submit(self.coze_workflow_id, uploaded)
         self._persist_submission(
@@ -282,12 +300,30 @@ class AiWorkflow:
         value: BaseModel,
     ) -> None:
         """首次保存输入，重复提交时拒绝替换任务事实。"""
-        serialized = sanitize_artifact_value(value.model_dump(mode="json", by_alias=True))
+        serialized = self._serialize_input(value)
         if not self.artifact_store.exists(job_id, path):
             self._write_artifact(job_id, path, serialized)
             return
         if self.artifact_store.read_json(job_id, path) != serialized:
             raise WorkflowInputError(f"{path} 与任务已锁定输入快照不一致")
+
+    def _verify_input_if_present(
+        self,
+        job_id: str,
+        path: str,
+        value: BaseModel,
+    ) -> bool:
+        """只验证已有快照，不在目录准备成功前写入新任务事实。"""
+        if not self.artifact_store.exists(job_id, path):
+            return False
+        if self.artifact_store.read_json(job_id, path) != self._serialize_input(value):
+            raise WorkflowInputError(f"{path} 与任务已锁定输入快照不一致")
+        return True
+
+    @staticmethod
+    def _serialize_input(value: BaseModel) -> object:
+        """把输入模型转换成统一脱敏后的可比较 JSON 值。"""
+        return sanitize_artifact_value(value.model_dump(mode="json", by_alias=True))
 
     def _load_optional_result(
         self,
