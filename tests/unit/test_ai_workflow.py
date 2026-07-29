@@ -1,5 +1,6 @@
 """验证百炼标题与 Coze 图片分支的幂等提交、查询和断点恢复。"""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,10 @@ from auto_listing.domain.ai_workflows import (
     RemoteRunResult,
     RemoteRunStatus,
     TitleWorkflowInput,
+)
+from auto_listing.domain.directory_workflows import (
+    DirectoryImageWorkflowInput,
+    DirectoryTitleWorkflowInput,
 )
 from auto_listing.domain.errors import ExternalWorkflowError, WorkflowInputError
 from auto_listing.orchestration.ai_workflow import AiWorkflow
@@ -131,6 +136,29 @@ def test_submit_title_is_idempotent_and_locks_input(tmp_path: Path) -> None:
         workflow.submit_title("JOB-1", _title_input("另一个商品"))
 
 
+def test_submit_title_persists_explicit_snapshot_instead_of_remote_data(
+    tmp_path: Path,
+) -> None:
+    """目录提交只保存目录请求，不能把 Base64 远程输入写入产物。"""
+    workflow, _, _ = _workflow(tmp_path)
+    remote_value = _title_input().model_copy(update={"image_url": ["data:image/png;base64,AAAA"]})
+    snapshot = DirectoryTitleWorkflowInput(
+        input_ref="TEST-001-images",
+        product_info="保温杯",
+        task_type="generate",
+    )
+
+    workflow.submit_title(
+        "JOB-1",
+        remote_value,
+        input_snapshot=snapshot,
+    )
+
+    saved = workflow.artifact_store.read_json("JOB-1", "title/input.json")
+    assert saved == snapshot.model_dump(mode="json", by_alias=True)
+    assert "base64" not in json.dumps(saved)
+
+
 def test_submission_intent_without_result_blocks_unsafe_resubmit(
     tmp_path: Path,
 ) -> None:
@@ -215,6 +243,27 @@ def test_submit_and_refresh_images_persists_groups(tmp_path: Path) -> None:
     assert groups["main_images"] == ["https://example.com/main.jpg"]
     assert groups["detail_images"] == ["https://example.com/detail.jpg"]
     assert groups["sku_images"] == ["https://example.com/sku.jpg"]
+
+
+def test_submit_images_persists_explicit_directory_snapshot(tmp_path: Path) -> None:
+    """目录图片提交应保存稳定引用，而不是机器相关的绝对文件路径。"""
+    workflow, _, _ = _workflow(tmp_path)
+    snapshot = DirectoryImageWorkflowInput(
+        input_ref="TEST-001-images",
+        category="杯子",
+        Product_Name="保温杯",
+        filename="cup-1",
+    )
+
+    workflow.submit_images(
+        "JOB-1",
+        _image_input(),
+        input_snapshot=snapshot,
+    )
+
+    saved = workflow.artifact_store.read_json("JOB-1", "images/input.json")
+    assert saved == snapshot.model_dump(mode="json", by_alias=True)
+    assert "input/main.jpg" not in json.dumps(saved)
 
 
 def test_remote_failure_status_is_persisted_for_recovery(tmp_path: Path) -> None:

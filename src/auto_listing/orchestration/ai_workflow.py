@@ -77,10 +77,16 @@ class AiWorkflow:
         self,
         job_id: str,
         value: TitleWorkflowInput,
+        *,
+        input_snapshot: BaseModel | None = None,
     ) -> RemoteRunResult:
         """幂等提交标题任务，并对未知提交结果采取禁止重发策略。"""
         self._ensure_task(job_id)
-        self._save_or_verify_input(job_id, "title/input.json", value)
+        self._save_or_verify_input(
+            job_id,
+            "title/input.json",
+            input_snapshot if input_snapshot is not None else value,
+        )
         existing = self._load_optional_result(job_id, "title/submission.json")
         if existing is not None:
             return existing
@@ -130,10 +136,16 @@ class AiWorkflow:
         self,
         job_id: str,
         value: ImageWorkflowInput,
+        *,
+        input_snapshot: BaseModel | None = None,
     ) -> RemoteRunResult:
         """上传本地图片并幂等提交 Coze 图片工作流。"""
         self._ensure_task(job_id)
-        self._save_or_verify_input(job_id, "images/input.json", value)
+        self._save_or_verify_input(
+            job_id,
+            "images/input.json",
+            input_snapshot if input_snapshot is not None else value,
+        )
         existing = self._load_optional_result(job_id, "images/submission.json")
         if existing is not None:
             return existing
