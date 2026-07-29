@@ -1,0 +1,218 @@
+"""验证百炼属性异步任务的提交、刷新、幂等和恢复边界。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
+from auto_listing.domain.attribute_workflows import AttributeWorkflowTaskInputV2
+from auto_listing.domain.errors import (
+    ExternalWorkflowError,
+    WorkflowInputError,
+    WorkflowOutputError,
+)
+from auto_listing.orchestration.attribute_ai_workflow import AttributeAiWorkflow
+from auto_listing.storage.artifact_store import ArtifactStore
+from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
+
+FIXTURE = Path(__file__).parents[1] / "fixtures/attribute_workflow_output_v2.json"
+
+
+class FakeAttributeGateway:
+    """记录提交和查询，并允许测试控制返回结果。"""
+
+    def __init__(self) -> None:
+        """初始化固定排队提交和运行中查询。"""
+        self.submit_calls: list[tuple[str, dict[str, object]]] = []
+        self.retrieve_calls: list[str] = []
+        self.submission = RemoteRunResult(
+            remote_id="resp-attr-1",
+            status=RemoteRunStatus.QUEUED,
+            raw_response={"id": "resp-attr-1", "status": "queued"},
+        )
+        self.refreshed = RemoteRunResult(
+            remote_id="resp-attr-1",
+            status=RemoteRunStatus.RUNNING,
+            raw_response={"id": "resp-attr-1", "status": "running"},
+        )
+
+    def submit(self, prompt: str, biz_params: dict[str, object]) -> RemoteRunResult:
+        """记录提交并返回固定结果。"""
+        self.submit_calls.append((prompt, biz_params))
+        return self.submission
+
+    def retrieve(self, task_id: str) -> RemoteRunResult:
+        """记录查询并返回测试指定结果。"""
+        self.retrieve_calls.append(task_id)
+        return self.refreshed
+
+
+def _input(product_code: str = "ADXPC") -> AttributeWorkflowTaskInputV2:
+    """构造最小属性工作流输入。"""
+    return AttributeWorkflowTaskInputV2(
+        job_id="TASK-1",
+        product_code=product_code,
+        product_name="按动橡皮擦",
+        input_ref="TEST-001-images",
+        facts={"platform": "1688"},
+    )
+
+
+def _service(
+    tmp_path: Path,
+    gateway: FakeAttributeGateway,
+) -> tuple[AttributeAiWorkflow, ArtifactStore]:
+    """创建真实任务仓储和产物存储的属性编排器。"""
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    repository.create("TASK-1")
+    artifacts = ArtifactStore(tmp_path)
+    return (
+        AttributeAiWorkflow(
+            repository,
+            artifacts,
+            gateway,
+            prompt="生成商品属性",
+        ),
+        artifacts,
+    )
+
+
+def test_submit_persists_intent_remote_id_and_versioned_input(tmp_path: Path) -> None:
+    """远程提交前后必须留下可恢复意图、输入和任务 ID。"""
+    gateway = FakeAttributeGateway()
+    service, artifacts = _service(tmp_path, gateway)
+
+    result = service.submit("TASK-1", _input())
+
+    assert result.remote_id == "resp-attr-1"
+    assert artifacts.exists("TASK-1", "attributes/submission_intent.json")
+    assert artifacts.exists("TASK-1", "attributes/submission.json")
+    assert artifacts.read_json("TASK-1", "attributes/input.v2.json")["contract_version"] == "2.0"
+    prompt, biz_params = gateway.submit_calls[0]
+    assert prompt == "生成商品属性"
+    assert biz_params["product_code"] == "ADXPC"
+    assert biz_params["job_id"] == "TASK-1"
+
+
+def test_submit_reuses_remote_id_and_rejects_changed_input(tmp_path: Path) -> None:
+    """相同输入复用远程任务，不同输入不得覆盖锁定事实。"""
+    gateway = FakeAttributeGateway()
+    service, _ = _service(tmp_path, gateway)
+    first = service.submit("TASK-1", _input())
+
+    second = service.submit("TASK-1", _input())
+
+    assert second == first
+    assert len(gateway.submit_calls) == 1
+    with pytest.raises(WorkflowInputError, match="锁定"):
+        service.submit("TASK-1", _input("OTHER"))
+
+
+def test_submit_rejects_unknown_result_when_only_intent_exists(tmp_path: Path) -> None:
+    """只有提交意图时不能自动创建第二个远程任务。"""
+    gateway = FakeAttributeGateway()
+    service, artifacts = _service(tmp_path, gateway)
+    artifacts.write_json(
+        "TASK-1",
+        "attributes/input.v2.json",
+        _input().model_dump(mode="json"),
+    )
+    artifacts.write_json(
+        "TASK-1",
+        "attributes/submission_intent.json",
+        {"status": "SUBMISSION_STARTED"},
+    )
+
+    with pytest.raises(ExternalWorkflowError, match="结果不确定"):
+        service.submit("TASK-1", _input())
+
+    assert gateway.submit_calls == []
+
+
+def test_refresh_completed_result_saves_raw_and_normalized_output(tmp_path: Path) -> None:
+    """完成响应必须先留存原始证据，再保存严格 V2 结果。"""
+    gateway = FakeAttributeGateway()
+    service, artifacts = _service(tmp_path, gateway)
+    service.submit("TASK-1", _input())
+    output_text = FIXTURE.read_text(encoding="utf-8")
+    gateway.refreshed = RemoteRunResult(
+        remote_id="resp-attr-1",
+        status=RemoteRunStatus.COMPLETED,
+        raw_response={
+            "id": "resp-attr-1",
+            "status": "completed",
+            "output": [
+                {
+                    "type": "message",
+                    "content": [{"type": "output_text", "text": output_text}],
+                }
+            ],
+        },
+    )
+
+    result = service.refresh("TASK-1")
+
+    assert result.status is RemoteRunStatus.COMPLETED
+    assert artifacts.exists("TASK-1", "attributes/raw_response.json")
+    assert artifacts.exists("TASK-1", "attributes/normalized.v2.json")
+    assert service.has_result("TASK-1") is True
+    assert service.load_result("TASK-1").category_id == 1033061
+
+
+def test_refresh_reuses_completed_normalized_result_without_remote_query(
+    tmp_path: Path,
+) -> None:
+    """完成并规范化后重复查询不得再次访问百炼。"""
+    gateway = FakeAttributeGateway()
+    service, _ = _service(tmp_path, gateway)
+    service.submit("TASK-1", _input())
+    gateway.refreshed = RemoteRunResult(
+        remote_id="resp-attr-1",
+        status=RemoteRunStatus.COMPLETED,
+        raw_response={
+            "id": "resp-attr-1",
+            "status": "completed",
+            "output": [
+                {
+                    "type": "message",
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": FIXTURE.read_text(encoding="utf-8"),
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+    first = service.refresh("TASK-1")
+
+    second = service.refresh("TASK-1")
+
+    assert second == first
+    assert gateway.retrieve_calls == ["resp-attr-1"]
+
+
+def test_refresh_rejects_remote_id_mismatch(tmp_path: Path) -> None:
+    """查询结果必须属于最初保存的远程任务。"""
+    gateway = FakeAttributeGateway()
+    service, _ = _service(tmp_path, gateway)
+    service.submit("TASK-1", _input())
+    gateway.refreshed = RemoteRunResult(
+        remote_id="different",
+        status=RemoteRunStatus.RUNNING,
+        raw_response={"id": "different", "status": "running"},
+    )
+
+    with pytest.raises(WorkflowOutputError, match="任务 ID"):
+        service.refresh("TASK-1")
+
+
+def test_refresh_requires_submission(tmp_path: Path) -> None:
+    """未提交的任务不能直接查询。"""
+    service, _ = _service(tmp_path, FakeAttributeGateway())
+
+    with pytest.raises(WorkflowOutputError, match="尚未提交"):
+        service.refresh("TASK-1")
