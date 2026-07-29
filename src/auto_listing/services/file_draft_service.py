@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
-from auto_listing.domain.draft import DraftSaleValue, ProductDraft
+import hashlib
+import json
+
+from auto_listing.domain.draft import (
+    DraftSaleProperty,
+    DraftSaleValue,
+    DraftSku,
+    ProductDraft,
+)
 from auto_listing.domain.errors import DraftValidationError
 
 
@@ -37,6 +45,7 @@ def build_editable_draft_document(draft: ProductDraft) -> dict[str, object]:
         },
         "SKU": [
             {
+                "组合标识": _sku_identity(sku.combination_key),
                 "组合": {
                     sale_labels[name]: sale_value_texts[name].get(str(value), str(value))
                     for name, value in sku.sale_values.items()
@@ -74,7 +83,7 @@ def apply_editable_draft_document(draft: ProductDraft, document: object) -> Prod
             if all(options):
                 attributes[name] = attribute.model_copy(
                     update={
-                        "value": ",".join(str(item.value) for item in options),
+                        "value": ",".join(str(item.value) for item in options if item is not None),
                         "text": ",".join(texts),
                     }
                 )
@@ -134,11 +143,31 @@ def apply_editable_draft_document(draft: ProductDraft, document: object) -> Prod
     generated = generate_skus(sale_properties, draft.skus)
     sku_values = document.get("SKU", [])
     if not isinstance(sku_values, list) or len(sku_values) != len(generated):
-        raise DraftValidationError("SKU 行数必须与销售属性组合数量一致")
-    updated_skus = []
-    for generated_sku, value in zip(generated, sku_values, strict=True):
+        raise DraftValidationError(["SKU 行数必须与销售属性组合数量一致"])
+    expected_by_identity = {_sku_identity(sku.combination_key): sku for sku in generated}
+    expected_by_display = {
+        _display_identity(_display_combination(sku, sale_properties)): sku for sku in generated
+    }
+    values_by_key: dict[str, dict[str, object]] = {}
+    for value in sku_values:
         if not isinstance(value, dict):
-            raise DraftValidationError("SKU 每一行必须是对象")
+            raise DraftValidationError(["SKU 每一行必须是对象"])
+        raw_identity = value.get("组合标识")
+        generated_sku = None
+        if isinstance(raw_identity, str) and raw_identity.strip():
+            generated_sku = expected_by_identity.get(raw_identity.strip())
+        elif isinstance(value.get("组合"), dict):
+            generated_sku = expected_by_display.get(_display_identity(value["组合"]))
+        if generated_sku is None:
+            raise DraftValidationError(["SKU 行包含未知或已失效的组合标识"])
+        if generated_sku.combination_key in values_by_key:
+            raise DraftValidationError(["SKU 行包含重复的组合标识"])
+        values_by_key[generated_sku.combination_key] = value
+    if set(values_by_key) != {sku.combination_key for sku in generated}:
+        raise DraftValidationError(["SKU 行必须完整覆盖全部销售属性组合"])
+    updated_skus = []
+    for generated_sku in generated:
+        value = values_by_key[generated_sku.combination_key]
         updated_skus.append(
             generated_sku.model_copy(
                 update={
@@ -176,3 +205,32 @@ def _multiple_texts(value: object) -> list[str]:
     if isinstance(value, list):
         return [str(item).strip() for item in value if str(item).strip()]
     return [item.strip() for item in str(value).split(",") if item.strip()]
+
+
+def _sku_identity(combination_key: str) -> str:
+    """把内部组合键转换为不泄露属性 ID 的稳定行标识。"""
+    return hashlib.sha256(combination_key.encode("utf-8")).hexdigest()
+
+
+def _display_combination(
+    sku: DraftSku,
+    sale_properties: dict[str, DraftSaleProperty],
+) -> dict[str, str]:
+    """按销售属性展示名构造可读且可唯一匹配的组合。"""
+    result: dict[str, str] = {}
+    for name, raw_value in sku.sale_values.items():
+        prop = sale_properties[name]
+        selected = next(
+            (value for value in prop.values if value.value == raw_value),
+            None,
+        )
+        result[prop.label] = selected.text if selected is not None else str(raw_value)
+    return result
+
+
+def _display_identity(value: object) -> str:
+    """规范化展示组合，使 YAML 键顺序不影响 SKU 匹配。"""
+    if not isinstance(value, dict):
+        return ""
+    normalized = {str(key): str(item) for key, item in value.items()}
+    return json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

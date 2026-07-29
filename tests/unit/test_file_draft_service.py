@@ -71,6 +71,7 @@ def test_build_editable_draft_document_uses_readable_labels_without_property_ids
     assert value["普通属性"]["货号"] == "13220"
     assert value["销售属性"]["尺码"] == ["均码"]
     assert value["SKU"][0]["组合"] == {"尺码": "均码"}
+    assert len(value["SKU"][0]["组合标识"]) == 64
     assert value["图片素材"] == {"主图": [], "详情图": [], "SKU图": []}
     assert "p-450" not in str(value)
 
@@ -95,7 +96,14 @@ def test_apply_editable_draft_document_accepts_custom_text_when_options_empty() 
     )
     document = {
         "销售属性": {"颜色": ["彩虹渐变"]},
-        "SKU": [{"价格": "9.9", "库存": 5, "商家编码": "SKU-1"}],
+        "SKU": [
+            {
+                "组合": {"颜色": "彩虹渐变"},
+                "价格": "9.9",
+                "库存": 5,
+                "商家编码": "SKU-1",
+            }
+        ],
     }
 
     updated = apply_editable_draft_document(draft, document)
@@ -186,10 +194,114 @@ def test_apply_editable_draft_document_binds_image_to_supported_sale_value() -> 
         {
             "销售属性": {"颜色": ["彩虹渐变"]},
             "销售属性图片": {"颜色": {"彩虹渐变": "https://example.test/rainbow.png"}},
-            "SKU": [{"价格": "9.9", "库存": 5, "商家编码": "SKU-1"}],
+            "SKU": [
+                {
+                    "组合": {"颜色": "彩虹渐变"},
+                    "价格": "9.9",
+                    "库存": 5,
+                    "商家编码": "SKU-1",
+                }
+            ],
         },
     )
 
     assert (
         updated.sale_properties["p-3216"].values[0].image_url == "https://example.test/rainbow.png"
     )
+
+
+def test_apply_editable_draft_document_matches_reordered_skus_by_stable_identity() -> None:
+    """SKU 行被人工调换顺序后，价格和编码仍必须绑定原组合，不能按位置串行。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="TEST-005",
+        category=DraftCategory(category_id=1, name="帽子", scene="popular", schema_hash="a" * 64),
+        sale_properties={
+            "p-3216": DraftSaleProperty(
+                name="p-3216",
+                property_id=3216,
+                label="颜色",
+                required=True,
+                support_img=False,
+                options=[
+                    SchemaOption(value="red", text="红色"),
+                    SchemaOption(value="blue", text="蓝色"),
+                ],
+                values=[
+                    DraftSaleValue(value="red", text="红色"),
+                    DraftSaleValue(value="blue", text="蓝色"),
+                ],
+            )
+        },
+        skus=[
+            DraftSku(
+                combination_key='p-3216="red"',
+                sale_values={"p-3216": "red"},
+                price="10",
+                stock=1,
+                sku_code="RED",
+            ),
+            DraftSku(
+                combination_key='p-3216="blue"',
+                sale_values={"p-3216": "blue"},
+                price="20",
+                stock=2,
+                sku_code="BLUE",
+            ),
+        ],
+        created_at=now,
+        updated_at=now,
+    )
+    document = build_editable_draft_document(draft)
+    document["SKU"] = list(reversed(document["SKU"]))
+
+    updated = apply_editable_draft_document(draft, document)
+
+    by_value = {sku.sale_values["p-3216"]: sku for sku in updated.skus}
+    assert by_value["red"].price == "10"
+    assert by_value["red"].sku_code == "RED"
+    assert by_value["blue"].price == "20"
+    assert by_value["blue"].sku_code == "BLUE"
+
+
+def test_apply_editable_draft_document_rejects_duplicate_sku_identity() -> None:
+    """重复组合标识会遗漏另一组合，必须显式拒绝而不能继续发布。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="TEST-006",
+        category=DraftCategory(category_id=1, name="帽子", scene="popular", schema_hash="a" * 64),
+        sale_properties={
+            "p-3216": DraftSaleProperty(
+                name="p-3216",
+                property_id=3216,
+                label="颜色",
+                required=True,
+                support_img=False,
+                options=[
+                    SchemaOption(value="red", text="红色"),
+                    SchemaOption(value="blue", text="蓝色"),
+                ],
+                values=[
+                    DraftSaleValue(value="red", text="红色"),
+                    DraftSaleValue(value="blue", text="蓝色"),
+                ],
+            )
+        },
+        skus=[
+            DraftSku(
+                combination_key='p-3216="red"',
+                sale_values={"p-3216": "red"},
+            ),
+            DraftSku(
+                combination_key='p-3216="blue"',
+                sale_values={"p-3216": "blue"},
+            ),
+        ],
+        created_at=now,
+        updated_at=now,
+    )
+    document = build_editable_draft_document(draft)
+    document["SKU"][1]["组合标识"] = document["SKU"][0]["组合标识"]
+
+    with pytest.raises(DraftValidationError, match="重复"):
+        apply_editable_draft_document(draft, document)

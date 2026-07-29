@@ -19,6 +19,7 @@ from auto_listing.domain.payload import (
     UploadPlanEntry,
     UploadedImageReference,
 )
+from auto_listing.services.remote_image_service import download_remote_image
 
 
 class AlbumClientProtocol(Protocol):
@@ -123,20 +124,13 @@ def _load_image(
 
 def _download_image(source_url: str, http_client: httpx.Client) -> tuple[bytes, str]:
     """下载一张远程图片并执行 HTTP、类型、非空和 2MB 限制校验。"""
-    try:
-        response = http_client.get(source_url, timeout=30.0)
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise AssetValidationError(f"图片下载失败：{source_url}") from exc
-    media_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
-    if not media_type.startswith("image/"):
-        raise AssetValidationError(f"图片响应不是图片：{source_url}")
-    image_bytes = response.content
-    if not image_bytes:
-        raise AssetValidationError(f"图片内容为空：{source_url}")
-    if len(image_bytes) > 2 * 1024 * 1024:
-        raise AssetValidationError(f"图片超过 1688 相册单张 2MB 限制：{source_url}")
-    return image_bytes, media_type
+    result = download_remote_image(
+        source_url,
+        http_client,
+        max_bytes=2 * 1024 * 1024,
+        size_limit_message=f"图片超过 1688 相册单张 2MB 限制：{source_url}",
+    )
+    return result.content, result.media_type
 
 
 def _file_name_for(source_url: str, role: ImageRole, position: int) -> str:

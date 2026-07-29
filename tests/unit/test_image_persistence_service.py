@@ -21,9 +21,9 @@ def test_persist_image_groups_saves_role_ordered_local_files(tmp_path: Path) -> 
     artifacts = ArtifactStore(tmp_path)
     images = DraftImages(
         image_urls_id=["1", "1", "1"],
-        main_images=["https://image.test/main.png"],
-        detail_images=["https://image.test/detail.png"],
-        sku_images=["https://image.test/sku.png"],
+        main_images=["https://93.184.216.34/main.png"],
+        detail_images=["https://93.184.216.34/detail.png"],
+        sku_images=["https://93.184.216.34/sku.png"],
     )
     client = httpx.Client(
         transport=httpx.MockTransport(
@@ -45,10 +45,28 @@ def test_persist_image_groups_saves_role_ordered_local_files(tmp_path: Path) -> 
 def test_persist_image_groups_rejects_unavailable_source_url(tmp_path: Path) -> None:
     """临时 URL 返回 404 时应阻断草稿，而不是留下破图链接。"""
     artifacts = ArtifactStore(tmp_path)
-    images = DraftImages(image_urls_id=["1", "0", "0"], main_images=["https://image.test/a.png"])
+    images = DraftImages(
+        image_urls_id=["1", "0", "0"],
+        main_images=["https://93.184.216.34/a.png"],
+    )
     client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(404)))
 
     with pytest.raises(AssetValidationError, match="HTTP 404"):
+        persist_image_groups("TEST-001", images, artifacts, client)
+
+
+def test_persist_image_groups_rejects_private_network_source(tmp_path: Path) -> None:
+    """临时图片本地化同样必须复用安全下载策略，不能绕过 SSRF 防护。"""
+    artifacts = ArtifactStore(tmp_path)
+    images = DraftImages(
+        image_urls_id=["1", "0", "0"],
+        main_images=["http://localhost/private.png"],
+    )
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda _: pytest.fail("本机地址不应发起请求"))
+    )
+
+    with pytest.raises(AssetValidationError, match="公网"):
         persist_image_groups("TEST-001", images, artifacts, client)
 
 

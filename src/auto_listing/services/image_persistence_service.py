@@ -11,7 +11,10 @@ from PIL import Image, UnidentifiedImageError
 
 from auto_listing.domain.draft import DraftImages
 from auto_listing.domain.errors import AssetValidationError
+from auto_listing.services.remote_image_service import download_remote_image
 from auto_listing.storage.artifact_store import ArtifactStore
+
+MAX_SOURCE_IMAGE_BYTES = 20 * 1024 * 1024
 
 
 def persist_image_groups(
@@ -55,23 +58,22 @@ def _download_image(
 ) -> tuple[bytes, str, dict[str, object] | None]:
     """下载并验证一张临时图片，返回内容和安全的文件扩展名。"""
     try:
-        response = http_client.get(source_url, timeout=30.0)
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        raise AssetValidationError(f"图片本地化下载失败：HTTP {exc.response.status_code}") from exc
-    except httpx.HTTPError as exc:
-        raise AssetValidationError("图片本地化下载失败：网络请求异常") from exc
-    content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
-    if not content_type.startswith("image/"):
-        raise AssetValidationError("图片本地化下载失败：响应不是图片")
-    if not response.content:
-        raise AssetValidationError("图片本地化下载失败：图片内容为空")
-    compressed, suffix, details = _fit_image_to_limit(response.content)
+        result = download_remote_image(
+            source_url,
+            http_client,
+            max_bytes=MAX_SOURCE_IMAGE_BYTES,
+            size_limit_message="图片本地化下载失败：源图片超过 20MB 安全限制",
+        )
+    except AssetValidationError as exc:
+        if str(exc).startswith("远程图片"):
+            raise
+        raise AssetValidationError(f"图片本地化下载失败：{exc}") from exc
+    compressed, suffix, details = _fit_image_to_limit(result.content)
     if details is not None:
         return compressed, suffix, details
     suffix = PurePosixPath(urlparse(source_url).path).suffix.lower()
     return (
-        response.content,
+        result.content,
         suffix if suffix in {".jpg", ".jpeg", ".png", ".webp"} else ".png",
         None,
     )

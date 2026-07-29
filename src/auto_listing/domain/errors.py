@@ -1,5 +1,7 @@
 """定义自动上架任务在领域层可识别和处理的异常。"""
 
+from collections.abc import Sequence
+
 
 class AutoListingError(Exception):
     """作为自动上架项目全部可预期领域异常的基类。"""
@@ -84,10 +86,10 @@ class DraftAlreadyExistsError(AutoListingError):
 class DraftValidationError(AutoListingError):
     """表示内部商品草稿包含一个或多个可定位的业务校验问题。"""
 
-    def __init__(self, issues: list[object]) -> None:
+    def __init__(self, issues: Sequence[object] | str) -> None:
         """保存结构化问题，并把问题消息连接为便于日志展示的异常文本。"""
-        self.issues = issues
-        messages = [str(getattr(issue, "message", issue)) for issue in issues]
+        self.issues = [issues] if isinstance(issues, str) else list(issues)
+        messages = [str(getattr(issue, "message", issue)) for issue in self.issues]
         super().__init__("；".join(messages) or "商品草稿校验失败")
 
 
@@ -98,10 +100,10 @@ class AssetValidationError(AutoListingError):
 class PayloadValidationError(AutoListingError):
     """表示最终发布参数存在阻断问题，不能进入可发布状态。"""
 
-    def __init__(self, issues: list[object]) -> None:
+    def __init__(self, issues: Sequence[object] | str) -> None:
         """保存结构化问题并形成便于本地页面显示的错误文本。"""
-        self.issues = issues
-        messages = [str(getattr(issue, "message", issue)) for issue in issues]
+        self.issues = [issues] if isinstance(issues, str) else list(issues)
+        messages = [str(getattr(issue, "message", issue)) for issue in self.issues]
         super().__init__("；".join(messages) or "发布参数校验失败")
 
 
