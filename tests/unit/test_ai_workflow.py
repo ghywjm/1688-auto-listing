@@ -429,6 +429,52 @@ def test_deferred_image_retry_reuses_submission_before_reading_source(
     assert len(coze.submit_calls) == 1
 
 
+def test_deferred_image_resume_uses_uploaded_parameters_without_source(
+    tmp_path: Path,
+) -> None:
+    """已完成 Coze 文件上传的中间态应跳过源目录并继续异步提交。"""
+    workflow, _, coze = _workflow(tmp_path)
+    snapshot = DirectoryImageWorkflowInput(
+        input_ref="product",
+        category="杯子",
+        Product_Name="保温杯",
+        filename="cup-1",
+    )
+    uploaded = {
+        "category": "杯子",
+        "main_image": [{"file_id": "main-1"}],
+        "detail_image": [{"file_id": "detail-1"}],
+        "comimage": [{"file_id": "common-1"}],
+        "sku_info": [{"file_id": "sku-1"}],
+        "moban": {"file_id": "template-1"},
+    }
+    workflow.artifact_store.write_json(
+        "JOB-1",
+        "images/input.json",
+        snapshot.model_dump(mode="json", by_alias=True),
+    )
+    workflow.artifact_store.write_json(
+        "JOB-1",
+        "images/input_manifest.json",
+        _input_manifest().model_dump(mode="json"),
+    )
+    workflow.artifact_store.write_json(
+        "JOB-1",
+        "images/uploaded_parameters.json",
+        uploaded,
+    )
+
+    def missing_source() -> tuple[ImageWorkflowInput, DirectoryInputManifest]:
+        """模拟文件上传成功后源目录已被释放。"""
+        raise AssertionError("恢复中间态不应读取源目录")
+
+    result = workflow.submit_images_deferred("JOB-1", snapshot, missing_source)
+
+    assert result.remote_id == "exec-1"
+    assert coze.upload_calls == []
+    assert coze.submit_calls == [("workflow-1", uploaded)]
+
+
 def test_failed_deferred_image_prepare_does_not_lock_task_input(
     tmp_path: Path,
 ) -> None:
