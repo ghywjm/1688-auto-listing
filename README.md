@@ -85,6 +85,18 @@ POST /api/v2/tasks/JOB-001/prepare-payload
 POST /api/v2/tasks/JOB-001/publish
 GET  /api/v2/tasks/JOB-001
 GET  /api/v2/tasks/JOB-001/events
+GET  /api/v2/tasks/JOB-001/payload
+GET  /api/v2/tasks/JOB-001/validation
+```
+
+仍在迁移的调用方可以使用下列兼容路径；它们只委托给同一套 v2 服务，不会恢复旧
+`JobStore`、人工草稿或审核页面：
+
+```text
+GET  /api/jobs/JOB-001
+POST /api/jobs/JOB-001/prepare-payload
+GET  /api/jobs/JOB-001/payload
+GET  /api/jobs/JOB-001/validation
 ```
 
 百炼标题和 Coze 图片可以独立启用。只要某个分支已经配置，属性流水线就要求该分支完成，

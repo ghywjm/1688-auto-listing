@@ -1,4 +1,4 @@
-"""创建仅暴露 v2 任务和外部工作流接口的 FastAPI 应用。"""
+"""创建暴露 v2、核心兼容路径和外部工作流接口的 FastAPI 应用。"""
 
 from fastapi import FastAPI
 
@@ -42,7 +42,7 @@ def create_app(
     api_key: str | None = None,
     max_request_body_bytes: int = 2 * 1024 * 1024,
 ) -> FastAPI:
-    """创建注入 v2 任务仓储和工作流依赖的 API 服务。"""
+    """创建注入 v2 任务仓储、兼容路由和工作流依赖的 API 服务。"""
     app = FastAPI(
         title="1688 商品自动上架准备工具",
         docs_url=None,

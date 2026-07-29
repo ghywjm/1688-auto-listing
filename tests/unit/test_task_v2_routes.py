@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from auto_listing.domain.errors import AssetValidationError
 from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.domain.payload import PayloadValidationIssue, PublishPayload
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
@@ -56,6 +57,14 @@ class EmptyValidationWorkflow(FakePayloadWorkflow):
     def get_validation(self, task_id: str) -> list[PayloadValidationIssue]:
         """返回与 UploadStore 相同的空列表语义。"""
         return []
+
+
+class InvalidAssetWorkflow(FakePayloadWorkflow):
+    """模拟发布参数准备前发现图片资产不合格。"""
+
+    def prepare(self, task_id: str) -> PublishPayload:
+        """阻断不合格图片进入发布参数。"""
+        raise AssetValidationError(f"任务 {task_id} 的主图不合格")
 
 
 class FakePublishWorkflow:
@@ -260,3 +269,26 @@ def test_validation_read_keeps_empty_result_semantics(tmp_path: Path) -> None:
     assert current.json() == []
     assert legacy.status_code == 200
     assert legacy.json() == []
+
+
+def test_prepare_routes_report_asset_validation_as_unprocessable(
+    tmp_path: Path,
+) -> None:
+    """v2 与兼容准备接口都把资产校验失败转换为 422。"""
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    repository.create("TASK-1")
+    client = TestClient(
+        create_app(
+            task_repository=repository,
+            payload_workflow=InvalidAssetWorkflow(),
+        ),
+        raise_server_exceptions=False,
+    )
+
+    current = client.post("/api/v2/tasks/TASK-1/prepare-payload")
+    legacy = client.post("/api/jobs/TASK-1/prepare-payload")
+
+    assert current.status_code == 422
+    assert "主图不合格" in current.json()["detail"]
+    assert legacy.status_code == 422
+    assert legacy.json() == current.json()
