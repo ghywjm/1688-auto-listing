@@ -145,6 +145,7 @@ def test_v2_publish_routes_report_missing_platform_configuration(tmp_path: Path)
 def test_v2_prepare_and_publish_routes_use_injected_workflows(tmp_path: Path) -> None:
     """v2 路由通过窄协议调用准备和发布用例。"""
     client = _client(tmp_path, with_publish_workflows=True)
+    client.post("/api/v2/tasks", json={"task_id": "TASK-1"})
 
     prepared = client.post("/api/v2/tasks/TASK-1/prepare-payload")
     published = client.post(
@@ -168,5 +169,23 @@ def test_v2_reads_prepared_payload_and_validation(tmp_path: Path) -> None:
 
     assert payload.status_code == 200
     assert payload.json()["data_body"]["task_id"] == "TASK-1"
+    assert validation.status_code == 200
+    assert validation.json()[0]["code"] == "TEST"
+
+
+def test_legacy_core_routes_delegate_to_v2_services(tmp_path: Path) -> None:
+    """旧任务与 Payload 路径只作为当前 v2 服务的兼容别名。"""
+    client = _client(tmp_path, with_publish_workflows=True)
+    client.post("/api/v2/tasks", json={"task_id": "TASK-1"})
+
+    task_status = client.get("/api/jobs/TASK-1")
+    prepared = client.post("/api/jobs/TASK-1/prepare-payload")
+    payload = client.get("/api/jobs/TASK-1/payload")
+    validation = client.get("/api/jobs/TASK-1/validation")
+
+    assert task_status.status_code == 200
+    assert task_status.json()["task_id"] == "TASK-1"
+    assert prepared.status_code == 200
+    assert payload.json() == prepared.json()
     assert validation.status_code == 200
     assert validation.json()[0]["code"] == "TEST"

@@ -149,6 +149,19 @@ def _read_validation(
     return _payload_workflow(request).get_validation(task_id)
 
 
+def _prepare_payload(task_id: str, request: Request) -> PublishPayload:
+    """校验任务后生成发布参数，并返回结构化校验错误。"""
+    _load_task(task_id, request)
+    try:
+        return _payload_workflow(request).prepare(task_id)
+    except PayloadValidationError as exc:
+        detail = [
+            issue.model_dump(mode="json") if isinstance(issue, BaseModel) else str(issue)
+            for issue in exc.issues
+        ]
+        raise HTTPException(status_code=422, detail=detail) from exc
+
+
 def create_task_v2_router() -> APIRouter:
     """创建新流水线任务、事件和生命周期维护接口。"""
     router = APIRouter(prefix="/api/v2")
@@ -166,12 +179,7 @@ def create_task_v2_router() -> APIRouter:
     @router.get("/tasks/{task_id}", response_model=ListingTask)
     def get_task(task_id: str, request: Request) -> ListingTask:
         """读取结构化任务当前状态。"""
-        try:
-            return _task_repository(request).load(task_id)
-        except InvalidJobIdError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except TaskNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return _load_task(task_id, request)
 
     @router.get("/tasks/{task_id}/events", response_model=list[TaskStateEvent])
     def list_task_events(task_id: str, request: Request) -> list[TaskStateEvent]:
@@ -212,12 +220,7 @@ def create_task_v2_router() -> APIRouter:
     )
     def prepare_payload(task_id: str, request: Request) -> PublishPayload:
         """使用临时图片工作区生成并保存最终发布参数。"""
-        try:
-            return _payload_workflow(request).prepare(task_id)
-        except TaskNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except PayloadValidationError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return _prepare_payload(task_id, request)
 
     @router.get(
         "/tasks/{task_id}/payload",
@@ -260,5 +263,54 @@ def create_task_v2_router() -> APIRouter:
     def cleanup_tasks(value: CleanupRequest, request: Request) -> TaskCleanupReport:
         """预演或显式确认后清理过期任务。"""
         return _cleanup_service(request).run(dry_run=value.dry_run, limit=value.limit)
+
+    return router
+
+
+def create_task_compatibility_router() -> APIRouter:
+    """创建仅委托给 v2 服务的旧任务与 Payload 路径别名。"""
+    router = APIRouter()
+
+    @router.get(
+        "/api/jobs/{job_id}",
+        response_model=ListingTask,
+        deprecated=True,
+    )
+    def get_legacy_task(job_id: str, request: Request) -> ListingTask:
+        """通过旧路径读取当前 v2 任务结构。"""
+        return _load_task(job_id, request)
+
+    @router.post(
+        "/api/jobs/{job_id}/prepare-payload",
+        response_model=PublishPayload,
+        deprecated=True,
+    )
+    def prepare_legacy_payload(
+        job_id: str,
+        request: Request,
+    ) -> PublishPayload:
+        """通过旧路径调用当前 v2 发布参数准备流程。"""
+        return _prepare_payload(job_id, request)
+
+    @router.get(
+        "/api/jobs/{job_id}/payload",
+        response_model=PublishPayload,
+        deprecated=True,
+    )
+    def get_legacy_payload(job_id: str, request: Request) -> PublishPayload:
+        """通过旧路径读取当前 v2 发布参数。"""
+        return _read_payload(job_id, request)
+
+    @router.get(
+        "/api/jobs/{job_id}/validation",
+        response_model=list[PayloadValidationIssue],
+        deprecated=True,
+    )
+    def get_legacy_validation(
+        job_id: str,
+        request: Request,
+    ) -> list[PayloadValidationIssue]:
+        """通过旧路径读取当前 v2 校验结果。"""
+        return _read_validation(job_id, request)
 
     return router

@@ -11,6 +11,7 @@ from auto_listing.web.security import ApiKeyMiddleware, SecurityHeadersMiddlewar
 from auto_listing.web.task_v2_routes import (
     PayloadPreparationProtocol,
     PublishWorkflowProtocol,
+    create_task_compatibility_router,
     create_task_v2_router,
 )
 from auto_listing.web.workflow_routes import (
@@ -62,6 +63,7 @@ def create_app(
     app.include_router(create_workflow_router())
     app.include_router(create_jushuitan_workflow_router())
     app.include_router(create_logistics_workflow_router())
+    app.include_router(create_task_compatibility_router())
     app.include_router(create_task_v2_router())
     app.add_middleware(SecurityHeadersMiddleware)
     if api_key:
