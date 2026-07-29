@@ -47,6 +47,7 @@ def assemble_attribute_result_v2(
         _build_sku(sku, sale_properties, pricing.mode, attribute_result)
         for sku in attribute_result.sku_table
     ]
+    skus, sale_properties = _bind_sku_images(skus, sale_properties, image_groups)
     trade, logistics = _build_dynamic_values(attribute_result, operations_profile)
     return create_product_draft(
         job_id,
@@ -374,3 +375,66 @@ def _build_dynamic_values(
     for key in logistics:
         trade.pop(key, None)
     return trade, logistics
+
+
+def _bind_sku_images(
+    skus: list[DraftSku],
+    sale_properties: dict[str, DraftSaleProperty],
+    images: ImageGroups,
+) -> tuple[list[DraftSku], dict[str, DraftSaleProperty]]:
+    """按 sku_code 或 image_binding_key 精确绑定 SKU 图及销售属性图。"""
+    bindings = images.sku_image_bindings
+    image_by_index: dict[int, str]
+    if not bindings:
+        if len(skus) == 1 and len(images.sku_images) == 1:
+            image_by_index = {0: images.sku_images[0]}
+        else:
+            raise DraftValidationError(["多 SKU 图片缺少 sku_code 或绑定键，无法精确绑定"])
+    else:
+        if set(bindings.values()) != set(images.sku_images):
+            raise DraftValidationError(["存在未携带精确绑定键的 SKU 图片"])
+        identities: dict[str, list[int]] = {}
+        for index, sku in enumerate(skus):
+            for identity in {sku.sku_code, sku.image_binding_key} - {""}:
+                identities.setdefault(identity, []).append(index)
+        image_by_index = {}
+        for binding_key, image_url in bindings.items():
+            matched = identities.get(binding_key, [])
+            if len(matched) != 1:
+                raise DraftValidationError([f"SKU 图片绑定键无法唯一匹配：{binding_key}"])
+            index = matched[0]
+            if index in image_by_index:
+                raise DraftValidationError([f"SKU {skus[index].sku_code} 匹配到多张图片"])
+            image_by_index[index] = image_url
+        if len(image_by_index) != len(skus):
+            missing = [
+                sku.sku_code for index, sku in enumerate(skus) if index not in image_by_index
+            ]
+            raise DraftValidationError([f"以下 SKU 缺少精确绑定图片：{', '.join(missing)}"])
+
+    updated_skus = [
+        sku.model_copy(update={"image_url": image_by_index[index]})
+        for index, sku in enumerate(skus)
+    ]
+    value_images: dict[tuple[str, str], str] = {}
+    for sku in updated_skus:
+        assert sku.image_url is not None
+        for name, value in sku.sale_values.items():
+            prop = sale_properties[name]
+            if not prop.support_img:
+                continue
+            value_key = (name, str(value))
+            existing = value_images.get(value_key)
+            if existing is not None and existing != sku.image_url:
+                raise DraftValidationError([f"销售属性“{prop.label}”的同一值匹配到多张 SKU 图"])
+            value_images[value_key] = sku.image_url
+    updated_properties: dict[str, DraftSaleProperty] = {}
+    for name, prop in sale_properties.items():
+        values = [
+            item.model_copy(update={"image_url": value_images.get((name, str(item.value)))})
+            for item in prop.values
+        ]
+        if prop.support_img and any(item.image_url is None for item in values):
+            raise DraftValidationError([f"销售属性“{prop.label}”存在未绑定图片的值"])
+        updated_properties[name] = prop.model_copy(update={"values": values})
+    return updated_skus, updated_properties

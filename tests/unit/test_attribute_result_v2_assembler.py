@@ -133,16 +133,24 @@ def _profile() -> EffectiveOperationsProfile:
 
 def _images() -> ImageGroups:
     """创建覆盖三类图片的规范化结果。"""
+    sku_bindings = {
+        f"ADXPC-00{index}": f"https://example.com/sku-{index}.jpg" for index in range(1, 5)
+    }
     return ImageGroups(
         image_urls=[
             "https://example.com/main.jpg",
             "https://example.com/detail.jpg",
-            "https://example.com/sku-1.jpg",
+            *sku_bindings.values(),
         ],
-        image_urls_id=["主图1", "详情图1", "SKU图1"],
+        image_urls_id=[
+            "主图1",
+            "详情图1",
+            *[f"SKU图:{key}" for key in sku_bindings],
+        ],
         main_images=["https://example.com/main.jpg"],
         detail_images=["https://example.com/detail.jpg"],
-        sku_images=["https://example.com/sku-1.jpg"],
+        sku_images=list(sku_bindings.values()),
+        sku_image_bindings=sku_bindings,
     )
 
 
@@ -221,3 +229,36 @@ def test_preflight_quantity_body_uses_price_range_without_sku_table() -> None:
         "pricerange_price": "0.9000",
     }
     assert values["totalSales"] == 4000
+
+
+def test_binds_sku_images_by_code_and_sale_value() -> None:
+    """每个 SKU 及其支持图片的销售属性值应绑定同一精确图片。"""
+    draft = _assemble()
+
+    assert draft.skus[0].image_url == "https://example.com/sku-1.jpg"
+    assert draft.sale_properties["p-1234"].values[0].image_url == "https://example.com/sku-1.jpg"
+
+
+def test_rejects_generic_sku_labels_for_multiple_skus() -> None:
+    """多 SKU 只有普通序号标签时禁止按数组顺序猜测。"""
+    result = _result()
+    generic = ImageGroups(
+        image_urls=[
+            "https://example.com/main.jpg",
+            "https://example.com/sku-1.jpg",
+        ],
+        image_urls_id=["主图1", "SKU图1"],
+        main_images=["https://example.com/main.jpg"],
+        detail_images=[],
+        sku_images=["https://example.com/sku-1.jpg"],
+    )
+
+    with pytest.raises(DraftValidationError, match="精确绑定"):
+        assemble_attribute_result_v2(
+            result,
+            _schema(result),
+            TitleResult(raw_text="标题", candidates=["标题"]),
+            generic,
+            _profile(),
+            job_id="TASK-1",
+        )
