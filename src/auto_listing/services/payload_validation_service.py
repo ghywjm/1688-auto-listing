@@ -1,6 +1,9 @@
 """对最终 1688 发布参数执行主图和敏感数据等本地阻断校验。"""
 
+import re
 from collections.abc import Mapping, Sequence
+from decimal import Decimal, InvalidOperation
+from urllib.parse import urlparse
 
 from auto_listing.domain.marketplace import NormalizedSchema
 from auto_listing.domain.payload import PayloadValidationIssue, PublishPayload
@@ -39,6 +42,9 @@ def validate_payload(
         )
     if schema is not None:
         issues.extend(_validate_schema_components(form_values, schema, raw_schema))
+    issues.extend(_validate_pricing_mode(form_values))
+    issues.extend(_validate_album_image_urls(form_values))
+    issues.extend(_validate_present_official_logistics(form_values))
     issues.extend(_validate_custom_sale_references(form_values))
     if _contains_sensitive_value(payload.model_dump(mode="json")):
         issues.append(
@@ -110,7 +116,7 @@ def _validate_schema_components(
                         message=f"“{component.label}”的值不在实时 Schema 选项中",
                     )
                 )
-        if component.ui_type == "cbu_official_logistics" and form_values.get("skuTable"):
+        if component.ui_type == "cbu_official_logistics":
             sku_info = value.get("skuInfo") if isinstance(value, Mapping) else None
             if not isinstance(sku_info, list) or not sku_info:
                 issues.append(
@@ -129,6 +135,175 @@ def _validate_schema_components(
                     )
                 )
     return issues
+
+
+def _validate_pricing_mode(
+    form_values: Mapping[str, object],
+) -> list[PayloadValidationIssue]:
+    """校验报价方式、规格表和数量阶梯严格互斥。"""
+    raw_mode = form_values.get("quotationType")
+    mode = raw_mode.get("value") if isinstance(raw_mode, Mapping) else raw_mode
+    if mode not in {1, 2}:
+        if not any(key in form_values for key in ("skuTable", "priceRange")):
+            return []
+        return [
+            PayloadValidationIssue(
+                code="QUOTATION_TYPE_INVALID",
+                field="data_body.formValues.quotationType",
+                message="报价方式必须明确为按规格或按数量报价",
+            )
+        ]
+    issues: list[PayloadValidationIssue] = []
+    if mode == 1:
+        if "priceRange" in form_values:
+            issues.append(
+                PayloadValidationIssue(
+                    code="SPEC_PRICE_RANGE_FORBIDDEN",
+                    field="data_body.formValues.priceRange",
+                    message="按规格报价不能提交 priceRange",
+                )
+            )
+        if not isinstance(form_values.get("skuTable"), list) or not form_values.get("skuTable"):
+            issues.append(
+                PayloadValidationIssue(
+                    code="SPEC_SKU_TABLE_REQUIRED",
+                    field="data_body.formValues.skuTable",
+                    message="按规格报价必须提交非空 skuTable",
+                )
+            )
+        return issues
+    if "skuTable" in form_values:
+        issues.append(
+            PayloadValidationIssue(
+                code="QUANTITY_SKU_TABLE_FORBIDDEN",
+                field="data_body.formValues.skuTable",
+                message="按数量报价不得提交 skuTable",
+            )
+        )
+    if not _valid_price_ranges(form_values.get("priceRange")):
+        issues.append(
+            PayloadValidationIssue(
+                code="PRICE_RANGE_INVALID",
+                field="data_body.formValues.priceRange",
+                message="数量报价区间必须非空、起订量递增且单价为正且不升高",
+            )
+        )
+    total_sales = form_values.get("totalSales")
+    if not isinstance(total_sales, int) or isinstance(total_sales, bool) or total_sales < 0:
+        issues.append(
+            PayloadValidationIssue(
+                code="TOTAL_SALES_INVALID",
+                field="data_body.formValues.totalSales",
+                message="数量报价必须提交非负整数总库存",
+            )
+        )
+    return issues
+
+
+def _valid_price_ranges(value: object) -> bool:
+    """判断数量报价区间是否满足起订量和单价单调性。"""
+    if not isinstance(value, list) or not value:
+        return False
+    previous_begin = 0
+    previous_price: Decimal | None = None
+    for item in value:
+        if not isinstance(item, Mapping):
+            return False
+        begin = item.get("pricerange_beginAmount")
+        if not isinstance(begin, int) or isinstance(begin, bool) or begin <= previous_begin:
+            return False
+        try:
+            price = Decimal(str(item.get("pricerange_price")))
+        except (InvalidOperation, ValueError):
+            return False
+        if price <= 0 or (previous_price is not None and price > previous_price):
+            return False
+        previous_begin = begin
+        previous_price = price
+    return True
+
+
+def _validate_album_image_urls(
+    form_values: Mapping[str, object],
+) -> list[PayloadValidationIssue]:
+    """确保最终 Payload 中的全部图片来自 1688 正式域名或相册路径。"""
+    urls: list[str] = []
+    primary = form_values.get("primaryPicture")
+    image_list = primary.get("imageList") if isinstance(primary, Mapping) else None
+    if isinstance(image_list, list):
+        urls.extend(str(item.get("url") or "") for item in image_list if isinstance(item, Mapping))
+    sale_prop = form_values.get("saleProp")
+    if isinstance(sale_prop, Mapping):
+        for values in sale_prop.values():
+            if isinstance(values, list):
+                urls.extend(
+                    str(item.get("imgUrl") or "")
+                    for item in values
+                    if isinstance(item, Mapping) and item.get("imgUrl")
+                )
+    description = form_values.get("description")
+    details = description.get("detailList") if isinstance(description, Mapping) else None
+    if isinstance(details, list):
+        for item in details:
+            if isinstance(item, Mapping):
+                urls.extend(
+                    re.findall(
+                        r"""<img[^>]+src=["']([^"']+)["']""",
+                        str(item.get("content") or ""),
+                        flags=re.IGNORECASE,
+                    )
+                )
+    if any(not _is_1688_image_url(url) for url in urls):
+        return [
+            PayloadValidationIssue(
+                code="IMAGE_URL_INVALID",
+                field="data_body.formValues",
+                message="最终图片必须使用 1688 相册返回的正式 URL",
+            )
+        ]
+    return []
+
+
+def _is_1688_image_url(url: str) -> bool:
+    """识别 1688 相册相对路径和阿里图片正式域名。"""
+    if url.startswith("img/ibank/"):
+        return True
+    normalized = f"https:{url}" if url.startswith("//") else url
+    parsed = urlparse(normalized)
+    hostname = (parsed.hostname or "").lower()
+    return parsed.scheme in {"http", "https"} and (
+        hostname.endswith(".alicdn.com")
+        or hostname == "alicdn.com"
+        or hostname.endswith(".1688.com")
+        or hostname == "1688.com"
+    )
+
+
+def _validate_present_official_logistics(
+    form_values: Mapping[str, object],
+) -> list[PayloadValidationIssue]:
+    """当 Payload 已含官方物流时校验每行 SKU 最终打包重尺。"""
+    value = form_values.get("officialLogistics")
+    if value is None:
+        return []
+    sku_info = value.get("skuInfo") if isinstance(value, Mapping) else None
+    if not isinstance(sku_info, list) or not sku_info:
+        return [
+            PayloadValidationIssue(
+                code="OFFICIAL_LOGISTICS_REQUIRED",
+                field="data_body.formValues.officialLogistics.skuInfo",
+                message="官方物流必须包含逐 SKU 最终打包重尺",
+            )
+        ]
+    if any(_has_invalid_measurements(item) for item in sku_info):
+        return [
+            PayloadValidationIssue(
+                code="OFFICIAL_LOGISTICS_INVALID",
+                field="data_body.formValues.officialLogistics.skuInfo",
+                message="逐 SKU 重量和长宽高必须全部为正数",
+            )
+        ]
+    return []
 
 
 def _has_invalid_measurements(item: object) -> bool:

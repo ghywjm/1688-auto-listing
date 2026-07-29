@@ -1,17 +1,21 @@
 """验证内部商品草稿到 1688 新版商品发布参数的映射。"""
 
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from auto_listing.domain.draft import (
     DraftAttribute,
     DraftCategory,
     DraftImages,
+    DraftPricing,
+    DraftPricingMode,
     DraftSaleProperty,
     DraftSaleValue,
     DraftSku,
     ProductDraft,
 )
 from auto_listing.domain.marketplace import NormalizedSchema, SchemaOption
+from auto_listing.domain.operations import QuantityPriceRange
 from auto_listing.domain.payload import (
     ImageRole,
     UploadPlan,
@@ -138,6 +142,7 @@ def test_build_payload_maps_uploaded_main_detail_and_sku_images() -> None:
     assert form_values["saleProp"]["p-2"][0]["value"] == -1
     assert form_values["saleProp"]["p-2"][0]["custom"] is True
     assert form_values["skuTable"][0]["sku_props"][0]["value"] == -1
+    assert "priceRange" not in form_values
     assert payload.data_body["global"]["systemParam"]["catId"] == 1001
 
 
@@ -189,6 +194,16 @@ def test_build_payload_maps_live_schema_terms_and_checkbox_values() -> None:
             "发货地址": "浙江省 金华市 义乌市",
             "运费": "普通产品代发包邮",
         },
+        pricing=DraftPricing(
+            mode=DraftPricingMode.QUANTITY,
+            quantity_ranges=[
+                QuantityPriceRange(
+                    begin_amount=1,
+                    unit_price=Decimal("10.0000"),
+                )
+            ],
+            total_sales=0,
+        ),
         confirmed=True,
         created_at=now,
         updated_at=now,
@@ -387,3 +402,75 @@ def test_dynamic_components_skip_ui_only_and_empty_components() -> None:
     }
 
     assert _build_dynamic_components(draft, schema, raw_schema) == {"supplyType": {"value": 1}}
+
+
+def test_quantity_payload_uses_price_range_and_per_sku_packaged_measurements() -> None:
+    """数量报价应排除 skuTable，并逐 SKU 提交各自最终打包重尺。"""
+    from tests.unit.test_attribute_result_v2_assembler import (
+        _assemble,
+        _result,
+        _schema,
+    )
+
+    draft = _assemble()
+    second = draft.skus[1].model_copy(
+        update={
+            "weight_g": 35,
+            "length_cm": 12,
+            "width_cm": 2,
+            "height_cm": 1.8,
+        }
+    )
+    draft = draft.model_copy(update={"skus": [draft.skus[0], second, *draft.skus[2:]]})
+    urls = [
+        *draft.images.main_images,
+        *draft.images.detail_images,
+        *draft.images.sku_images,
+    ]
+    roles = [
+        *([ImageRole.MAIN] * len(draft.images.main_images)),
+        *([ImageRole.DETAIL] * len(draft.images.detail_images)),
+        *([ImageRole.SKU] * len(draft.images.sku_images)),
+    ]
+    entries = [
+        UploadPlanEntry(
+            role=role,
+            position=index,
+            source_url=url,
+            sha256=f"{index + 1:064x}",
+            size_bytes=1,
+            media_type="image/jpeg",
+        )
+        for index, (url, role) in enumerate(zip(urls, roles, strict=True))
+    ]
+    references = {
+        entry.sha256: UploadedImageReference(
+            sha256=entry.sha256,
+            image_id=str(index),
+            image_url=f"img/ibank/{index}.jpg",
+        )
+        for index, entry in enumerate(entries, start=1)
+    }
+
+    payload = build_publish_payload(
+        draft,
+        _schema(_result()),
+        UploadPlan(job_id=draft.job_id, entries=entries),
+        references,
+    )
+
+    form = payload.data_body["formValues"]
+    assert "skuTable" not in form
+    assert form["quotationType"] == {"value": 2}
+    assert form["priceRange"] == [
+        {"pricerange_beginAmount": 1, "pricerange_price": "0.9000"},
+        {"pricerange_beginAmount": 100, "pricerange_price": "0.8200"},
+    ]
+    assert form["totalSales"] == 4000
+    sku_info = form["officialLogistics"]["skuInfo"]
+    assert sku_info[0]["weight"] == 27
+    assert sku_info[0]["length"] == 10.7
+    assert sku_info[1]["weight"] == 35
+    assert sku_info[1]["length"] == 12
+    assert form["weight"] == 0.035
+    assert form["volume"] == {"length": 12, "width": 2, "height": 1.8}

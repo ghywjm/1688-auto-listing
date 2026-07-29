@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from auto_listing.adapters.alibaba_listing_mapper import AlibabaListingMapper
-from auto_listing.domain.draft import DraftCategory, DraftImages, ProductDraft
+from auto_listing.domain.draft import DraftCategory, DraftImages, DraftSku, ProductDraft
 from auto_listing.domain.errors import PayloadValidationError
 from auto_listing.domain.payload import (
     PreparedPayloadManifest,
@@ -39,6 +39,15 @@ class FakeDraftReader:
                 image_urls_id=["1", "0", "0"],
                 main_images=["https://93.184.216.34/main.jpg"],
             ),
+            skus=[
+                DraftSku(
+                    combination_key="default",
+                    sale_values={},
+                    price="10.0000",
+                    stock=1,
+                    sku_code="CUP-1",
+                )
+            ],
             confirmed=True,
             created_at=now,
             updated_at=now,
