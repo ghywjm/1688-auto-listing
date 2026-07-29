@@ -13,6 +13,9 @@ coverage.xml
 .idea/
 .vscode/
 .worktrees/
+node_modules
+.spreadsheet-preview/
+*.inspect.ndjson
 logs/
 output/*
 !output/.gitkeep

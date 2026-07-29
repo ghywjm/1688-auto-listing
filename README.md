@@ -1,17 +1,18 @@
 # 1688 商品自动上架服务
 
-本项目通过百炼生成标题、通过 Coze 处理商品图片，再由版本化属性工作流生成商品草稿，
-使用 1688 实时 Schema 校验和组装发布参数，并在显式确认后执行正式发布。任务状态保存
-在 SQLite，远程工作流 ID 和规范化结果按任务隔离保存；不再依赖 YAML、人工编辑等待或
-本地审核页面。
+本项目并行调用百炼标题应用、Coze 图片工作流和百炼属性应用，在三路结果全部完成后读取
+运营 Excel，使用最新 1688 Schema 合并商品草稿。图片上传到 1688 相册后，系统会携带正式
+图片 URL 再次调用 `getSubSchema`，只有最终 Schema 稳定且 Payload 校验通过才允许发布。
+任务状态保存在 SQLite，远程工作流 ID、运营快照和规范化结果按任务隔离保存。
 
 ## 环境要求
 
 - Python 3.11+
-- 可访问的属性工作流 HTTP 端点
-- 生成标题时需要百炼 API Key 与应用 ID
+- 标题百炼应用的 API Key 与应用 ID
+- 属性百炼应用的独立 API Key 与应用 ID
 - 处理图片时需要 Coze Access Token 与 Workflow ID
 - 需要查询 Schema、上传图片或发布时，配置完整的 1688 开放平台凭证
+- 运营维护的 `config/operations.xlsx`
 - 可选：聚水潭开放平台凭证
 
 安装开发环境：
@@ -25,12 +26,13 @@ cp .env.example .env
 
 ```dotenv
 AUTO_LISTING_API_KEY=replace-me
-AUTO_LISTING_ATTRIBUTE_WORKFLOW_URL=https://workflow.example.com/attributes
-ATTRIBUTE_WORKFLOW_API_KEY=
 BAILIAN_API_KEY=
 BAILIAN_APP_ID=
+BAILIAN_ATTRIBUTE_API_KEY=
+BAILIAN_ATTRIBUTE_APP_ID=
 COZE_ACCESS_TOKEN=
 COZE_WORKFLOW_ID=
+AUTO_LISTING_OPERATIONS_WORKBOOK=config/operations.xlsx
 AUTO_LISTING_INPUT_DIR=inputs
 ```
 
@@ -69,13 +71,15 @@ Content-Type: application/json
 {"task_id":"JOB-001"}
 ```
 
-标题和图片工作流保持原有异步接口，提交后按业务调度频率查询一次状态：
+三个工作流都使用异步提交/单次刷新模式。服务端请求内不睡眠轮询：
 
 ```text
 POST /api/jobs/JOB-001/workflows/title/submit
 POST /api/jobs/JOB-001/workflows/title/refresh
 POST /api/jobs/JOB-001/workflows/images/submit
 POST /api/jobs/JOB-001/workflows/images/refresh
+POST /api/v2/tasks/JOB-001/workflows/attributes/submit
+POST /api/v2/tasks/JOB-001/workflows/attributes/refresh
 ```
 
 如果图片位于服务端项目内的输入目录，可让服务自动扫描文件；调用方只传相对于
@@ -89,10 +93,10 @@ POST /api/v2/tasks/JOB-001/workflows/images/submit-from-directory
 百炼主图只在请求内存中编码为 Base64 Data URL，不上传 1688 相册，也不会把 Base64
 写入任务产物。Coze 继续通过官方文件接口上传目录图片。
 
-两条分支完成后继续调用：
+三条分支都返回 `COMPLETED` 且完成规范化后继续调用：
 
 ```text
-POST /api/v2/tasks/JOB-001/attribute-workflow/run
+POST /api/v2/tasks/JOB-001/assemble-draft
 POST /api/v2/tasks/JOB-001/prepare-payload
 POST /api/v2/tasks/JOB-001/publish
 GET  /api/v2/tasks/JOB-001
@@ -111,13 +115,33 @@ GET  /api/jobs/JOB-001/payload
 GET  /api/jobs/JOB-001/validation
 ```
 
-百炼标题和 Coze 图片可以独立启用。只要某个分支已经配置，属性流水线就要求该分支完成，
-不会静默退化为商品名或占位图片。Coze 本地输入目录结构、请求字段和状态恢复规则见
+V2 草稿汇合只有在标题、图片、属性和 1688 凭证全部装配时启用；任何分支缺失都不会静默
+退化为商品名、占位图片或旧同步属性端点。Coze 本地输入目录结构、请求字段和状态恢复规则见
 [标题与图片工作流](docs/ai-workflows.md)。
 
-属性接口请求体必须严格符合
-[`AttributeWorkflowInputV1`](src/auto_listing/application/contracts.py)，外部端点响应必须严格
-符合 `AttributeWorkflowOutputV1`。输入、输出或 Schema 摘要不一致时流程会阻断，不猜测字段。
+属性开始节点输入必须严格符合 `AttributeWorkflowTaskInputV2`，百炼 Responses API 的
+`output_text` 必须是单一 JSON 对象并符合 `AttributeWorkflowOutputV2`。详情见
+[属性工作流 V2 接入](docs/attribute-workflow-v2.md)。
+
+## 运营 Excel
+
+`AUTO_LISTING_OPERATIONS_WORKBOOK` 指向一份固定三表工作簿：
+
+- `pricing_rules`：数量报价阶梯，数量递增时单价不得上升；
+- `logistics_profiles`：发货地址、运费类型和运费模板；
+- `common_defaults`：计量单位、起订量、库存扣减等通用交易值。
+
+可复制 [运营配置模板](config/operations.template.xlsx) 为 `config/operations.xlsx` 后填写；如需
+重新生成模板，运行 `node scripts/build_operations_template.mjs`。
+
+表头必须完全匹配，未知列会阻断。运营表不允许保存重量、长度、宽度或高度；这些值始终来自
+属性结果 `sku_table`，并被解释为每个 SKU 最终打包后的发货件重尺。匹配成功后会锁定工作簿
+SHA-256 和有效 profile，同一任务恢复时不采用后来修改的 Excel。
+
+报价方式只认属性结果中的 `quotation_type.value`：
+
+- `1` 按规格报价：最终提交 `skuTable`，不提交 `priceRange`；
+- `2` 按数量报价：最终提交运营 `priceRange` 和 `totalSales`，不提交 `skuTable`。
 
 `prepare-payload` 会在任务级临时目录中下载远程图片，完成上传计划和相册写入后立即释放；
 最终发布必须提供与任务绑定的确认词：
@@ -126,8 +150,9 @@ GET  /api/jobs/JOB-001/validation
 {"confirmation":"PUBLISH-JOB-001"}
 ```
 
-该调用会执行真实的 1688 商品写入。发布前会校验草稿 revision、Schema hash 和 Payload
-SHA-256；远程结果不确定时任务进入 `PUBLISH_UNKNOWN`，禁止自动重试。
+该调用会执行真实的 1688 商品写入。发布前会校验草稿 revision、图片绑定后的最终 Schema
+hash、运营工作簿 SHA-256 和 Payload SHA-256；远程结果不确定时任务进入
+`PUBLISH_UNKNOWN`，禁止自动重试。
 
 ## 无状态工作流辅助接口
 
@@ -181,5 +206,5 @@ pytest --cov=auto_listing --cov-report=term-missing --cov-fail-under=80
 - [v2 架构与依赖规则](docs/architecture-v2.md)
 - [从旧版迁移到 v2](docs/migration-v2.md)
 - [百炼标题与 Coze 图片工作流](docs/ai-workflows.md)
-- [属性工作流 v1 接入](docs/attribute-workflow-v1.md)
+- [属性工作流 V2 接入](docs/attribute-workflow-v2.md)
 - [任务与中间产物保留策略](docs/retention-policy.md)

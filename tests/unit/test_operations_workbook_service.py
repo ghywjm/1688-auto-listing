@@ -190,3 +190,18 @@ def test_rejects_unknown_workbook_column(tmp_path: Path) -> None:
 
     with pytest.raises(WorkflowInputError, match="列名"):
         _resolve(path)
+
+
+def test_repository_operations_template_matches_parser_contract() -> None:
+    """仓库交付的运营模板必须能被正式解析器直接读取。"""
+    template = Path(__file__).parents[2] / "config/operations.template.xlsx"
+
+    profile = OperationsProfileResolver().resolve(
+        template,
+        category_id=1033061,
+        style_codes={"按动橡皮擦"},
+        explicit_profile_id=None,
+    )
+
+    assert profile.pricing.rule_id == "ERASER-01"
+    assert profile.logistics.freight_template_id == 11864709
