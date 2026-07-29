@@ -1,7 +1,7 @@
 # 属性工作流 V2 异步接入与草稿补全设计
 
 - 日期：2026-07-29
-- 状态：已确认
+- 状态：已确认（第二次修订）
 - 范围：属性工作流异步调用、三路结果合并、运营配置补全、动态 Schema 收敛
 
 ## 1. 背景
@@ -58,24 +58,29 @@ Responses API 返回结果。
                        ↓
         合并标题、图片、属性、SKU 和运营配置
                        ↓
-             构造临时 1688 dataBody
-                       ↓
-       getSubSchema → 合并/重载 → 再补全，最多三轮
+       初步 getSubSchema，发现动态报价和物流字段
                        ↓
                    DRAFT_READY
                        ↓
-              上传图片并生成最终 Payload
+           上传图片并绑定正式 1688 URL
+                       ↓
+      最终 getSubSchema → 合并/重载，最多三轮
+                       ↓
+       按最终动态 Schema 生成并校验 Payload
+                       ↓
+               READY_FOR_PUBLISH
                        ↓
               显式确认后执行正式发布
 ```
 
-系统按职责拆为五个应用组件：
+系统按职责拆为六个应用组件：
 
 1. `AttributeWorkflowOrchestrator`：提交、刷新和恢复百炼属性任务。
 2. `AttributeWorkflowV2Normalizer`：把 Responses API 的文本结果严格解析为 V2 结果。
 3. `OperationsProfileResolver`：读取、匹配、验证并锁定运营配置。
 4. `DraftEnrichmentService`：合并三条工作流结果和运营配置。
-5. `DynamicSchemaResolver`：获取完整 Schema 并驱动 `getSubSchema` 收敛。
+5. `DynamicSchemaResolver`：执行上传前的动态字段发现和上传后的最终 Schema 收敛。
+6. `AssetBoundPayloadPreparer`：上传图片、绑定正式 1688 URL，并使用最终 Schema 生成 Payload。
 
 ## 5. 百炼异步调用
 
@@ -173,8 +178,9 @@ POST /api/v2/tasks/{task_id}/assemble-draft
 
 - `submit` 返回统一 `RemoteRunResult`。
 - `refresh` 返回一次查询结果；完成时保存原始响应并执行 V2 规范化。
-- `assemble-draft` 只进行本地合并、1688 只读查询和动态 Schema 收敛，不上传图片、不发布商品。
+- `assemble-draft` 只进行本地合并、1688 只读查询和上传前动态字段预检，不上传图片、不发布商品。
 - `assemble-draft` 为幂等操作；相同输入和配置返回同一草稿。
+- 既有 `prepare-payload` 负责图片上传、正式 URL 绑定、最终 `getSubSchema` 和 Payload 生成。
 
 现有同步路径 `/api/v2/tasks/{task_id}/attribute-workflow/run` 被上述三步替代，不保留同步远程调用
 语义。
@@ -352,6 +358,7 @@ operations/effective_profile.v1.json
 
 - 使用工作流生成的逐 SKU 销售价。
 - 每个真实 SKU 必须有价格、库存和货号。
+- 最终动态 Schema 允许时提交 `skuTable`。
 - 不提交 `priceRange`。
 - `reference_price` 和 `cost_price` 只用于审计或下限校验，不自动转换为销售价。
 
@@ -361,9 +368,11 @@ operations/effective_profile.v1.json
 
 当值为 `2`：
 
-- 保留 SKU 规格、库存和货号。
+- 在内部草稿中保留 SKU 规格、库存、货号、图片绑定和件重尺。
 - 从 `pricing_rules` 读取数量阶梯。
 - 生成 1688 `priceRange`。
+- 最终 Payload 不得包含 `formValues.skuTable`。
+- 总库存只写入最终动态 Schema 明确要求的组件，例如 `totalSales`。
 - 不要求属性结果提供 `sku_prices`。
 
 每个阶梯映射为：
@@ -375,7 +384,11 @@ operations/effective_profile.v1.json
 }
 ```
 
-只提交可写字段，不提交只读的操作列和预览列。
+只提交可写字段，不提交只读的操作列和预览列。`sku_table` 在数量报价模式下只是内部业务明细，
+可以继续供 SKU 图片、库存核对和逐 SKU 物流使用，但不能映射成正式 1688 `skuTable`。
+
+若最终动态 Schema 启用 `totalSales`，其值优先采用属性工作流 `component_values.totalSales`，
+并要求它等于 `inventory_values.sku_inventory` 中全部真实 SKU 库存之和；不一致时阻断。
 
 价格规则必须满足：
 
@@ -416,9 +429,11 @@ operations/effective_profile.v1.json
 SKU。若所有 SKU 件重尺相同，顶层重量和体积使用共同值；若不同且最新 Schema 要求顶层摘要，
 采用每项最大值并记录 `summary_policy="max_per_dimension"`，同时仍保留逐 SKU 精确值。
 
-## 14. 动态 Schema 收敛
+## 14. 两阶段动态 Schema 处理
 
-`DynamicSchemaResolver` 执行以下固定流程：
+### 14.1 上传前预检
+
+`assemble-draft` 执行上传前预检：
 
 1. 使用属性结果的 `category_id + scene` 调用完整 `getSchema`。
 2. 计算完整原始 Schema 的规范化 SHA-256。
@@ -426,28 +441,50 @@ SKU。若所有 SKU 件重尺相同，顶层重量和体积使用共同值；若
 4. 合并标题、图片源地址、报价、库存、交易和物流字段。
 5. 使用运费模板查询结果补全 Schema 未携带的模板选项。
 6. 构造临时 `dataBody`。
-7. 调用 `getSubSchema`。
+7. 调用一次初步 `getSubSchema`，发现报价方式触发的 `priceRange` 或 `skuTable` 以及物流动态字段。
 8. 将增量结果合并到当前 Schema；若 `reload=true`，重新调用完整 `getSchema`。
-9. 根据新 Schema 补充新出现的运营字段并重新构造 `dataBody`。
-10. 当连续两轮完整 Schema hash 相同后停止；最多执行三轮。
+9. 根据初步 Schema 补全运营字段并执行非资产校验。
 
-三轮后仍不稳定时阻断。最新 Schema 中任何可见、可写且必填的组件为空时阻断。Schema 返回的
-只读或不可见组件不提交。
+上传前预检的目的只是尽早发现价格、配置和非资产字段错误，避免无效任务上传图片。预检 Schema
+和预检 hash 不能作为最终发布依据。
 
-图片结果在 Schema 收敛前合并到草稿，但实际上传 1688 相册发生在草稿通过最终校验之后，避免
-为无效草稿创建无用远程图片。
+### 14.2 图片绑定后的最终收敛
+
+任务进入 `ASSET_PREPARING` 后执行权威的最终收敛：
+
+1. 把主图、详情图和 SKU 图上传到 1688 相册，并保存可恢复的正式图片引用。
+2. 将草稿中的外部图片地址全部映射为正式 1688 URL。
+3. 把正式主图 URL 写入 `primaryPicture`。
+4. 把正式详情图 URL 写入 `description`。
+5. 把正式 SKU 图 URL 绑定到销售属性的 `imgUrl`。
+6. 根据报价模式构造候选最终 `dataBody`：
+   - 规格报价提交 `skuTable`，不提交 `priceRange`；
+   - 数量报价提交 `priceRange` 和最终 Schema 要求的总库存组件，不提交 `skuTable`。
+7. 使用包含正式 1688 URL 的候选 `dataBody` 调用最终 `getSubSchema`。
+8. 合并增量结果；若 `reload=true`，重新获取完整 Schema。
+9. 按新的最终 Schema 重新映射同一批正式图片引用和全部业务字段。
+10. 连续两轮完整 Schema hash 相同后停止，最多执行三轮。
+
+三轮后仍不稳定时阻断。最终 Schema 中任何可见、可写且必填的组件为空时阻断。Schema 返回的
+只读、不可见或与当前报价模式互斥的组件不提交。
+
+最终 Payload 只能由图片绑定后的收敛结果生成。即使上传前预检已经稳定，也必须执行至少一次
+包含正式 1688 URL 的最终 `getSubSchema`。
 
 收敛结果保存：
 
 ```text
 schema/base.raw.json
 schema/base.normalized.json
-schema/resolved.raw.json
-schema/resolved.normalized.json
+schema/preflight.raw.json
+schema/preflight.normalized.json
+schema/final.raw.json
+schema/final.normalized.json
 schema/resolution_trace.json
 ```
 
-`resolution_trace.json` 只记录轮次、hash、reload 标志和字段摘要，不保存密钥。
+`resolution_trace.json` 区分 `preflight` 和 `asset_bound_final` 阶段，只记录轮次、hash、
+reload 标志、正式图片引用摘要和字段摘要，不保存密钥或图片二进制。
 
 ## 15. 状态和恢复
 
@@ -470,7 +507,9 @@ CREATED
 - `CONTEXT_READY`：任务商品上下文已锁定。
 - `WORKFLOWS_RUNNING`：标题、图片和属性远程分支至少一个已提交，尚未全部规范化完成。
 - `RESULTS_READY`：三条必需分支全部完成并规范化成功。
-- `DRAFT_READY`：运营配置匹配完成，动态 Schema 已收敛，完整草稿通过校验。
+- `DRAFT_READY`：运营配置匹配完成，上传前 Schema 预检和非资产校验通过。
+- `ASSET_PREPARING`：上传图片、绑定正式 1688 URL，并执行权威的最终 `getSubSchema`。
+- `READY_FOR_PUBLISH`：最终 Schema 已稳定，Payload 和 Manifest 校验通过。
 
 每条远程分支分别保存输入、提交意图、远程 ID、状态、原始响应和规范化结果。重启后只依据这些
 产物恢复，不重新提交已知远程任务。
@@ -490,8 +529,9 @@ CREATED
 - Payload SHA-256；
 - 生成时间。
 
-标题和图片结果已经包含在草稿 revision 中，不再单独绑定。发布前任一摘要不一致都回退到
-`DRAFT_READY` 并重新生成 Payload。
+Manifest 中的 Schema hash 必须来自包含正式 1688 URL 的最终 `getSubSchema` 收敛结果，不能
+使用完整基础 Schema 或上传前预检 hash。标题和图片结果已经包含在草稿 revision 中，不再单独
+绑定。发布前任一摘要不一致都回退到 `DRAFT_READY` 并重新生成 Payload。
 
 正式发布继续要求 `PUBLISH-{task_id}` 确认词。远程写入前保存发布意图；明确拒绝和远程结果未知
 继续分别进入 `PUBLISH_REJECTED` 和 `PUBLISH_UNKNOWN`。
@@ -534,6 +574,9 @@ CREATED
 
 - 规格报价逐 SKU 价格完整。
 - 数量报价生成递增阶梯和 `priceRange`。
+- 数量报价最终 Payload 不包含 `skuTable`。
+- 规格报价最终 Payload 不包含 `priceRange`。
+- 数量报价的 `totalSales` 与真实 SKU 库存合计不一致时阻断。
 - 价格上升、重复数量、缺少首档、匹配多条规则时阻断。
 - Excel 修改不影响已锁定任务。
 - 无 profile 或多 profile 匹配时阻断。
@@ -542,7 +585,10 @@ CREATED
 
 - `getSubSchema` 增量合并。
 - `reload=true` 触发完整 Schema 重载。
-- 三轮不稳定时阻断。
+- 上传前预检不会生成最终 Manifest。
+- 图片上传和正式 URL 绑定后至少调用一次最终 `getSubSchema`。
+- 最终 `getSubSchema` 请求不包含外部临时图片 URL。
+- 最终收敛三轮不稳定时阻断。
 - 运费模板 ID 实时验证。
 - 不同 SKU 使用各自件重尺。
 - 顶层摘要按共同值或 `max_per_dimension` 生成。
@@ -555,9 +601,11 @@ CREATED
 创建任务
 → 三分支异步完成
 → 运营规则匹配
-→ getSubSchema 收敛
+→ 上传前 getSubSchema 预检
 → DRAFT_READY
-→ 图片上传
+→ 图片上传并绑定正式 1688 URL
+→ 最终 getSubSchema 收敛
+→ 最终 Payload 校验
 → READY_FOR_PUBLISH
 ```
 
@@ -579,7 +627,7 @@ CREATED
 3. 实现三路结果屏障、标题图片合并和 SKU 图片确定性绑定。
 4. 实现运营 Excel 解析、确定性匹配、快照和两种报价模式。
 5. 实现逐 SKU 物流映射和运费模板实时验证。
-6. 将动态 Schema 收敛前移到草稿组装阶段，扩展最终 Manifest。
+6. 实现上传前 Schema 预检和图片绑定后的最终 `getSubSchema`，扩展最终 Manifest。
 7. 更新 README、架构文档、环境变量示例和迁移说明。
 8. 运行格式、静态检查、类型检查、全量测试和覆盖率门禁。
 
@@ -589,7 +637,9 @@ CREATED
 - 属性工作流通过百炼官方 Responses API 异步调用。
 - 标题和图片由各自工作流产生，在属性结果完成后合并。
 - 数量报价由运营 Excel 提供，规格报价由属性工作流提供。
+- 数量报价的正式 Payload 提交 `priceRange`，不得提交 `skuTable`；SKU 明细只保留在内部草稿。
 - SKU 重量和长宽高是最终打包件重尺，运营配置不覆盖。
 - 运营配置使用结构化 Excel，不使用自由格式文档。
-- 完整 Schema 由后端重新获取，最终通过 `getSubSchema` 收敛。
+- 完整 Schema 由后端重新获取；图片上传并绑定正式 1688 URL 后，必须再次执行最终
+  `getSubSchema` 收敛。
 - 最终发布绑定草稿 revision、收敛 Schema hash、运营配置 hash 和 Payload hash。
