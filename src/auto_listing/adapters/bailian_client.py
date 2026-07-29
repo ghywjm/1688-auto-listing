@@ -54,7 +54,8 @@ class BailianAsyncClient:
             "GET",
             f"{self._responses_url()}/{quote(normalized_id, safe='')}",
         )
-        return self._parse_result(response)
+        result = self._parse_result(response)
+        return result.model_copy(update={"remote_id": normalized_id})
 
     def _responses_url(self) -> str:
         """构造当前应用的官方 Responses API 地址。"""

@@ -71,6 +71,29 @@ def test_retrieve_normalizes_remote_status(
     assert result.status is expected
 
 
+def test_retrieve_keeps_requested_task_id_when_response_id_changes() -> None:
+    """完成响应 ID 变化时保留查询任务 ID，并保存原始结果 ID。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """模拟百炼以任务 ID 查询、以不同结果 ID 返回完成响应。"""
+        assert request.url.path.endswith("/responses/task-123")
+        return httpx.Response(
+            200,
+            json={
+                "id": "result-456",
+                "status": "completed",
+                "output": [],
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        result = BailianAsyncClient("key", "app", http_client).retrieve("task-123")
+
+    assert result.remote_id == "task-123"
+    assert result.raw_response["id"] == "result-456"
+    assert result.status is RemoteRunStatus.COMPLETED
+
+
 def test_retrieve_extracts_error_and_never_leaks_api_key() -> None:
     """失败消息可以展示，但异常不得泄露 API Key。"""
     response = {
