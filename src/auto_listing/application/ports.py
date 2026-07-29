@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
 
@@ -12,6 +13,7 @@ from auto_listing.application.contracts import (
 from auto_listing.domain.ai_workflows import RemoteRunResult
 from auto_listing.domain.draft import ProductDraft
 from auto_listing.domain.models import JobRecord
+from auto_listing.domain.marketplace import NormalizedSchema
 from auto_listing.domain.payload import (
     PayloadValidationIssue,
     PreparedPayloadManifest,
@@ -267,4 +269,19 @@ class TaskRepository(Protocol):
 
     def list_state_events(self, task_id: str) -> list[TaskStateEvent]:
         """按提交顺序读取状态变化事件。"""
+        ...
+
+
+class ListingMapper(Protocol):
+    """声明平台无关草稿到 1688 发布参数的可替换映射端口。"""
+
+    def map_listing(
+        self,
+        draft: ProductDraft,
+        schema: NormalizedSchema,
+        upload_plan: UploadPlan,
+        references: Mapping[str, UploadedImageReference],
+        raw_schema: Mapping[str, object] | None = None,
+    ) -> PublishPayload:
+        """把已验证草稿和相册引用映射为发布参数。"""
         ...

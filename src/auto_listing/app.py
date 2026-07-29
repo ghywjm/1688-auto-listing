@@ -14,6 +14,7 @@ from auto_listing.adapters.alibaba1688_client import Alibaba1688Client
 from auto_listing.adapters.bailian_client import BailianAsyncClient
 from auto_listing.adapters.coze_client import CozeAsyncClient
 from auto_listing.adapters.jushuitan_client import JushuitanClient
+from auto_listing.adapters.alibaba_listing_mapper import AlibabaListingMapper
 from auto_listing.config import Settings
 from auto_listing.domain.errors import AutoListingError, ExternalConfigurationError
 from auto_listing.domain.job_input import load_job_input
@@ -299,6 +300,7 @@ def build_payload_workflow(
         ArtifactStore(settings.resolved_output_dir),
         UploadStore(settings.resolved_output_dir),
         UploadEventStore(settings.resolved_output_dir),
+        AlibabaListingMapper(),
         Alibaba1688Client(app_key, app_secret, access_token, http_client),
         http_client,
         settings.alibaba_album_name,

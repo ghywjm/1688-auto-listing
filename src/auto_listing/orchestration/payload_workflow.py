@@ -10,6 +10,7 @@ from auto_listing.application.ports import (
     ArtifactRepository,
     DraftWorkflowReader,
     JobStateRepository,
+    ListingMapper,
     SchemaAlbumGateway,
     UploadEventRepository,
     UploadRepository,
@@ -32,7 +33,6 @@ from auto_listing.services.asset_service import (
     build_upload_plan,
     upload_missing_images,
 )
-from auto_listing.services.payload_service import build_publish_payload
 from auto_listing.services.payload_validation_service import validate_payload
 from auto_listing.services.schema_service import merge_sub_schema, parse_schema
 
@@ -47,6 +47,7 @@ class PayloadWorkflow:
         artifact_store: ArtifactRepository,
         upload_store: UploadRepository,
         upload_events: UploadEventRepository,
+        listing_mapper: ListingMapper,
         album_client: SchemaAlbumGateway,
         http_client: httpx.Client,
         album_name: str,
@@ -57,6 +58,7 @@ class PayloadWorkflow:
         self.artifact_store = artifact_store
         self.upload_store = upload_store
         self.upload_events = upload_events
+        self.listing_mapper = listing_mapper
         self.album_client = album_client
         self.http_client = http_client
         self.album_name = album_name
@@ -150,7 +152,13 @@ class PayloadWorkflow:
                 raw_schema, schema = self._refresh_dynamic_schema(
                     draft, raw_schema, schema, plan, references
                 )
-            payload = build_publish_payload(draft, schema, plan, references, raw_schema)
+            payload = self.listing_mapper.map_listing(
+                draft,
+                schema,
+                plan,
+                references,
+                raw_schema,
+            )
             issues = validate_payload(payload, schema=schema, raw_schema=raw_schema)
             self.upload_store.save_validation(job_id, issues)
             if any(issue.severity == "error" for issue in issues):
@@ -194,7 +202,7 @@ class PayloadWorkflow:
             scene=draft.category.scene,
         )
         for _ in range(3):
-            preliminary = build_publish_payload(
+            preliminary = self.listing_mapper.map_listing(
                 draft, current_schema, plan, references, current_raw
             )
             global_values = preliminary.data_body.get("global", {})
@@ -240,7 +248,13 @@ class PayloadWorkflow:
         loader = getattr(self.album_client, "get_freight_templates", None)
         if not callable(loader):
             return raw_schema
-        preliminary = build_publish_payload(draft, schema, plan, references, raw_schema)
+        preliminary = self.listing_mapper.map_listing(
+            draft,
+            schema,
+            plan,
+            references,
+            raw_schema,
+        )
         form_values = preliminary.data_body.get("formValues", {})
         address = form_values.get("cbuSendAddress") if isinstance(form_values, dict) else None
         address_id = address.get("value") if isinstance(address, dict) else None
