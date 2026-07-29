@@ -137,7 +137,13 @@ def _load_task(task_id: str, request: Request) -> ListingTask:
 def _read_payload(task_id: str, request: Request) -> PublishPayload:
     """读取任务已生成的最终发布参数。"""
     _load_task(task_id, request)
-    return _payload_workflow(request).get_payload(task_id)
+    try:
+        return _payload_workflow(request).get_payload(task_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="发布参数尚未生成，请先调用 prepare-payload",
+        ) from exc
 
 
 def _read_validation(

@@ -42,6 +42,22 @@ class FakePayloadWorkflow:
         ]
 
 
+class MissingPayloadWorkflow(FakePayloadWorkflow):
+    """模拟任务存在但尚未生成最终发布参数。"""
+
+    def get_payload(self, task_id: str) -> PublishPayload:
+        """模拟底层固定产物文件尚不存在。"""
+        raise FileNotFoundError(f"{task_id}/publish_payload.json")
+
+
+class EmptyValidationWorkflow(FakePayloadWorkflow):
+    """模拟尚未运行或没有发现问题的校验结果。"""
+
+    def get_validation(self, task_id: str) -> list[PayloadValidationIssue]:
+        """返回与 UploadStore 相同的空列表语义。"""
+        return []
+
+
 class FakePublishWorkflow:
     """返回固定发布结果并保留确认词。"""
 
@@ -133,12 +149,16 @@ def test_v2_publish_routes_report_missing_platform_configuration(tmp_path: Path)
     client.post("/api/v2/tasks", json={"task_id": "TASK-1"})
 
     prepared = client.post("/api/v2/tasks/TASK-1/prepare-payload")
+    payload = client.get("/api/v2/tasks/TASK-1/payload")
+    validation = client.get("/api/v2/tasks/TASK-1/validation")
     published = client.post(
         "/api/v2/tasks/TASK-1/publish",
         json={"confirmation": "PUBLISH-TASK-1"},
     )
 
     assert prepared.status_code == 503
+    assert payload.status_code == 503
+    assert validation.status_code == 503
     assert published.status_code == 503
 
 
@@ -189,3 +209,54 @@ def test_legacy_core_routes_delegate_to_v2_services(tmp_path: Path) -> None:
     assert payload.json() == prepared.json()
     assert validation.status_code == 200
     assert validation.json()[0]["code"] == "TEST"
+
+
+def test_payload_read_reports_unprepared_payload_as_conflict(tmp_path: Path) -> None:
+    """任务存在但 Payload 尚未生成时返回可操作的 409。"""
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    repository.create("TASK-1")
+    client = TestClient(
+        create_app(
+            task_repository=repository,
+            payload_workflow=MissingPayloadWorkflow(),
+        ),
+        raise_server_exceptions=False,
+    )
+
+    response = client.get("/api/v2/tasks/TASK-1/payload")
+
+    assert response.status_code == 409
+    assert "prepare-payload" in response.json()["detail"]
+
+
+def test_payload_reads_require_existing_safe_task_id(tmp_path: Path) -> None:
+    """v2 与兼容路径统一拒绝不存在和不安全的任务标识。"""
+    client = _client(tmp_path, with_publish_workflows=True)
+
+    missing = client.get("/api/v2/tasks/NOT-FOUND/payload")
+    unsafe = client.get("/api/jobs/%2E%2E%5Cescape/validation")
+
+    assert missing.status_code == 404
+    assert "不存在" in missing.json()["detail"]
+    assert unsafe.status_code == 400
+    assert "任务标识" in unsafe.json()["detail"]
+
+
+def test_validation_read_keeps_empty_result_semantics(tmp_path: Path) -> None:
+    """没有校验产物时 v2 与兼容路径都返回空问题列表。"""
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    repository.create("TASK-1")
+    client = TestClient(
+        create_app(
+            task_repository=repository,
+            payload_workflow=EmptyValidationWorkflow(),
+        )
+    )
+
+    current = client.get("/api/v2/tasks/TASK-1/validation")
+    legacy = client.get("/api/jobs/TASK-1/validation")
+
+    assert current.status_code == 200
+    assert current.json() == []
+    assert legacy.status_code == 200
+    assert legacy.json() == []
