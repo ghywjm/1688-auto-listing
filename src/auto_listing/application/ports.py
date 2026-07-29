@@ -12,6 +12,7 @@ from auto_listing.application.contracts import (
     AttributeWorkflowInputV1,
     AttributeWorkflowOutputV1,
 )
+from auto_listing.domain.ai_workflows import RemoteRunResult
 from auto_listing.domain.draft import DraftImages, ProductDraft
 from auto_listing.domain.marketplace import NormalizedSchema
 from auto_listing.domain.payload import (
@@ -185,6 +186,45 @@ class AttributeWorkflowGateway(Protocol):
 
     def execute(self, value: AttributeWorkflowInputV1) -> AttributeWorkflowOutputV1:
         """执行一次属性推理并返回严格 v1 结果。"""
+        ...
+
+
+class BailianGateway(Protocol):
+    """声明百炼标题异步任务的可替换平台端口。"""
+
+    def submit(
+        self,
+        prompt: str,
+        biz_params: dict[str, object],
+    ) -> RemoteRunResult:
+        """提交标题任务。"""
+        ...
+
+    def retrieve(self, task_id: str) -> RemoteRunResult:
+        """查询一次标题任务。"""
+        ...
+
+
+class CozeGateway(Protocol):
+    """声明 Coze 图片上传与异步工作流端口。"""
+
+    def upload_parameters(
+        self,
+        parameters: dict[str, object],
+    ) -> dict[str, object]:
+        """上传本地图片并返回工作流参数。"""
+        ...
+
+    def submit(
+        self,
+        workflow_id: str,
+        parameters: dict[str, object],
+    ) -> RemoteRunResult:
+        """提交图片工作流。"""
+        ...
+
+    def retrieve(self, workflow_id: str, execute_id: str) -> RemoteRunResult:
+        """查询一次图片工作流。"""
         ...
 
 

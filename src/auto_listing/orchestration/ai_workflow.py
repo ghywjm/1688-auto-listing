@@ -1,0 +1,300 @@
+"""编排百炼标题与 Coze 图片任务的幂等提交、查询和断点恢复。"""
+
+from __future__ import annotations
+
+from pydantic import BaseModel
+
+from auto_listing.application.ports import (
+    ArtifactRepository,
+    BailianGateway,
+    CozeGateway,
+    TaskRepository,
+)
+from auto_listing.domain.ai_workflows import (
+    ImageGroups,
+    ImageWorkflowInput,
+    RemoteRunResult,
+    RemoteRunStatus,
+    TitleResult,
+    TitleWorkflowInput,
+)
+from auto_listing.domain.errors import (
+    ExternalConfigurationError,
+    ExternalWorkflowError,
+    WorkflowInputError,
+    WorkflowOutputError,
+)
+from auto_listing.services.image_service import build_coze_parameters, parse_image_groups
+from auto_listing.services.title_service import (
+    build_bailian_biz_params,
+    extract_bailian_output_text,
+    parse_title_candidates,
+)
+
+
+class AiWorkflow:
+    """以任务产物保存两个外部平台的提交意图、远程 ID 和标准结果。"""
+
+    def __init__(
+        self,
+        task_repository: TaskRepository,
+        artifact_store: ArtifactRepository,
+        *,
+        bailian_client: BailianGateway | None = None,
+        coze_client: CozeGateway | None = None,
+        bailian_prompt: str = "根据我输入参数生成标题",
+        coze_workflow_id: str = "",
+    ) -> None:
+        self.task_repository = task_repository
+        self.artifact_store = artifact_store
+        self.bailian_client = bailian_client
+        self.coze_client = coze_client
+        self.bailian_prompt = bailian_prompt
+        self.coze_workflow_id = coze_workflow_id.strip()
+
+    def submit_title(
+        self,
+        job_id: str,
+        value: TitleWorkflowInput,
+    ) -> RemoteRunResult:
+        """幂等提交标题任务，并对未知提交结果采取禁止重发策略。"""
+        self._ensure_task(job_id)
+        self._save_or_verify_input(job_id, "title/input.json", value)
+        existing = self._load_optional_result(job_id, "title/submission.json")
+        if existing is not None:
+            return existing
+        self._reject_unknown_submission(job_id, "title/submission_intent.json", "百炼标题")
+        if self.bailian_client is None:
+            raise ExternalConfigurationError("百炼标题工作流尚未配置")
+        self._write_submission_intent(job_id, "title/submission_intent.json")
+        result = self.bailian_client.submit(
+            self.bailian_prompt,
+            build_bailian_biz_params(value),
+        )
+        self._persist_submission(
+            job_id,
+            "title/submission.json",
+            "title/submission_intent.json",
+            result,
+        )
+        return result
+
+    def refresh_title(self, job_id: str) -> RemoteRunResult:
+        """查询一次百炼任务，完成时保存标题候选。"""
+        self._ensure_task(job_id)
+        completed = self._load_completed_result(
+            job_id,
+            "title/normalized.json",
+            "title/status.json",
+        )
+        if completed is not None:
+            return completed
+        submission = self._require_submission(job_id, "title/submission.json", "百炼标题")
+        if self.bailian_client is None:
+            raise ExternalConfigurationError("百炼标题工作流尚未配置")
+        result = self.bailian_client.retrieve(submission.remote_id)
+        self._verify_remote_id(submission, result, "百炼")
+        self._persist_refresh(job_id, "title", result)
+        if result.status is RemoteRunStatus.COMPLETED:
+            raw_text = extract_bailian_output_text(result.raw_response)
+            normalized = parse_title_candidates(raw_text)
+            self.artifact_store.write_json(
+                job_id,
+                "title/normalized.json",
+                normalized.model_dump(mode="json"),
+            )
+        return result
+
+    def submit_images(
+        self,
+        job_id: str,
+        value: ImageWorkflowInput,
+    ) -> RemoteRunResult:
+        """上传本地图片并幂等提交 Coze 图片工作流。"""
+        self._ensure_task(job_id)
+        self._save_or_verify_input(job_id, "images/input.json", value)
+        existing = self._load_optional_result(job_id, "images/submission.json")
+        if existing is not None:
+            return existing
+        if self.coze_client is None or not self.coze_workflow_id:
+            raise ExternalConfigurationError("Coze 图片工作流尚未配置")
+        uploaded_path = "images/uploaded_parameters.json"
+        if self.artifact_store.exists(job_id, uploaded_path):
+            uploaded = self.artifact_store.read_json(job_id, uploaded_path)
+            if not isinstance(uploaded, dict):
+                raise WorkflowOutputError("Coze 已上传参数快照必须是 JSON 对象")
+        else:
+            uploaded = self.coze_client.upload_parameters(build_coze_parameters(value))
+            self.artifact_store.write_json(job_id, uploaded_path, uploaded)
+        self._reject_unknown_submission(
+            job_id,
+            "images/submission_intent.json",
+            "Coze 图片",
+        )
+        self._write_submission_intent(job_id, "images/submission_intent.json")
+        result = self.coze_client.submit(self.coze_workflow_id, uploaded)
+        self._persist_submission(
+            job_id,
+            "images/submission.json",
+            "images/submission_intent.json",
+            result,
+        )
+        return result
+
+    def refresh_images(self, job_id: str) -> RemoteRunResult:
+        """查询一次 Coze 任务，完成时保存主图、详情图和 SKU 图。"""
+        self._ensure_task(job_id)
+        completed = self._load_completed_result(
+            job_id,
+            "images/groups.json",
+            "images/status.json",
+        )
+        if completed is not None:
+            return completed
+        submission = self._require_submission(job_id, "images/submission.json", "Coze 图片")
+        if self.coze_client is None or not self.coze_workflow_id:
+            raise ExternalConfigurationError("Coze 图片工作流尚未配置")
+        result = self.coze_client.retrieve(self.coze_workflow_id, submission.remote_id)
+        self._verify_remote_id(submission, result, "Coze")
+        self._persist_refresh(job_id, "images", result)
+        if result.status is RemoteRunStatus.COMPLETED:
+            output = result.raw_response.get("output", result.raw_response)
+            groups = parse_image_groups(output)
+            self.artifact_store.write_json(
+                job_id,
+                "images/groups.json",
+                groups.model_dump(mode="json"),
+            )
+        return result
+
+    def load_title_result(self, job_id: str) -> TitleResult:
+        """读取已经完成并规范化的标题候选。"""
+        self._ensure_task(job_id)
+        return TitleResult.model_validate(
+            self.artifact_store.read_json(job_id, "title/normalized.json")
+        )
+
+    def load_image_groups(self, job_id: str) -> ImageGroups:
+        """读取已经完成并规范化的图片分组。"""
+        self._ensure_task(job_id)
+        return ImageGroups.model_validate(
+            self.artifact_store.read_json(job_id, "images/groups.json")
+        )
+
+    def _ensure_task(self, job_id: str) -> None:
+        self.task_repository.load(job_id)
+
+    def _save_or_verify_input(
+        self,
+        job_id: str,
+        path: str,
+        value: BaseModel,
+    ) -> None:
+        serialized = value.model_dump(mode="json", by_alias=True)
+        if not self.artifact_store.exists(job_id, path):
+            self.artifact_store.write_json(job_id, path, serialized)
+            return
+        if self.artifact_store.read_json(job_id, path) != serialized:
+            raise WorkflowInputError(f"{path} 与任务已锁定输入快照不一致")
+
+    def _load_optional_result(
+        self,
+        job_id: str,
+        path: str,
+    ) -> RemoteRunResult | None:
+        if not self.artifact_store.exists(job_id, path):
+            return None
+        return RemoteRunResult.model_validate(self.artifact_store.read_json(job_id, path))
+
+    def _require_submission(
+        self,
+        job_id: str,
+        path: str,
+        label: str,
+    ) -> RemoteRunResult:
+        result = self._load_optional_result(job_id, path)
+        if result is None:
+            raise WorkflowOutputError(f"{label}任务尚未提交")
+        return result
+
+    def _reject_unknown_submission(
+        self,
+        job_id: str,
+        path: str,
+        label: str,
+    ) -> None:
+        if self.artifact_store.exists(job_id, path):
+            raise ExternalWorkflowError(
+                f"{label}已有提交意图但结果不确定，禁止自动重复提交"
+            )
+
+    def _write_submission_intent(self, job_id: str, path: str) -> None:
+        self.artifact_store.write_json(
+            job_id,
+            path,
+            {"status": "SUBMISSION_STARTED"},
+        )
+
+    def _persist_submission(
+        self,
+        job_id: str,
+        submission_path: str,
+        intent_path: str,
+        result: RemoteRunResult,
+    ) -> None:
+        self.artifact_store.write_json(
+            job_id,
+            submission_path,
+            result.model_dump(mode="json"),
+        )
+        self.artifact_store.write_json(
+            job_id,
+            intent_path,
+            {
+                "status": "SUBMITTED",
+                "remote_id": result.remote_id,
+            },
+        )
+
+    def _persist_refresh(
+        self,
+        job_id: str,
+        directory: str,
+        result: RemoteRunResult,
+    ) -> None:
+        self.artifact_store.write_json(
+            job_id,
+            f"{directory}/raw_response.json",
+            result.raw_response,
+        )
+        self.artifact_store.write_json(
+            job_id,
+            f"{directory}/status.json",
+            result.model_dump(mode="json"),
+        )
+
+    def _load_completed_result(
+        self,
+        job_id: str,
+        normalized_path: str,
+        status_path: str,
+    ) -> RemoteRunResult | None:
+        if not self.artifact_store.exists(job_id, normalized_path):
+            return None
+        if not self.artifact_store.exists(job_id, status_path):
+            raise WorkflowOutputError(f"{normalized_path} 缺少对应状态快照")
+        result = RemoteRunResult.model_validate(
+            self.artifact_store.read_json(job_id, status_path)
+        )
+        if result.status is not RemoteRunStatus.COMPLETED:
+            raise WorkflowOutputError(f"{normalized_path} 与远程状态不一致")
+        return result
+
+    @staticmethod
+    def _verify_remote_id(
+        submission: RemoteRunResult,
+        refreshed: RemoteRunResult,
+        label: str,
+    ) -> None:
+        if submission.remote_id != refreshed.remote_id:
+            raise WorkflowOutputError(f"{label}查询结果的远程任务 ID 不一致")

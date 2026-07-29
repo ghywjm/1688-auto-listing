@@ -1,0 +1,222 @@
+"""验证百炼标题与 Coze 图片分支的幂等提交、查询和断点恢复。"""
+
+from pathlib import Path
+
+import pytest
+
+from auto_listing.domain.ai_workflows import (
+    ImageWorkflowInput,
+    RemoteRunResult,
+    RemoteRunStatus,
+    TitleWorkflowInput,
+)
+from auto_listing.domain.errors import ExternalWorkflowError, WorkflowInputError
+from auto_listing.orchestration.ai_workflow import AiWorkflow
+from auto_listing.storage.artifact_store import ArtifactStore
+from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
+
+
+class FakeBailianClient:
+    def __init__(self) -> None:
+        self.submit_calls: list[tuple[str, dict[str, object]]] = []
+        self.retrieve_calls: list[str] = []
+        self.result = RemoteRunResult(
+            remote_id="resp-1",
+            status=RemoteRunStatus.QUEUED,
+            raw_response={"id": "resp-1", "status": "queued"},
+        )
+
+    def submit(self, prompt: str, biz_params: dict[str, object]) -> RemoteRunResult:
+        self.submit_calls.append((prompt, biz_params))
+        return self.result
+
+    def retrieve(self, task_id: str) -> RemoteRunResult:
+        self.retrieve_calls.append(task_id)
+        return self.result
+
+
+class FakeCozeClient:
+    def __init__(self) -> None:
+        self.upload_calls: list[dict[str, object]] = []
+        self.submit_calls: list[tuple[str, dict[str, object]]] = []
+        self.retrieve_calls: list[tuple[str, str]] = []
+        self.result = RemoteRunResult(
+            remote_id="exec-1",
+            status=RemoteRunStatus.QUEUED,
+            raw_response={"execute_id": "exec-1"},
+        )
+
+    def upload_parameters(self, parameters: dict[str, object]) -> dict[str, object]:
+        self.upload_calls.append(parameters)
+        return {**parameters, "main_image": [{"file_id": "file-1"}]}
+
+    def submit(
+        self,
+        workflow_id: str,
+        parameters: dict[str, object],
+    ) -> RemoteRunResult:
+        self.submit_calls.append((workflow_id, parameters))
+        return self.result
+
+    def retrieve(self, workflow_id: str, execute_id: str) -> RemoteRunResult:
+        self.retrieve_calls.append((workflow_id, execute_id))
+        return self.result
+
+
+def _title_input(name: str = "保温杯") -> TitleWorkflowInput:
+    return TitleWorkflowInput(
+        image_url=["https://example.com/main.jpg"],
+        product_info=name,
+        task_type="generate",
+    )
+
+
+def _image_input() -> ImageWorkflowInput:
+    return ImageWorkflowInput(
+        category="杯子",
+        main_image=["input/main.jpg"],
+        detail_image=["input/detail.jpg"],
+        comimage=["input/common.jpg"],
+        Product_Name="保温杯",
+        filename="cup-1",
+        moban="input/template.jpg",
+    )
+
+
+def _workflow(
+    tmp_path: Path,
+) -> tuple[AiWorkflow, FakeBailianClient, FakeCozeClient]:
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    repository.create("JOB-1")
+    bailian = FakeBailianClient()
+    coze = FakeCozeClient()
+    workflow = AiWorkflow(
+        repository,
+        ArtifactStore(tmp_path / "artifacts"),
+        bailian_client=bailian,
+        coze_client=coze,
+        bailian_prompt="根据输入参数生成标题",
+        coze_workflow_id="workflow-1",
+    )
+    return workflow, bailian, coze
+
+
+def test_submit_title_is_idempotent_and_locks_input(tmp_path: Path) -> None:
+    workflow, bailian, _ = _workflow(tmp_path)
+
+    first = workflow.submit_title("JOB-1", _title_input())
+    second = workflow.submit_title("JOB-1", _title_input())
+
+    assert first.remote_id == second.remote_id == "resp-1"
+    assert len(bailian.submit_calls) == 1
+    assert workflow.artifact_store.exists("JOB-1", "title/submission_intent.json")
+    assert workflow.artifact_store.exists("JOB-1", "title/submission.json")
+
+    with pytest.raises(WorkflowInputError, match="输入.*不一致"):
+        workflow.submit_title("JOB-1", _title_input("另一个商品"))
+
+
+def test_submission_intent_without_result_blocks_unsafe_resubmit(
+    tmp_path: Path,
+) -> None:
+    workflow, bailian, _ = _workflow(tmp_path)
+    workflow.artifact_store.write_json(
+        "JOB-1",
+        "title/submission_intent.json",
+        {"status": "SUBMISSION_STARTED"},
+    )
+
+    with pytest.raises(ExternalWorkflowError, match="结果不确定"):
+        workflow.submit_title("JOB-1", _title_input())
+
+    assert bailian.submit_calls == []
+
+
+def test_refresh_title_persists_normalized_result_and_resumes(tmp_path: Path) -> None:
+    workflow, bailian, coze = _workflow(tmp_path)
+    workflow.submit_title("JOB-1", _title_input())
+    bailian.result = RemoteRunResult(
+        remote_id="resp-1",
+        status=RemoteRunStatus.COMPLETED,
+        raw_response={
+            "id": "resp-1",
+            "status": "completed",
+            "output": [
+                {
+                    "content": [
+                        {"type": "output_text", "text": '{"titles":["标题甲"]}'}
+                    ]
+                }
+            ],
+        },
+    )
+
+    result = workflow.refresh_title("JOB-1")
+
+    assert result.status is RemoteRunStatus.COMPLETED
+    normalized = workflow.artifact_store.read_json(
+        "JOB-1",
+        "title/normalized.json",
+    )
+    assert normalized["candidates"] == ["标题甲"]
+
+    resumed = AiWorkflow(
+        workflow.task_repository,
+        workflow.artifact_store,
+        bailian_client=bailian,
+        coze_client=coze,
+        coze_workflow_id="workflow-1",
+    )
+    resumed.refresh_title("JOB-1")
+    assert bailian.retrieve_calls == ["resp-1"]
+
+
+def test_submit_and_refresh_images_persists_groups(tmp_path: Path) -> None:
+    workflow, _, coze = _workflow(tmp_path)
+
+    first = workflow.submit_images("JOB-1", _image_input())
+    second = workflow.submit_images("JOB-1", _image_input())
+
+    assert first.remote_id == second.remote_id == "exec-1"
+    assert len(coze.upload_calls) == 1
+    assert len(coze.submit_calls) == 1
+
+    coze.result = RemoteRunResult(
+        remote_id="exec-1",
+        status=RemoteRunStatus.COMPLETED,
+        raw_response={
+            "execute_status": "Success",
+            "output": {
+                "image_urls": [
+                    "https://example.com/detail.jpg",
+                    "https://example.com/main.jpg",
+                    "https://example.com/sku.jpg",
+                ],
+                "image_urls_id": ["1", "1", "1"],
+            },
+        },
+    )
+
+    workflow.refresh_images("JOB-1")
+
+    groups = workflow.artifact_store.read_json("JOB-1", "images/groups.json")
+    assert groups["main_images"] == ["https://example.com/main.jpg"]
+    assert groups["detail_images"] == ["https://example.com/detail.jpg"]
+    assert groups["sku_images"] == ["https://example.com/sku.jpg"]
+
+
+def test_remote_failure_status_is_persisted_for_recovery(tmp_path: Path) -> None:
+    workflow, bailian, _ = _workflow(tmp_path)
+    workflow.submit_title("JOB-1", _title_input())
+    bailian.result = RemoteRunResult(
+        remote_id="resp-1",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"id": "resp-1", "status": "failed"},
+        error_message="标题节点失败",
+    )
+
+    workflow.refresh_title("JOB-1")
+
+    status = workflow.artifact_store.read_json("JOB-1", "title/status.json")
+    assert status["status"] == "FAILED"
+    assert status["error_message"] == "标题节点失败"
