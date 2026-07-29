@@ -14,13 +14,16 @@ class FakeDirectoryAiWorkflow:
     """记录标题和图片目录提交调用。"""
 
     def __init__(self) -> None:
+        """初始化空调用记录。"""
         self.calls: list[tuple[str, str]] = []
 
     def submit_title(self, task_id: str, value: object) -> RemoteRunResult:
+        """记录标题目录提交并返回稳定远程结果。"""
         self.calls.append(("submit_title", task_id))
         return _result("resp-directory-1")
 
     def submit_images(self, task_id: str, value: object) -> RemoteRunResult:
+        """记录图片目录提交并返回稳定远程结果。"""
         self.calls.append(("submit_images", task_id))
         return _result("exec-directory-1")
 
@@ -29,10 +32,12 @@ class InvalidDirectoryAiWorkflow(FakeDirectoryAiWorkflow):
     """模拟输入目录引用非法。"""
 
     def submit_title(self, task_id: str, value: object) -> RemoteRunResult:
+        """在标题目录提交时抛出安全输入错误。"""
         raise WorkflowInputError("输入目录引用不能逃逸输入根目录")
 
 
 def _result(remote_id: str) -> RemoteRunResult:
+    """创建稳定排队结果。"""
     return RemoteRunResult(
         remote_id=remote_id,
         status=RemoteRunStatus.QUEUED,
@@ -46,6 +51,7 @@ def _client(
     *,
     api_key: str | None = None,
 ) -> TestClient:
+    """创建注入指定目录编排器和可选鉴权的测试客户端。"""
     return TestClient(
         create_app(
             task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),

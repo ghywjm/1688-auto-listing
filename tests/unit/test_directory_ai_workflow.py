@@ -24,6 +24,7 @@ class FakeAiWorkflow:
     """记录目录编排器委托的远程输入和审计快照。"""
 
     def __init__(self) -> None:
+        """初始化两类提交记录和稳定排队结果。"""
         self.title_calls: list[tuple[str, TitleWorkflowInput, BaseModel | None]] = []
         self.image_calls: list[tuple[str, ImageWorkflowInput, BaseModel | None]] = []
         self.result = RemoteRunResult(
@@ -39,6 +40,7 @@ class FakeAiWorkflow:
         *,
         input_snapshot: BaseModel | None = None,
     ) -> RemoteRunResult:
+        """记录标题远程输入及其独立审计快照。"""
         self.title_calls.append((task_id, value, input_snapshot))
         return self.result
 
@@ -49,6 +51,7 @@ class FakeAiWorkflow:
         *,
         input_snapshot: BaseModel | None = None,
     ) -> RemoteRunResult:
+        """记录图片远程输入及其独立审计快照。"""
         self.image_calls.append((task_id, value, input_snapshot))
         return self.result
 
