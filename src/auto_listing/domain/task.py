@@ -1,0 +1,87 @@
+"""定义不依赖人工编辑等待的新任务聚合与严格状态机。"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from enum import StrEnum
+
+from pydantic import BaseModel, Field
+
+from auto_listing.domain.errors import InvalidStateTransitionError
+
+
+class TaskState(StrEnum):
+    """表示属性工作流接入后的自动流水线顶层阶段。"""
+
+    CREATED = "CREATED"
+    CONTEXT_READY = "CONTEXT_READY"
+    WORKFLOWS_RUNNING = "WORKFLOWS_RUNNING"
+    RESULTS_READY = "RESULTS_READY"
+    DRAFT_READY = "DRAFT_READY"
+    READY_FOR_PUBLISH = "READY_FOR_PUBLISH"
+    PUBLISHING = "PUBLISHING"
+    PUBLISHED = "PUBLISHED"
+    PUBLISH_REJECTED = "PUBLISH_REJECTED"
+    PUBLISH_UNKNOWN = "PUBLISH_UNKNOWN"
+
+
+TASK_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
+    TaskState.CREATED: frozenset({TaskState.CONTEXT_READY}),
+    TaskState.CONTEXT_READY: frozenset({TaskState.WORKFLOWS_RUNNING}),
+    TaskState.WORKFLOWS_RUNNING: frozenset({TaskState.RESULTS_READY}),
+    TaskState.RESULTS_READY: frozenset({TaskState.DRAFT_READY}),
+    TaskState.DRAFT_READY: frozenset({TaskState.READY_FOR_PUBLISH}),
+    TaskState.READY_FOR_PUBLISH: frozenset({TaskState.DRAFT_READY, TaskState.PUBLISHING}),
+    TaskState.PUBLISHING: frozenset(
+        {
+            TaskState.PUBLISHED,
+            TaskState.PUBLISH_REJECTED,
+            TaskState.PUBLISH_UNKNOWN,
+        }
+    ),
+    TaskState.PUBLISHED: frozenset(),
+    TaskState.PUBLISH_REJECTED: frozenset({TaskState.DRAFT_READY}),
+    TaskState.PUBLISH_UNKNOWN: frozenset({TaskState.PUBLISHED, TaskState.PUBLISH_REJECTED}),
+}
+
+
+class ListingTask(BaseModel):
+    """保存新流水线唯一任务状态和持久化版本。"""
+
+    task_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    state: TaskState = TaskState.CREATED
+    revision: int = Field(default=0, ge=0)
+    created_at: datetime
+    updated_at: datetime
+    retention_until: datetime | None = None
+    active_payload_sha256: str | None = None
+    published_item_id: str | None = None
+    last_error: str | None = None
+
+
+class TaskStateEvent(BaseModel):
+    """记录一次已与任务保存同事务提交的状态变化。"""
+
+    event_id: int = Field(gt=0)
+    task_id: str
+    from_state: TaskState | None
+    to_state: TaskState
+    revision: int = Field(ge=0)
+    occurred_at: datetime
+
+
+def create_listing_task(task_id: str, now: datetime | None = None) -> ListingTask:
+    """创建 revision 为零的新流水线任务。"""
+    current = now or datetime.now(UTC)
+    return ListingTask(
+        task_id=task_id,
+        created_at=current,
+        updated_at=current,
+    )
+
+
+def transition_task_state(current: TaskState, target: TaskState) -> TaskState:
+    """校验新流水线状态迁移，不允许跳过中间业务不变量。"""
+    if target not in TASK_TRANSITIONS[current]:
+        raise InvalidStateTransitionError(f"任务状态不允许从 {current.value} 迁移到 {target.value}")
+    return target

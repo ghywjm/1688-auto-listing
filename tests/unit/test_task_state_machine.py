@@ -1,0 +1,34 @@
+"""验证新任务状态机只表达自动流水线阶段，不再包含人工等待状态。"""
+
+import pytest
+
+from auto_listing.domain.errors import InvalidStateTransitionError
+from auto_listing.domain.task import TaskState, transition_task_state
+
+
+def test_new_task_state_machine_has_no_waiting_editor_state() -> None:
+    """新链路由工作流产出草稿，不再暴露等待编辑或等待属性状态。"""
+    assert all("WAITING" not in state.value for state in TaskState)
+
+
+def test_new_task_state_machine_allows_ordered_pipeline() -> None:
+    """任务可以依次经过上下文、工作流、组装、映射和发布阶段。"""
+    state = TaskState.CREATED
+    for target in (
+        TaskState.CONTEXT_READY,
+        TaskState.WORKFLOWS_RUNNING,
+        TaskState.RESULTS_READY,
+        TaskState.DRAFT_READY,
+        TaskState.READY_FOR_PUBLISH,
+        TaskState.PUBLISHING,
+        TaskState.PUBLISHED,
+    ):
+        state = transition_task_state(state, target)
+
+    assert state is TaskState.PUBLISHED
+
+
+def test_new_task_state_machine_rejects_skipping_payload_preparation() -> None:
+    """草稿未完成映射和校验时不能直接进入远程发布。"""
+    with pytest.raises(InvalidStateTransitionError, match="DRAFT_READY.*PUBLISHING"):
+        transition_task_state(TaskState.DRAFT_READY, TaskState.PUBLISHING)

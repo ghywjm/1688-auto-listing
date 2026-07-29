@@ -27,6 +27,14 @@ class InvalidJobIdError(AutoListingError):
     """表示任务标识包含不安全字符或路径片段。"""
 
 
+class TaskNotFoundError(AutoListingError):
+    """表示新流水线任务尚未创建或已经被生命周期清理。"""
+
+
+class TaskAlreadyExistsError(AutoListingError):
+    """表示新流水线中已经存在相同任务标识。"""
+
+
 class AlibabaApiError(AutoListingError):
     """表示 1688 开放平台返回了明确的接口或业务失败。"""
 

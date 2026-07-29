@@ -19,6 +19,7 @@ from auto_listing.domain.payload import (
     UploadPlan,
     UploadedImageReference,
 )
+from auto_listing.domain.task import ListingTask, TaskStateEvent
 
 
 class JobStateRepository(Protocol):
@@ -246,4 +247,24 @@ class AttributeWorkflowGateway(Protocol):
 
     def execute(self, value: AttributeWorkflowInputV1) -> AttributeWorkflowOutputV1:
         """执行一次属性推理并返回严格 v1 结果。"""
+        ...
+
+
+class TaskRepository(Protocol):
+    """声明新流水线任务的创建、CAS 保存和状态事件读取能力。"""
+
+    def create(self, task_id: str) -> ListingTask:
+        """创建任务。"""
+        ...
+
+    def load(self, task_id: str) -> ListingTask:
+        """读取任务。"""
+        ...
+
+    def save(self, task: ListingTask, expected_revision: int) -> ListingTask:
+        """按期望版本保存任务。"""
+        ...
+
+    def list_state_events(self, task_id: str) -> list[TaskStateEvent]:
+        """按提交顺序读取状态变化事件。"""
         ...
