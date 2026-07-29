@@ -56,3 +56,15 @@ def test_settings_expose_attribute_and_ai_provider_configuration(
     assert hasattr(settings, "coze_base_url")
     assert hasattr(settings, "coze_bot_id")
     assert hasattr(settings, "coze_app_id")
+
+
+def test_settings_expose_attribute_bailian_application_configuration(
+    tmp_path: Path,
+) -> None:
+    """属性应用使用独立百炼凭证、提示词和运营表路径。"""
+    settings = Settings(project_root=tmp_path, _env_file=None)
+
+    assert settings.bailian_attribute_api_key is None
+    assert settings.bailian_attribute_app_id is None
+    assert settings.bailian_attribute_prompt == "执行商品属性工作流"
+    assert settings.operations_workbook == Path("config/operations.xlsx")

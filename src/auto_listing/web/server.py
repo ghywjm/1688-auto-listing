@@ -6,6 +6,10 @@ from auto_listing.application.ports import TaskRepository
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.web.ai_routes import AiWorkflowProtocol, create_ai_router
+from auto_listing.web.attribute_workflow_routes import (
+    AttributeAiWorkflowProtocol,
+    create_attribute_workflow_router,
+)
 from auto_listing.web.directory_ai_routes import (
     DirectoryAiWorkflowProtocol,
     create_directory_ai_router,
@@ -36,6 +40,7 @@ def create_app(
     *,
     task_repository: TaskRepository,
     ai_workflow: AiWorkflowProtocol | None = None,
+    attribute_ai_workflow: AttributeAiWorkflowProtocol | None = None,
     directory_ai_workflow: DirectoryAiWorkflowProtocol | None = None,
     payload_workflow: PayloadPreparationProtocol | None = None,
     publish_workflow: PublishWorkflowProtocol | None = None,
@@ -56,6 +61,7 @@ def create_app(
     )
     app.state.payload_workflow = payload_workflow
     app.state.ai_workflow = ai_workflow
+    app.state.attribute_ai_workflow = attribute_ai_workflow
     app.state.directory_ai_workflow = directory_ai_workflow
     app.state.publish_workflow = publish_workflow
     app.state.workflow_category_service = workflow_category_service
@@ -66,6 +72,7 @@ def create_app(
     app.state.attribute_pipeline_service = attribute_pipeline_service
     app.include_router(create_api_router())
     app.include_router(create_ai_router())
+    app.include_router(create_attribute_workflow_router())
     app.include_router(create_directory_ai_router())
     app.include_router(create_workflow_router())
     app.include_router(create_jushuitan_workflow_router())

@@ -23,6 +23,7 @@ from auto_listing.config import Settings
 from auto_listing.domain.errors import AutoListingError, ExternalConfigurationError
 from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
+from auto_listing.orchestration.attribute_ai_workflow import AttributeAiWorkflow
 from auto_listing.orchestration.ai_workflow import AiWorkflow
 from auto_listing.orchestration.directory_ai_workflow import DirectoryAiWorkflow
 from auto_listing.orchestration.payload_workflow import PayloadWorkflow
@@ -175,6 +176,26 @@ def build_directory_ai_workflow(
     return DirectoryAiWorkflow(ai_workflow, settings.resolved_input_dir)
 
 
+def build_attribute_ai_workflow(
+    settings: Settings,
+    task_repository: SQLiteTaskRepository,
+    http_client: httpx.Client,
+) -> AttributeAiWorkflow | None:
+    """按独立百炼应用凭证装配属性异步工作流。"""
+    api_key = _secret_value(settings.bailian_attribute_api_key)
+    app_id = _secret_value(settings.bailian_attribute_app_id)
+    if bool(api_key) != bool(app_id):
+        raise ExternalConfigurationError("启用百炼属性工作流需要同时配置 API Key 和应用 ID")
+    if not api_key:
+        return None
+    return AttributeAiWorkflow(
+        task_repository,
+        ArtifactStore(settings.resolved_output_dir),
+        BailianAsyncClient(api_key, app_id, http_client),
+        prompt=settings.bailian_attribute_prompt,
+    )
+
+
 def build_attribute_pipeline(
     settings: Settings,
     task_repository: SQLiteTaskRepository,
@@ -271,6 +292,11 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             task_repository=task_repository,
             ai_workflow=ai_workflow,
             directory_ai_workflow=build_directory_ai_workflow(settings, ai_workflow),
+            attribute_ai_workflow=build_attribute_ai_workflow(
+                settings,
+                task_repository,
+                http_client,
+            ),
             payload_workflow=build_payload_workflow(
                 settings,
                 task_repository,
