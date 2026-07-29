@@ -16,7 +16,8 @@ from auto_listing.domain.payload import (
     PublishPayload,
     compute_payload_sha256,
 )
-from auto_listing.domain.states import JobState
+from auto_listing.domain.states import BranchState, JobState
+from auto_listing.orchestration.state_machine import transition_job_state
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.job_store import JobStore
 
@@ -57,6 +58,9 @@ class PublishWorkflow:
         """在确认词精确匹配后提交一次发布，绝不为不确定结果重试。"""
         if confirmation.strip() != f"PUBLISH-{job_id}":
             raise PublishUnknownError(f"确认词错误，应输入 PUBLISH-{job_id}")
+        existing = self._load_existing_success(job_id)
+        if existing is not None:
+            return existing
         payload, manifest = self._load_verified_payload(job_id)
         if self.artifacts.exists(job_id, "publish_intent.json"):
             intent = self.artifacts.read_json(job_id, "publish_intent.json")
@@ -76,6 +80,12 @@ class PublishWorkflow:
             "publish_request.json",
             {"cat_id": payload.cat_id, "scene": payload.scene, "payload_sha256": digest},
         )
+        self._save_publish_state(
+            job_id,
+            JobState.PUBLISHING,
+            BranchState.RUNNING,
+            payload_sha256=digest,
+        )
         try:
             response = self.publisher.publish_product(payload)
         except AlibabaApiError as exc:
@@ -88,28 +98,28 @@ class PublishWorkflow:
             }
             self.artifacts.write_json(job_id, "publish_intent.json", rejection)
             self.artifacts.write_json(job_id, "publish_rejected.json", rejection)
+            self._save_publish_state(
+                job_id,
+                JobState.PUBLISH_REJECTED,
+                BranchState.FAILED,
+                payload_sha256=digest,
+                last_error=str(exc),
+            )
             raise PublishRejectedError(f"1688 已明确拒绝发布，修正后可重试：{exc}") from exc
         except Exception as exc:
-            self.artifacts.write_json(
-                job_id,
-                "publish_intent.json",
-                {
-                    "job_id": job_id,
-                    "payload_sha256": digest,
-                    "status": "UNKNOWN",
-                },
-            )
-            self.artifacts.write_json(
-                job_id,
-                "publish_unknown.json",
-                {"reason": type(exc).__name__, "message": str(exc)},
-            )
+            self._record_unknown(job_id, digest, type(exc).__name__, str(exc))
             raise PublishUnknownError(
                 f"发布请求结果不确定，已保存意图且禁止自动重发：{exc}"
             ) from exc
         item_id = response.get("itemId")
         if item_id in (None, ""):
             self.artifacts.write_json(job_id, "publish_response.json", response)
+            self._record_unknown(
+                job_id,
+                digest,
+                "MissingItemId",
+                "发布响应缺少 itemId",
+            )
             raise PublishUnknownError("发布响应缺少 itemId，已停止自动重发")
         result = {
             "item_id": str(item_id),
@@ -119,7 +129,90 @@ class PublishWorkflow:
         }
         self.artifacts.write_json(job_id, "publish_response.json", response)
         self.artifacts.write_json(job_id, "publish_result.json", result)
+        self.artifacts.write_json(
+            job_id,
+            "publish_intent.json",
+            {
+                "job_id": job_id,
+                "payload_sha256": digest,
+                "status": "PUBLISHED",
+                "item_id": str(item_id),
+            },
+        )
+        self._save_publish_state(
+            job_id,
+            JobState.PUBLISHED,
+            BranchState.SUCCEEDED,
+            payload_sha256=digest,
+            published_item_id=str(item_id),
+        )
         return result
+
+    def _load_existing_success(self, job_id: str) -> dict[str, object] | None:
+        """已成功发布时返回本地回执，保证重复调用不会再次触发远程写入。"""
+        record = self.job_store.load(job_id)
+        if record.state is not JobState.PUBLISHED:
+            return None
+        if not self.artifacts.exists(job_id, "publish_result.json"):
+            raise PublishPreconditionError("已发布任务缺少 publish_result.json")
+        result = self.artifacts.read_json(job_id, "publish_result.json")
+        if not isinstance(result, dict) or result.get("item_id") in (None, ""):
+            raise PublishPreconditionError("已发布任务的本地发布回执不合法")
+        return result
+
+    def _record_unknown(
+        self,
+        job_id: str,
+        digest: str,
+        reason: str,
+        message: str,
+    ) -> None:
+        """保存未知发布结果，并阻止任何普通自动重试。"""
+        self.artifacts.write_json(
+            job_id,
+            "publish_intent.json",
+            {
+                "job_id": job_id,
+                "payload_sha256": digest,
+                "status": "UNKNOWN",
+            },
+        )
+        self.artifacts.write_json(
+            job_id,
+            "publish_unknown.json",
+            {"reason": reason, "message": message},
+        )
+        self._save_publish_state(
+            job_id,
+            JobState.PUBLISH_UNKNOWN,
+            BranchState.FAILED,
+            payload_sha256=digest,
+            last_error=message,
+        )
+
+    def _save_publish_state(
+        self,
+        job_id: str,
+        target: JobState,
+        branch_state: BranchState,
+        *,
+        payload_sha256: str,
+        last_error: str | None = None,
+        published_item_id: str | None = None,
+    ) -> None:
+        """用 revision CAS 推进顶层状态并同步发布分支和摘要字段。"""
+        current = self.job_store.load(job_id)
+        branches = {**current.branches, "publish": branch_state}
+        updated = current.model_copy(
+            update={
+                "state": transition_job_state(current.state, target),
+                "branches": branches,
+                "active_payload_sha256": payload_sha256,
+                "published_item_id": published_item_id,
+                "last_error": last_error,
+            }
+        )
+        self.job_store.save(updated, expected_revision=current.revision)
 
     def _load_verified_payload(
         self,

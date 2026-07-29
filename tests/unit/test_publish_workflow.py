@@ -192,9 +192,31 @@ class RejectedPublisher:
         raise AlibabaApiError("CHK_BASIC_REQUIRED 供货方式为必填项")
 
 
+class MissingItemIdPublisher:
+    """模拟远程请求已返回但缺少可确认发布成功的商品 ID。"""
+
+    def publish_product(self, payload: PublishPayload) -> dict[str, object]:
+        """返回缺少 itemId 的不完整响应。"""
+        return {"offerStatus": "PUBLISHED"}
+
+
+class StateCheckingPublisher(FakePublisher):
+    """验证真正调用远程接口前任务已经进入 PUBLISHING。"""
+
+    def __init__(self, jobs: JobStore) -> None:
+        """保存待检查的任务存储。"""
+        super().__init__()
+        self.jobs = jobs
+
+    def publish_product(self, payload: PublishPayload) -> dict[str, object]:
+        """在模拟远程写入前检查已持久化发布中状态。"""
+        assert self.jobs.load("JOB-1").state is JobState.PUBLISHING
+        return super().publish_product(payload)
+
+
 def test_publish_records_underlying_error_message_when_remote_fails(tmp_path: Path) -> None:
     """远程失败时必须把真实错误消息保存进 publish_unknown.json 并附在异常上。"""
-    workflow, _, _, artifacts = _create_ready_workflow(
+    workflow, jobs, _, artifacts = _create_ready_workflow(
         tmp_path,
         FailingPublisher(),
     )
@@ -205,11 +227,12 @@ def test_publish_records_underlying_error_message_when_remote_fails(tmp_path: Pa
     unknown = artifacts.read_json("JOB-1", "publish_unknown.json")
     assert unknown["reason"] == "RuntimeError"
     assert "缺少必填属性" in unknown["message"]
+    assert jobs.load("JOB-1").state is JobState.PUBLISH_UNKNOWN
 
 
 def test_definitive_business_rejection_does_not_lock_retry(tmp_path: Path) -> None:
-    """明确业务拒绝不得被误记为结果不确定。"""
-    workflow, _, _, artifacts = _create_ready_workflow(
+    """明确业务拒绝必须形成可修正但不可直接重发的终止状态。"""
+    workflow, jobs, _, artifacts = _create_ready_workflow(
         tmp_path,
         RejectedPublisher(),
     )
@@ -217,16 +240,42 @@ def test_definitive_business_rejection_does_not_lock_retry(tmp_path: Path) -> No
     with pytest.raises(PublishRejectedError, match="CHK_BASIC_REQUIRED"):
         workflow.publish("JOB-1", "PUBLISH-JOB-1")
     assert artifacts.read_json("JOB-1", "publish_intent.json")["status"] == "REJECTED"
+    assert jobs.load("JOB-1").state is JobState.PUBLISH_REJECTED
 
     workflow.publisher = FakePublisher()
-    assert workflow.publish("JOB-1", "PUBLISH-JOB-1")["item_id"] == "123456"
+    with pytest.raises(PublishPreconditionError, match="READY_FOR_PUBLISH"):
+        workflow.publish("JOB-1", "PUBLISH-JOB-1")
+
+
+def test_missing_item_id_is_persisted_as_publish_unknown(tmp_path: Path) -> None:
+    """发布响应缺少 itemId 时必须留下未知意图和不可自动重发状态。"""
+    workflow, jobs, _, artifacts = _create_ready_workflow(
+        tmp_path,
+        MissingItemIdPublisher(),
+    )
+
+    with pytest.raises(PublishUnknownError, match="缺少 itemId"):
+        workflow.publish("JOB-1", "PUBLISH-JOB-1")
+
+    assert jobs.load("JOB-1").state is JobState.PUBLISH_UNKNOWN
+    assert artifacts.read_json("JOB-1", "publish_intent.json")["status"] == "UNKNOWN"
+
+
+def test_remote_call_observes_publishing_state(tmp_path: Path) -> None:
+    """副作用发生之前必须已经保存发布意图并进入 PUBLISHING。"""
+    bootstrap = FakePublisher()
+    workflow, jobs, _, _ = _create_ready_workflow(tmp_path, bootstrap)
+    workflow.publisher = StateCheckingPublisher(jobs)
+
+    workflow.publish("JOB-1", "PUBLISH-JOB-1")
 
 
 def test_publish_saves_item_id_result_after_success(tmp_path: Path) -> None:
     """发布成功后应保存 itemId、状态和可点击的商品地址。"""
-    workflow, _, _, artifacts = _create_ready_workflow(
+    publisher = FakePublisher()
+    workflow, jobs, _, artifacts = _create_ready_workflow(
         tmp_path,
-        FakePublisher(),
+        publisher,
     )
 
     result = workflow.publish("JOB-1", "PUBLISH-JOB-1")
@@ -234,3 +283,8 @@ def test_publish_saves_item_id_result_after_success(tmp_path: Path) -> None:
     assert result["item_id"] == "123456"
     assert result["product_url"] == "https://detail.1688.com/offer/123456.html"
     assert artifacts.read_json("JOB-1", "publish_result.json") == result
+    assert artifacts.read_json("JOB-1", "publish_intent.json")["status"] == "PUBLISHED"
+    assert jobs.load("JOB-1").state is JobState.PUBLISHED
+
+    assert workflow.publish("JOB-1", "PUBLISH-JOB-1") == result
+    assert publisher.calls == 1

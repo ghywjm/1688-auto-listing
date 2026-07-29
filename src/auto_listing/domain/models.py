@@ -17,6 +17,7 @@ BRANCH_NAMES = (
     "attributes",
     "assets",
     "payload",
+    "publish",
 )
 
 
@@ -30,6 +31,8 @@ class JobRecord(BaseModel):
     created_at: datetime
     updated_at: datetime
     remote_ids: dict[str, str] = Field(default_factory=dict)
+    active_payload_sha256: str | None = None
+    published_item_id: str | None = None
     last_error: str | None = None
 
 
