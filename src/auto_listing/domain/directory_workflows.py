@@ -3,6 +3,26 @@
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class DirectoryInputFile(BaseModel):
+    """表示单个本地输入文件的可迁移内容证据。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    relative_path: str = Field(min_length=1)
+    size_bytes: int = Field(gt=0)
+    media_type: str = Field(pattern=r"^image/[a-z0-9.+-]+$")
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class DirectoryInputManifest(BaseModel):
+    """表示一次目录工作流真正读取并发送的图片集合。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    input_ref: str = Field(min_length=1)
+    files: list[DirectoryInputFile] = Field(min_length=1)
+
+
 class DirectoryTitleWorkflowInput(BaseModel):
     """表示百炼标题目录提交中的目录引用和非图片业务字段。"""
 

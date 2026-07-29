@@ -1,5 +1,6 @@
 """把受限本地目录输入转换后委托给既有 AI 工作流。"""
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
@@ -11,37 +12,36 @@ from auto_listing.domain.ai_workflows import (
     TitleWorkflowInput,
 )
 from auto_listing.domain.directory_workflows import (
+    DirectoryInputManifest,
     DirectoryImageWorkflowInput,
     DirectoryTitleWorkflowInput,
 )
 from auto_listing.services.input_image_service import (
     InputDirectoryResolver,
-    discover_coze_input_images,
-    encode_bailian_main_images,
+    prepare_bailian_main_images,
+    prepare_coze_input_images,
 )
 
 
 class AiWorkflowSubmitter(Protocol):
     """声明目录适配器委托既有 AI 工作流所需的最小能力。"""
 
-    def submit_title(
+    def submit_title_deferred(
         self,
         task_id: str,
-        value: TitleWorkflowInput,
-        *,
-        input_snapshot: BaseModel | None = None,
+        input_snapshot: BaseModel,
+        prepare: Callable[[], tuple[TitleWorkflowInput, BaseModel]],
     ) -> RemoteRunResult:
-        """提交标题远程任务并允许单独指定审计快照。"""
+        """延迟构建并提交标题远程任务。"""
         ...
 
-    def submit_images(
+    def submit_images_deferred(
         self,
         task_id: str,
-        value: ImageWorkflowInput,
-        *,
-        input_snapshot: BaseModel | None = None,
+        input_snapshot: BaseModel,
+        prepare: Callable[[], tuple[ImageWorkflowInput, BaseModel]],
     ) -> RemoteRunResult:
-        """提交图片远程任务并允许单独指定审计快照。"""
+        """延迟构建并提交图片远程任务。"""
         ...
 
 
@@ -59,16 +59,22 @@ class DirectoryAiWorkflow:
         value: DirectoryTitleWorkflowInput,
     ) -> RemoteRunResult:
         """编码目录主图后委托既有百炼标题提交。"""
-        input_directory = self.input_resolver.resolve(value.input_ref)
-        remote_input = TitleWorkflowInput(
-            image_url=encode_bailian_main_images(input_directory),
-            **value.model_dump(exclude={"input_ref"}),
-        )
-        return self.ai_workflow.submit_title(
-            task_id,
-            remote_input,
-            input_snapshot=value,
-        )
+
+        def prepare() -> tuple[TitleWorkflowInput, BaseModel]:
+            """仅在底层幂等预检未命中时读取并编码本地图片。"""
+            input_directory = self.input_resolver.resolve(value.input_ref)
+            prepared = prepare_bailian_main_images(input_directory)
+            remote_input = TitleWorkflowInput(
+                image_url=prepared.image_urls,
+                **value.model_dump(exclude={"input_ref"}),
+            )
+            manifest = DirectoryInputManifest(
+                input_ref=value.input_ref,
+                files=prepared.files,
+            )
+            return remote_input, manifest
+
+        return self.ai_workflow.submit_title_deferred(task_id, value, prepare)
 
     def submit_images(
         self,
@@ -76,15 +82,21 @@ class DirectoryAiWorkflow:
         value: DirectoryImageWorkflowInput,
     ) -> RemoteRunResult:
         """扫描目录图片后委托既有 Coze 图片提交。"""
-        input_directory = self.input_resolver.resolve(value.input_ref)
-        remote_input = ImageWorkflowInput.model_validate(
-            {
-                **discover_coze_input_images(input_directory),
-                **value.model_dump(exclude={"input_ref"}, by_alias=True),
-            }
-        )
-        return self.ai_workflow.submit_images(
-            task_id,
-            remote_input,
-            input_snapshot=value,
-        )
+
+        def prepare() -> tuple[ImageWorkflowInput, BaseModel]:
+            """仅在底层幂等预检未命中时扫描并校验本地图片。"""
+            input_directory = self.input_resolver.resolve(value.input_ref)
+            prepared = prepare_coze_input_images(input_directory)
+            remote_input = ImageWorkflowInput.model_validate(
+                {
+                    **prepared.parameters,
+                    **value.model_dump(exclude={"input_ref"}, by_alias=True),
+                }
+            )
+            manifest = DirectoryInputManifest(
+                input_ref=value.input_ref,
+                files=prepared.files,
+            )
+            return remote_input, manifest
+
+        return self.ai_workflow.submit_images_deferred(task_id, value, prepare)

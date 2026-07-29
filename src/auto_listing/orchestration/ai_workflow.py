@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from pydantic import BaseModel
 
 from auto_listing.application.ports import (
@@ -84,11 +86,30 @@ class AiWorkflow:
         input_snapshot: BaseModel | None = None,
     ) -> RemoteRunResult:
         """幂等提交标题任务，并对未知提交结果采取禁止重发策略。"""
+        snapshot = input_snapshot if input_snapshot is not None else value
+        return self._submit_title(job_id, snapshot, lambda: (value, None))
+
+    def submit_title_deferred(
+        self,
+        job_id: str,
+        input_snapshot: BaseModel,
+        prepare: Callable[[], tuple[TitleWorkflowInput, BaseModel]],
+    ) -> RemoteRunResult:
+        """先完成幂等预检，仅在确需远程提交时读取目录输入。"""
+        return self._submit_title(job_id, input_snapshot, prepare)
+
+    def _submit_title(
+        self,
+        job_id: str,
+        input_snapshot: BaseModel,
+        prepare: Callable[[], tuple[TitleWorkflowInput, BaseModel | None]],
+    ) -> RemoteRunResult:
+        """共享直接输入与延迟目录输入的标题提交事务边界。"""
         self._ensure_task(job_id)
         self._save_or_verify_input(
             job_id,
             "title/input.json",
-            input_snapshot if input_snapshot is not None else value,
+            input_snapshot,
         )
         existing = self._load_optional_result(job_id, "title/submission.json")
         if existing is not None:
@@ -96,6 +117,13 @@ class AiWorkflow:
         self._reject_unknown_submission(job_id, "title/submission_intent.json", "百炼标题")
         if self.bailian_client is None:
             raise ExternalConfigurationError("百炼标题工作流尚未配置")
+        value, manifest = prepare()
+        if manifest is not None:
+            self._save_or_verify_input(
+                job_id,
+                "title/input_manifest.json",
+                manifest,
+            )
         self._write_submission_intent(job_id, "title/submission_intent.json")
         result = self.bailian_client.submit(
             self.bailian_prompt,
@@ -143,11 +171,30 @@ class AiWorkflow:
         input_snapshot: BaseModel | None = None,
     ) -> RemoteRunResult:
         """上传本地图片并幂等提交 Coze 图片工作流。"""
+        snapshot = input_snapshot if input_snapshot is not None else value
+        return self._submit_images(job_id, snapshot, lambda: (value, None))
+
+    def submit_images_deferred(
+        self,
+        job_id: str,
+        input_snapshot: BaseModel,
+        prepare: Callable[[], tuple[ImageWorkflowInput, BaseModel]],
+    ) -> RemoteRunResult:
+        """先完成幂等预检，仅在确需上传时读取目录图片。"""
+        return self._submit_images(job_id, input_snapshot, prepare)
+
+    def _submit_images(
+        self,
+        job_id: str,
+        input_snapshot: BaseModel,
+        prepare: Callable[[], tuple[ImageWorkflowInput, BaseModel | None]],
+    ) -> RemoteRunResult:
+        """共享直接输入与延迟目录输入的 Coze 提交事务边界。"""
         self._ensure_task(job_id)
         self._save_or_verify_input(
             job_id,
             "images/input.json",
-            input_snapshot if input_snapshot is not None else value,
+            input_snapshot,
         )
         existing = self._load_optional_result(job_id, "images/submission.json")
         if existing is not None:
@@ -160,6 +207,13 @@ class AiWorkflow:
             if not isinstance(uploaded, dict):
                 raise WorkflowOutputError("Coze 已上传参数快照必须是 JSON 对象")
         else:
+            value, manifest = prepare()
+            if manifest is not None:
+                self._save_or_verify_input(
+                    job_id,
+                    "images/input_manifest.json",
+                    manifest,
+                )
             uploaded = self.coze_client.upload_parameters(build_coze_parameters(value))
             self._write_artifact(job_id, uploaded_path, uploaded)
         self._reject_unknown_submission(

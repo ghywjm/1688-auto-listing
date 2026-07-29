@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path, PureWindowsPath
 
 from PIL import Image, UnidentifiedImageError
 
+from auto_listing.domain.directory_workflows import DirectoryInputFile
 from auto_listing.domain.errors import WorkflowInputError
 
 _SUPPORTED_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
@@ -24,6 +27,22 @@ _ARRAY_DIRECTORIES = {
     "sku_info": "sku",
 }
 _REQUIRED_ARRAY_FIELDS = {"main_image", "detail_image", "comimage"}
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedBailianMainImages:
+    """绑定百炼内存图片参数与同一次读取生成的文件证据。"""
+
+    image_urls: list[str]
+    files: list[DirectoryInputFile]
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedCozeInputImages:
+    """绑定 Coze 本地上传参数与其对应的文件证据。"""
+
+    parameters: dict[str, object]
+    files: list[DirectoryInputFile]
 
 
 class InputDirectoryResolver:
@@ -98,28 +117,46 @@ def discover_bailian_main_images(root: Path) -> list[Path]:
 
 def encode_bailian_main_images(root: Path) -> list[str]:
     """验证本地主图并在内存中编码为百炼可接收的 Base64 Data URL。"""
+    return prepare_bailian_main_images(root).image_urls
+
+
+def prepare_bailian_main_images(root: Path) -> PreparedBailianMainImages:
+    """从同一批受控文件内容生成百炼参数和可迁移审计清单。"""
+    root = Path(root).resolve()
     encoded_images: list[str] = []
+    files: list[DirectoryInputFile] = []
     for path in discover_bailian_main_images(root):
-        try:
-            content = path.read_bytes()
-        except OSError as exc:
-            raise WorkflowInputError(f"百炼标题图片不可读取：{path}") from exc
-        if len(content) > _BAILIAN_IMAGE_MAX_BYTES:
-            raise WorkflowInputError(f"百炼标题图片超过 20 MiB：{path.name}")
-
-        try:
-            with Image.open(BytesIO(content)) as image:
-                image_format = (image.format or "").upper()
-                image.verify()
-        except (OSError, UnidentifiedImageError) as exc:
-            raise WorkflowInputError(f"百炼标题输入不是有效图片：{path.name}") from exc
-
-        mime_type = _BAILIAN_IMAGE_MIME_TYPES.get(image_format)
-        if mime_type is None:
-            raise WorkflowInputError(f"百炼标题图片格式不受支持：{path.name}")
+        content, mime_type = _read_validated_image(
+            path,
+            label="百炼标题",
+            max_bytes=_BAILIAN_IMAGE_MAX_BYTES,
+        )
         encoded = base64.b64encode(content).decode("ascii")
         encoded_images.append(f"data:{mime_type};base64,{encoded}")
-    return encoded_images
+        files.append(_build_input_file(root, path, content, mime_type))
+    return PreparedBailianMainImages(image_urls=encoded_images, files=files)
+
+
+def prepare_coze_input_images(root: Path) -> PreparedCozeInputImages:
+    """发现 Coze 上传参数并为实际上传文件生成内容清单。"""
+    root = Path(root).resolve()
+    parameters = discover_coze_input_images(root)
+    paths: list[Path] = []
+    for field in _ARRAY_DIRECTORIES:
+        value = parameters[field]
+        if not isinstance(value, list):
+            raise WorkflowInputError(f"Coze 图片字段 {field} 必须是文件路径数组")
+        paths.extend(Path(item) for item in value)
+    template = parameters["moban"]
+    if not isinstance(template, str):
+        raise WorkflowInputError("Coze 图片字段 moban 必须是单个文件路径")
+    paths.append(Path(template))
+
+    files: list[DirectoryInputFile] = []
+    for path in paths:
+        content, mime_type = _read_validated_image(path, label="Coze 图片")
+        files.append(_build_input_file(root, path, content, mime_type))
+    return PreparedCozeInputImages(parameters=parameters, files=files)
 
 
 def _discover_images(directory: Path, *, trusted_root: Path) -> list[Path]:
@@ -157,6 +194,46 @@ def _ensure_no_symlink_components(path: Path, trusted_root: Path) -> None:
     for part in relative.parts:
         current /= part
         if current.is_symlink():
-            raise WorkflowInputError(
-                f"工作流输入路径不得包含可能逃逸的符号链接：{current}"
-            )
+            raise WorkflowInputError(f"工作流输入路径不得包含可能逃逸的符号链接：{current}")
+
+
+def _read_validated_image(
+    path: Path,
+    *,
+    label: str,
+    max_bytes: int | None = None,
+) -> tuple[bytes, str]:
+    """一次性读取并验证图片内容，返回原始字节和可信 MIME。"""
+    try:
+        content = path.read_bytes()
+    except OSError as exc:
+        raise WorkflowInputError(f"{label}图片不可读取：{path}") from exc
+    if max_bytes is not None and len(content) > max_bytes:
+        raise WorkflowInputError(f"{label}图片超过 20 MiB：{path.name}")
+
+    try:
+        with Image.open(BytesIO(content)) as image:
+            image_format = (image.format or "").upper()
+            image.verify()
+    except (OSError, UnidentifiedImageError) as exc:
+        raise WorkflowInputError(f"{label}输入不是有效图片：{path.name}") from exc
+
+    mime_type = _BAILIAN_IMAGE_MIME_TYPES.get(image_format)
+    if mime_type is None:
+        raise WorkflowInputError(f"{label}图片格式不受支持：{path.name}")
+    return content, mime_type
+
+
+def _build_input_file(
+    root: Path,
+    path: Path,
+    content: bytes,
+    mime_type: str,
+) -> DirectoryInputFile:
+    """把受控文件转换成不含机器绝对路径的内容证据。"""
+    return DirectoryInputFile(
+        relative_path=path.relative_to(root).as_posix(),
+        size_bytes=len(content),
+        media_type=mime_type,
+        sha256=hashlib.sha256(content).hexdigest(),
+    )

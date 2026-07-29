@@ -1,5 +1,6 @@
 """验证 Coze 本地图片目录的发现、排序和数量约束。"""
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,8 @@ from auto_listing.services.input_image_service import (
     InputDirectoryResolver,
     discover_coze_input_images,
     encode_bailian_main_images,
+    prepare_bailian_main_images,
+    prepare_coze_input_images,
 )
 
 
@@ -26,6 +29,13 @@ def _valid_tree(root: Path) -> None:
     _write_image(root / "detail_image" / "01.png")
     _write_image(root / "comimage" / "01.webp")
     _write_image(root / "moban" / "template.jpeg")
+
+
+def _write_valid_png(path: Path, color: str = "white") -> Path:
+    """创建内容和扩展名一致的 PNG 测试图片。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (2, 2), color).save(path)
+    return path
 
 
 def test_discover_coze_input_images_recurses_filters_and_sorts(tmp_path: Path) -> None:
@@ -180,6 +190,50 @@ def test_encode_bailian_images_as_data_urls(tmp_path: Path) -> None:
 
     assert len(encoded) == 1
     assert encoded[0].startswith("data:image/png;base64,")
+
+
+def test_prepare_bailian_images_builds_portable_content_manifest(
+    tmp_path: Path,
+) -> None:
+    """百炼请求和审计清单必须来自同一次受控读取。"""
+    root = tmp_path / "product"
+    path = _write_valid_png(root / "main" / "main.png")
+
+    prepared = prepare_bailian_main_images(root)
+
+    assert prepared.image_urls[0].startswith("data:image/png;base64,")
+    assert len(prepared.files) == 1
+    assert prepared.files[0].relative_path == "main/main.png"
+    assert prepared.files[0].size_bytes == path.stat().st_size
+    assert prepared.files[0].media_type == "image/png"
+    assert prepared.files[0].sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_prepare_coze_images_builds_manifest_for_exact_remote_files(
+    tmp_path: Path,
+) -> None:
+    """Coze 清单必须覆盖实际上传的全部图片且不含绝对路径。"""
+    root = tmp_path / "product"
+    paths = [
+        _write_valid_png(root / "main" / "main.png", "red"),
+        _write_valid_png(root / "detail_image" / "detail.png", "green"),
+        _write_valid_png(root / "comimage" / "common.png", "blue"),
+        _write_valid_png(root / "sku" / "sku.png", "yellow"),
+        _write_valid_png(root / "moban" / "template.png", "black"),
+    ]
+
+    prepared = prepare_coze_input_images(root)
+
+    assert prepared.parameters["main_image"] == [str(paths[0])]
+    assert [item.relative_path for item in prepared.files] == [
+        "main/main.png",
+        "detail_image/detail.png",
+        "comimage/common.png",
+        "sku/sku.png",
+        "moban/template.png",
+    ]
+    assert all(not item.relative_path.startswith("/") for item in prepared.files)
+    assert all(item.media_type == "image/png" for item in prepared.files)
 
 
 def test_encode_bailian_images_rejects_invalid_content(tmp_path: Path) -> None:

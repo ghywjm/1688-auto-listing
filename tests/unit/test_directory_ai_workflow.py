@@ -1,10 +1,10 @@
 """验证目录输入编排只负责解析、转换并委托现有 AI 工作流。"""
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from PIL import Image
-from pydantic import BaseModel
 
 from auto_listing.domain.ai_workflows import (
     ImageWorkflowInput,
@@ -13,6 +13,7 @@ from auto_listing.domain.ai_workflows import (
     TitleWorkflowInput,
 )
 from auto_listing.domain.directory_workflows import (
+    DirectoryInputManifest,
     DirectoryImageWorkflowInput,
     DirectoryTitleWorkflowInput,
 )
@@ -25,34 +26,48 @@ class FakeAiWorkflow:
 
     def __init__(self) -> None:
         """初始化两类提交记录和稳定排队结果。"""
-        self.title_calls: list[tuple[str, TitleWorkflowInput, BaseModel | None]] = []
-        self.image_calls: list[tuple[str, ImageWorkflowInput, BaseModel | None]] = []
+        self.title_calls: list[
+            tuple[
+                str,
+                TitleWorkflowInput,
+                DirectoryTitleWorkflowInput,
+                DirectoryInputManifest,
+            ]
+        ] = []
+        self.image_calls: list[
+            tuple[
+                str,
+                ImageWorkflowInput,
+                DirectoryImageWorkflowInput,
+                DirectoryInputManifest,
+            ]
+        ] = []
         self.result = RemoteRunResult(
             remote_id="remote-1",
             status=RemoteRunStatus.QUEUED,
             raw_response={"status": "queued"},
         )
 
-    def submit_title(
+    def submit_title_deferred(
         self,
         task_id: str,
-        value: TitleWorkflowInput,
-        *,
-        input_snapshot: BaseModel | None = None,
+        input_snapshot: DirectoryTitleWorkflowInput,
+        prepare: Callable[[], tuple[TitleWorkflowInput, DirectoryInputManifest]],
     ) -> RemoteRunResult:
-        """记录标题远程输入及其独立审计快照。"""
-        self.title_calls.append((task_id, value, input_snapshot))
+        """按需构建并记录标题远程输入及其审计清单。"""
+        value, manifest = prepare()
+        self.title_calls.append((task_id, value, input_snapshot, manifest))
         return self.result
 
-    def submit_images(
+    def submit_images_deferred(
         self,
         task_id: str,
-        value: ImageWorkflowInput,
-        *,
-        input_snapshot: BaseModel | None = None,
+        input_snapshot: DirectoryImageWorkflowInput,
+        prepare: Callable[[], tuple[ImageWorkflowInput, DirectoryInputManifest]],
     ) -> RemoteRunResult:
-        """记录图片远程输入及其独立审计快照。"""
-        self.image_calls.append((task_id, value, input_snapshot))
+        """按需构建并记录图片远程输入及其审计清单。"""
+        value, manifest = prepare()
+        self.image_calls.append((task_id, value, input_snapshot, manifest))
         return self.result
 
 
@@ -88,11 +103,12 @@ def test_submit_title_encodes_main_images_and_uses_request_snapshot(
     result = DirectoryAiWorkflow(target, input_root).submit_title("JOB-1", request)
 
     assert result.remote_id == "remote-1"
-    task_id, remote, snapshot = target.title_calls[0]
+    task_id, remote, snapshot, manifest = target.title_calls[0]
     assert task_id == "JOB-1"
     assert remote.image_url[0].startswith("data:image/png;base64,")
     assert remote.product_info == "保温杯"
     assert snapshot == request
+    assert [item.relative_path for item in manifest.files] == ["main/main.png"]
 
 
 def test_submit_images_discovers_directories_and_uses_request_snapshot(
@@ -113,7 +129,7 @@ def test_submit_images_discovers_directories_and_uses_request_snapshot(
     result = DirectoryAiWorkflow(target, input_root).submit_images("JOB-1", request)
 
     assert result.remote_id == "remote-1"
-    task_id, remote, snapshot = target.image_calls[0]
+    task_id, remote, snapshot, manifest = target.image_calls[0]
     assert task_id == "JOB-1"
     assert remote.main_image == [str(product_root / "main" / "main.png")]
     assert remote.detail_image == [str(product_root / "detail_image" / "detail.png")]
@@ -121,6 +137,13 @@ def test_submit_images_discovers_directories_and_uses_request_snapshot(
     assert remote.sku_info == [str(product_root / "sku" / "sku.png")]
     assert remote.moban == str(product_root / "moban" / "template.png")
     assert snapshot == request
+    assert [item.relative_path for item in manifest.files] == [
+        "main/main.png",
+        "detail_image/detail.png",
+        "comimage/common.png",
+        "sku/sku.png",
+        "moban/template.png",
+    ]
 
 
 def test_directory_workflow_rejects_escaping_input_ref(tmp_path: Path) -> None:

@@ -12,6 +12,8 @@ from auto_listing.domain.ai_workflows import (
     TitleWorkflowInput,
 )
 from auto_listing.domain.directory_workflows import (
+    DirectoryInputFile,
+    DirectoryInputManifest,
     DirectoryImageWorkflowInput,
     DirectoryTitleWorkflowInput,
 )
@@ -101,6 +103,21 @@ def _image_input() -> ImageWorkflowInput:
     )
 
 
+def _input_manifest(input_ref: str = "product") -> DirectoryInputManifest:
+    """创建不含绝对路径和图片正文的稳定输入清单。"""
+    return DirectoryInputManifest(
+        input_ref=input_ref,
+        files=[
+            DirectoryInputFile(
+                relative_path="main/main.png",
+                size_bytes=79,
+                media_type="image/png",
+                sha256="a" * 64,
+            )
+        ],
+    )
+
+
 def _workflow(
     tmp_path: Path,
 ) -> tuple[AiWorkflow, FakeBailianClient, FakeCozeClient]:
@@ -134,6 +151,41 @@ def test_submit_title_is_idempotent_and_locks_input(tmp_path: Path) -> None:
 
     with pytest.raises(WorkflowInputError, match="输入.*不一致"):
         workflow.submit_title("JOB-1", _title_input("另一个商品"))
+
+
+def test_deferred_title_retry_reuses_submission_before_reading_source(
+    tmp_path: Path,
+) -> None:
+    """成功提交后即使源目录已清理，重试也必须直接复用远程任务。"""
+    workflow, bailian, _ = _workflow(tmp_path)
+    snapshot = DirectoryTitleWorkflowInput(
+        input_ref="product",
+        product_info="保温杯",
+        task_type="generate",
+    )
+    prepare_calls = 0
+
+    def prepare() -> tuple[TitleWorkflowInput, DirectoryInputManifest]:
+        """模拟首次仍可读取的目录输入。"""
+        nonlocal prepare_calls
+        prepare_calls += 1
+        return _title_input(), _input_manifest()
+
+    first = workflow.submit_title_deferred("JOB-1", snapshot, prepare)
+
+    def missing_source() -> tuple[TitleWorkflowInput, DirectoryInputManifest]:
+        """模拟本轮结束后已经释放的源目录。"""
+        raise AssertionError("幂等重试不应再次读取目录")
+
+    second = workflow.submit_title_deferred("JOB-1", snapshot, missing_source)
+
+    assert first.remote_id == second.remote_id == "resp-1"
+    assert prepare_calls == 1
+    assert len(bailian.submit_calls) == 1
+    assert workflow.artifact_store.read_json(
+        "JOB-1",
+        "title/input_manifest.json",
+    ) == _input_manifest().model_dump(mode="json")
 
 
 def test_submit_title_persists_explicit_snapshot_instead_of_remote_data(
@@ -307,6 +359,39 @@ def test_submit_and_refresh_images_persists_groups(tmp_path: Path) -> None:
     assert groups["main_images"] == ["https://example.com/main.jpg"]
     assert groups["detail_images"] == ["https://example.com/detail.jpg"]
     assert groups["sku_images"] == ["https://example.com/sku.jpg"]
+
+
+def test_deferred_image_retry_reuses_submission_before_reading_source(
+    tmp_path: Path,
+) -> None:
+    """Coze 成功提交后重试不得因临时源图片已释放而失败。"""
+    workflow, _, coze = _workflow(tmp_path)
+    snapshot = DirectoryImageWorkflowInput(
+        input_ref="product",
+        category="杯子",
+        Product_Name="保温杯",
+        filename="cup-1",
+    )
+    prepare_calls = 0
+
+    def prepare() -> tuple[ImageWorkflowInput, DirectoryInputManifest]:
+        """模拟首次仍可读取的目录输入。"""
+        nonlocal prepare_calls
+        prepare_calls += 1
+        return _image_input(), _input_manifest()
+
+    first = workflow.submit_images_deferred("JOB-1", snapshot, prepare)
+
+    def missing_source() -> tuple[ImageWorkflowInput, DirectoryInputManifest]:
+        """模拟本轮结束后已经释放的源目录。"""
+        raise AssertionError("幂等重试不应再次读取目录")
+
+    second = workflow.submit_images_deferred("JOB-1", snapshot, missing_source)
+
+    assert first.remote_id == second.remote_id == "exec-1"
+    assert prepare_calls == 1
+    assert len(coze.upload_calls) == 1
+    assert len(coze.submit_calls) == 1
 
 
 def test_submit_images_persists_explicit_directory_snapshot(tmp_path: Path) -> None:
