@@ -36,6 +36,14 @@ class InvalidDirectoryAiWorkflow(FakeDirectoryAiWorkflow):
         raise WorkflowInputError("输入目录引用不能逃逸输入根目录")
 
 
+class EmptyRefDirectoryAiWorkflow(FakeDirectoryAiWorkflow):
+    """模拟输入目录引用为空。"""
+
+    def submit_title(self, task_id: str, value: object) -> RemoteRunResult:
+        """把空引用交给统一目录安全错误边界。"""
+        raise WorkflowInputError("输入目录引用必须是输入根目录内的安全相对路径")
+
+
 def _result(remote_id: str) -> RemoteRunResult:
     """创建稳定排队结果。"""
     return RemoteRunResult(
@@ -124,6 +132,21 @@ def test_directory_routes_map_input_errors_to_bad_request(tmp_path: Path) -> Non
 
     assert response.status_code == 400
     assert "逃逸" in response.json()["detail"]
+
+
+def test_directory_routes_map_empty_input_ref_to_bad_request(tmp_path: Path) -> None:
+    """空目录引用也应使用统一 400 领域错误，而不是框架 422。"""
+    response = _client(tmp_path, EmptyRefDirectoryAiWorkflow()).post(
+        "/api/v2/tasks/JOB-1/workflows/title/submit-from-directory",
+        json={
+            "input_ref": "",
+            "product_info": "按动橡皮擦",
+            "task_type": "generate",
+        },
+    )
+
+    assert response.status_code == 400
+    assert "输入目录引用" in response.json()["detail"]
 
 
 def test_directory_routes_require_api_key(tmp_path: Path) -> None:

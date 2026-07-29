@@ -28,7 +28,7 @@ class DirectoryTitleWorkflowInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    input_ref: str = Field(min_length=1)
+    input_ref: str
     product_info: str = Field(min_length=1)
     current_title: str = ""
     task_type: str = Field(min_length=1)
@@ -43,7 +43,7 @@ class DirectoryImageWorkflowInput(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    input_ref: str = Field(min_length=1)
+    input_ref: str
     category: str = Field(min_length=1)
     parameters: str = ""
     platform: str = "1688"
