@@ -1,6 +1,7 @@
 """验证目录输入编排只负责解析、转换并委托现有 AI 工作流。"""
 
 import hashlib
+import json
 from collections.abc import Callable
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from auto_listing.domain.directory_workflows import (
     DirectoryInputManifest,
     DirectoryImageWorkflowInput,
     DirectoryTitleWorkflowInput,
+    DirectoryWorkflowReference,
 )
 from auto_listing.domain.errors import WorkflowInputError
 from auto_listing.orchestration.directory_ai_workflow import DirectoryAiWorkflow
@@ -104,6 +106,28 @@ def _write_valid_image_tree(root: Path) -> None:
     _write_png(root / "moban" / "template.png")
 
 
+def _write_workflow_file(root: Path) -> None:
+    """写入不含任何图片路径的完整工作流参数文件。"""
+    (root / "workflow.json").write_text(
+        json.dumps(
+            {
+                "title": {
+                    "product_info": "保温杯",
+                    "max_results": 10,
+                    "top_k": 10,
+                    "candidate_count": 5,
+                },
+                "images": {
+                    "Product_Name": "保温杯",
+                    "category": "杯子",
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+
 @pytest.mark.parametrize(
     "relative_path",
     [
@@ -133,13 +157,11 @@ def test_submit_title_encodes_main_images_and_uses_request_snapshot(
 ) -> None:
     """标题目录提交应内存编码主图并保存逻辑目录快照。"""
     input_root = tmp_path / "inputs"
-    _write_valid_image_tree(input_root / "product")
+    product_root = input_root / "product"
+    _write_valid_image_tree(product_root)
+    _write_workflow_file(product_root)
     target = FakeAiWorkflow()
-    request = DirectoryTitleWorkflowInput(
-        input_ref="product",
-        product_info="保温杯",
-        task_type="generate",
-    )
+    request = DirectoryWorkflowReference(input_ref="product")
 
     result = DirectoryAiWorkflow(target, input_root).submit_title("JOB-1", request)
 
@@ -148,7 +170,11 @@ def test_submit_title_encodes_main_images_and_uses_request_snapshot(
     assert task_id == "JOB-1"
     assert remote.image_url[0].startswith("data:image/png;base64,")
     assert remote.product_info == "保温杯"
-    assert snapshot == request
+    assert remote.task_type == ""
+    assert remote.top_k == 10
+    assert remote.candidate_count == 5
+    assert snapshot.input_ref == request.input_ref
+    assert snapshot.product_info == "保温杯"
     assert [item.relative_path for item in manifest.files] == ["main/main.png"]
 
 
@@ -159,13 +185,9 @@ def test_submit_images_discovers_directories_and_uses_request_snapshot(
     input_root = tmp_path / "inputs"
     product_root = input_root / "product"
     _write_valid_image_tree(product_root)
+    _write_workflow_file(product_root)
     target = FakeAiWorkflow()
-    request = DirectoryImageWorkflowInput(
-        input_ref="product",
-        category="杯子",
-        Product_Name="保温杯",
-        filename="cup-1",
-    )
+    request = DirectoryWorkflowReference(input_ref="product")
 
     result = DirectoryAiWorkflow(target, input_root).submit_images("JOB-1", request)
 
@@ -181,7 +203,10 @@ def test_submit_images_discovers_directories_and_uses_request_snapshot(
     ]
     assert all(not path.is_relative_to(product_root) for path in remote_paths)
     assert all(not path.exists() for path in remote_paths)
-    assert snapshot == request
+    assert snapshot.input_ref == request.input_ref
+    assert snapshot.product_name == "保温杯"
+    assert snapshot.category == "杯子"
+    assert snapshot.filename == ""
     assert [item.relative_path for item in manifest.files] == [
         "main/main.png",
         "detail_image/detail.png",
@@ -195,11 +220,7 @@ def test_submit_images_discovers_directories_and_uses_request_snapshot(
 def test_directory_workflow_rejects_escaping_input_ref(tmp_path: Path) -> None:
     """非法目录引用必须在调用底层 AI 工作流前失败。"""
     target = FakeAiWorkflow()
-    request = DirectoryTitleWorkflowInput(
-        input_ref="../escape",
-        product_info="保温杯",
-        task_type="generate",
-    )
+    request = DirectoryWorkflowReference(input_ref="../escape")
 
     with pytest.raises(WorkflowInputError, match="输入目录引用"):
         DirectoryAiWorkflow(target, tmp_path / "inputs").submit_title("JOB-1", request)
@@ -212,15 +233,12 @@ def test_submit_images_releases_private_copies_when_upload_fails(
 ) -> None:
     """Coze 上传失败时也必须释放本轮私有临时图片。"""
     input_root = tmp_path / "inputs"
-    _write_valid_image_tree(input_root / "product")
+    product_root = input_root / "product"
+    _write_valid_image_tree(product_root)
+    _write_workflow_file(product_root)
     target = FakeAiWorkflow()
     target.fail_image_submission = True
-    request = DirectoryImageWorkflowInput(
-        input_ref="product",
-        category="杯子",
-        Product_Name="保温杯",
-        filename="cup-1",
-    )
+    request = DirectoryWorkflowReference(input_ref="product")
 
     with pytest.raises(RuntimeError, match="上传失败"):
         DirectoryAiWorkflow(target, input_root).submit_images("JOB-1", request)
@@ -234,3 +252,35 @@ def test_submit_images_releases_private_copies_when_upload_fails(
         Path(remote.moban),
     ]
     assert all(not path.exists() for path in remote_paths)
+
+
+def test_directory_workflow_requires_workflow_json(tmp_path: Path) -> None:
+    """商品目录缺少参数文件时必须在远程提交前失败。"""
+    input_root = tmp_path / "inputs"
+    _write_valid_image_tree(input_root / "product")
+    target = FakeAiWorkflow()
+
+    with pytest.raises(WorkflowInputError, match=r"workflow\.json.*不存在"):
+        DirectoryAiWorkflow(target, input_root).submit_title(
+            "JOB-1",
+            DirectoryWorkflowReference(input_ref="product"),
+        )
+
+    assert target.title_calls == []
+
+
+def test_directory_workflow_rejects_invalid_workflow_json(tmp_path: Path) -> None:
+    """参数文件不是合法 JSON 时必须返回明确输入错误。"""
+    input_root = tmp_path / "inputs"
+    product_root = input_root / "product"
+    _write_valid_image_tree(product_root)
+    (product_root / "workflow.json").write_text("{", encoding="utf-8")
+    target = FakeAiWorkflow()
+
+    with pytest.raises(WorkflowInputError, match=r"workflow\.json.*JSON"):
+        DirectoryAiWorkflow(target, input_root).submit_images(
+            "JOB-1",
+            DirectoryWorkflowReference(input_ref="product"),
+        )
+
+    assert target.image_calls == []

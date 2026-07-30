@@ -1,10 +1,11 @@
 """把受限本地目录输入转换后委托给既有 AI 工作流。"""
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from auto_listing.domain.ai_workflows import (
     ImageWorkflowInput,
@@ -15,7 +16,10 @@ from auto_listing.domain.directory_workflows import (
     DirectoryInputManifest,
     DirectoryImageWorkflowInput,
     DirectoryTitleWorkflowInput,
+    DirectoryWorkflowParameters,
+    DirectoryWorkflowReference,
 )
+from auto_listing.domain.errors import WorkflowInputError
 from auto_listing.services.input_image_service import (
     InputDirectoryResolver,
     PreparedCozeInputImages,
@@ -57,17 +61,22 @@ class DirectoryAiWorkflow:
     def submit_title(
         self,
         task_id: str,
-        value: DirectoryTitleWorkflowInput,
+        value: DirectoryWorkflowReference,
     ) -> RemoteRunResult:
         """编码目录主图后委托既有百炼标题提交。"""
+        input_directory = self.input_resolver.resolve(value.input_ref)
+        parameters = _load_workflow_parameters(input_directory)
+        input_snapshot = DirectoryTitleWorkflowInput(
+            input_ref=value.input_ref,
+            **parameters.title.model_dump(),
+        )
 
         def prepare() -> tuple[TitleWorkflowInput, BaseModel]:
             """仅在底层幂等预检未命中时读取并编码本地图片。"""
-            input_directory = self.input_resolver.resolve(value.input_ref)
             prepared = prepare_bailian_main_images(input_directory)
             remote_input = TitleWorkflowInput(
                 image_url=prepared.image_urls,
-                **value.model_dump(exclude={"input_ref"}),
+                **input_snapshot.model_dump(exclude={"input_ref"}),
             )
             manifest = DirectoryInputManifest(
                 input_ref=value.input_ref,
@@ -75,25 +84,32 @@ class DirectoryAiWorkflow:
             )
             return remote_input, manifest
 
-        return self.ai_workflow.submit_title_deferred(task_id, value, prepare)
+        return self.ai_workflow.submit_title_deferred(task_id, input_snapshot, prepare)
 
     def submit_images(
         self,
         task_id: str,
-        value: DirectoryImageWorkflowInput,
+        value: DirectoryWorkflowReference,
     ) -> RemoteRunResult:
         """扫描目录图片后委托既有 Coze 图片提交。"""
+        input_directory = self.input_resolver.resolve(value.input_ref)
+        parameters = _load_workflow_parameters(input_directory)
+        input_snapshot = DirectoryImageWorkflowInput.model_validate(
+            {
+                "input_ref": value.input_ref,
+                **parameters.images.model_dump(by_alias=True),
+            }
+        )
         prepared_inputs: list[PreparedCozeInputImages] = []
 
         def prepare() -> tuple[ImageWorkflowInput, BaseModel]:
             """仅在底层幂等预检未命中时扫描并校验本地图片。"""
-            input_directory = self.input_resolver.resolve(value.input_ref)
             prepared = prepare_coze_input_images(input_directory)
             prepared_inputs.append(prepared)
             remote_input = ImageWorkflowInput.model_validate(
                 {
                     **prepared.parameters,
-                    **value.model_dump(exclude={"input_ref"}, by_alias=True),
+                    **input_snapshot.model_dump(exclude={"input_ref"}, by_alias=True),
                 }
             )
             manifest = DirectoryInputManifest(
@@ -103,7 +119,40 @@ class DirectoryAiWorkflow:
             return remote_input, manifest
 
         try:
-            return self.ai_workflow.submit_images_deferred(task_id, value, prepare)
+            return self.ai_workflow.submit_images_deferred(
+                task_id,
+                input_snapshot,
+                prepare,
+            )
         finally:
             for prepared in prepared_inputs:
                 prepared.cleanup()
+
+
+def _load_workflow_parameters(input_directory: Path) -> DirectoryWorkflowParameters:
+    """读取并严格校验商品目录中的 workflow.json。"""
+    path = input_directory / "workflow.json"
+    if path.is_symlink():
+        raise WorkflowInputError(f"工作流参数文件不得是符号链接：{path}")
+    try:
+        content = path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise WorkflowInputError(f"工作流参数文件 workflow.json 不存在：{path}") from exc
+    except UnicodeDecodeError as exc:
+        raise WorkflowInputError(
+            f"工作流参数文件 workflow.json 必须使用 UTF-8 编码：{path}"
+        ) from exc
+    except OSError as exc:
+        raise WorkflowInputError(f"工作流参数文件 workflow.json 不可读取：{path}") from exc
+
+    try:
+        payload = json.loads(content)
+    except json.JSONDecodeError as exc:
+        raise WorkflowInputError(
+            f"工作流参数文件 workflow.json 不是合法 JSON：第 {exc.lineno} 行第 {exc.colno} 列"
+        ) from exc
+
+    try:
+        return DirectoryWorkflowParameters.model_validate(payload)
+    except ValidationError as exc:
+        raise WorkflowInputError(f"工作流参数文件 workflow.json 字段校验失败：{exc}") from exc

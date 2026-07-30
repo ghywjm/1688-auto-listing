@@ -5,10 +5,7 @@ from typing import Protocol
 from fastapi import APIRouter, HTTPException, Request, status
 
 from auto_listing.domain.ai_workflows import RemoteRunResult
-from auto_listing.domain.directory_workflows import (
-    DirectoryImageWorkflowInput,
-    DirectoryTitleWorkflowInput,
-)
+from auto_listing.domain.directory_workflows import DirectoryWorkflowReference
 from auto_listing.web.ai_routes import raise_ai_workflow_http_error
 
 
@@ -18,7 +15,7 @@ class DirectoryAiWorkflowProtocol(Protocol):
     def submit_title(
         self,
         task_id: str,
-        value: DirectoryTitleWorkflowInput,
+        value: DirectoryWorkflowReference,
     ) -> RemoteRunResult:
         """从目录提交标题任务。"""
         ...
@@ -26,7 +23,7 @@ class DirectoryAiWorkflowProtocol(Protocol):
     def submit_images(
         self,
         task_id: str,
-        value: DirectoryImageWorkflowInput,
+        value: DirectoryWorkflowReference,
     ) -> RemoteRunResult:
         """从目录提交图片任务。"""
         ...
@@ -50,7 +47,7 @@ def create_directory_ai_router() -> APIRouter:
     @router.post("/title/submit-from-directory", response_model=RemoteRunResult)
     def submit_title_from_directory(
         task_id: str,
-        body: DirectoryTitleWorkflowInput,
+        body: DirectoryWorkflowReference,
         request: Request,
     ) -> RemoteRunResult:
         """从配置输入根目录提交百炼标题任务。"""
@@ -65,7 +62,7 @@ def create_directory_ai_router() -> APIRouter:
     @router.post("/images/submit-from-directory", response_model=RemoteRunResult)
     def submit_images_from_directory(
         task_id: str,
-        body: DirectoryImageWorkflowInput,
+        body: DirectoryWorkflowReference,
         request: Request,
     ) -> RemoteRunResult:
         """从配置输入根目录提交 Coze 图片任务。"""

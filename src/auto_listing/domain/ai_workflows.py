@@ -34,10 +34,10 @@ class TitleWorkflowInput(BaseModel):
     image_url: list[str] = Field(min_length=1)
     product_info: str = Field(min_length=1)
     current_title: str = ""
-    task_type: str = Field(min_length=1)
+    task_type: str = ""
     max_results: int = Field(default=10, ge=1)
-    top_k: int = Field(default=8, ge=1)
-    candidate_count: int = Field(default=8, ge=1)
+    top_k: int = Field(default=10, ge=1)
+    candidate_count: int = Field(default=5, ge=1)
     brand_name: str = ""
 
 
@@ -61,7 +61,7 @@ class ImageWorkflowInput(BaseModel):
     sku_info: list[str] = Field(default_factory=list)
     platform: str = "1688"
     product_name: str = Field(alias="Product_Name", min_length=1)
-    filename: str = Field(min_length=1)
+    filename: str = ""
     moban: str = Field(min_length=1)
 
 

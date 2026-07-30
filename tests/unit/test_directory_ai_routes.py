@@ -70,15 +70,11 @@ def _client(
 
 
 def test_v2_title_directory_submit_delegates_request(tmp_path: Path) -> None:
-    """标题目录接口应委托独立目录编排器并返回标准远程状态。"""
+    """标题目录接口应只凭输入目录引用委托工作流。"""
     workflow = FakeDirectoryAiWorkflow()
     response = _client(tmp_path, workflow).post(
         "/api/v2/tasks/JOB-1/workflows/title/submit-from-directory",
-        json={
-            "input_ref": "TEST-001-images",
-            "product_info": "按动橡皮擦",
-            "task_type": "generate",
-        },
+        json={"input_ref": "TEST-001-images"},
     )
 
     assert response.status_code == 200
@@ -87,16 +83,11 @@ def test_v2_title_directory_submit_delegates_request(tmp_path: Path) -> None:
 
 
 def test_v2_image_directory_submit_delegates_request(tmp_path: Path) -> None:
-    """图片目录接口应委托独立目录编排器并保留 Coze 字段别名。"""
+    """图片目录接口应只凭输入目录引用委托工作流。"""
     workflow = FakeDirectoryAiWorkflow()
     response = _client(tmp_path, workflow).post(
         "/api/v2/tasks/JOB-1/workflows/images/submit-from-directory",
-        json={
-            "input_ref": "TEST-001-images",
-            "category": "文具",
-            "Product_Name": "按动橡皮擦",
-            "filename": "REAL-AI-001",
-        },
+        json={"input_ref": "TEST-001-images"},
     )
 
     assert response.status_code == 200
@@ -108,11 +99,7 @@ def test_directory_routes_report_missing_configuration(tmp_path: Path) -> None:
     """未装配目录编排器时必须明确返回 503。"""
     response = _client(tmp_path, None).post(
         "/api/v2/tasks/JOB-1/workflows/title/submit-from-directory",
-        json={
-            "input_ref": "TEST-001-images",
-            "product_info": "按动橡皮擦",
-            "task_type": "generate",
-        },
+        json={"input_ref": "TEST-001-images"},
     )
 
     assert response.status_code == 503
@@ -123,11 +110,7 @@ def test_directory_routes_map_input_errors_to_bad_request(tmp_path: Path) -> Non
     """安全目录校验错误必须映射为 400 而不是服务异常。"""
     response = _client(tmp_path, InvalidDirectoryAiWorkflow()).post(
         "/api/v2/tasks/JOB-1/workflows/title/submit-from-directory",
-        json={
-            "input_ref": "../escape",
-            "product_info": "按动橡皮擦",
-            "task_type": "generate",
-        },
+        json={"input_ref": "../escape"},
     )
 
     assert response.status_code == 400
@@ -138,11 +121,7 @@ def test_directory_routes_map_empty_input_ref_to_bad_request(tmp_path: Path) -> 
     """空目录引用也应使用统一 400 领域错误，而不是框架 422。"""
     response = _client(tmp_path, EmptyRefDirectoryAiWorkflow()).post(
         "/api/v2/tasks/JOB-1/workflows/title/submit-from-directory",
-        json={
-            "input_ref": "",
-            "product_info": "按动橡皮擦",
-            "task_type": "generate",
-        },
+        json={"input_ref": ""},
     )
 
     assert response.status_code == 400
@@ -157,11 +136,23 @@ def test_directory_routes_require_api_key(tmp_path: Path) -> None:
         api_key="test-api-key",
     ).post(
         "/api/v2/tasks/JOB-1/workflows/title/submit-from-directory",
+        json={"input_ref": "TEST-001-images"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_directory_routes_reject_business_fields_in_request_body(
+    tmp_path: Path,
+) -> None:
+    """目录接口的业务参数必须来自 workflow.json，不能由请求体覆盖。"""
+    response = _client(tmp_path, FakeDirectoryAiWorkflow()).post(
+        "/api/v2/tasks/JOB-1/workflows/title/submit-from-directory",
         json={
             "input_ref": "TEST-001-images",
-            "product_info": "按动橡皮擦",
+            "product_info": "请求体中的错误商品",
             "task_type": "generate",
         },
     )
 
-    assert response.status_code == 401
+    assert response.status_code == 422
