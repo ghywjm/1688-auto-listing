@@ -1,5 +1,12 @@
 # 1688 商品自动上架服务
 
+
+cd /Users/bln/自动上架/1688-auto-listing
+  conda activate 1688_zdsj
+  auto-listing serve
+
+
+
 本项目并行调用百炼标题应用、Coze 图片工作流和百炼属性应用，在三路结果全部完成后读取
 运营 Excel，使用最新 1688 Schema 合并商品草稿。图片上传到 1688 相册后，系统会携带正式
 图片 URL 再次调用 `getSubSchema`，只有最终 Schema 稳定且 Payload 校验通过才允许发布。

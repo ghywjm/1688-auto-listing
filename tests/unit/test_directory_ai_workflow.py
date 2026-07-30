@@ -265,10 +265,8 @@ def test_submit_attributes_reuses_title_main_images(tmp_path: Path) -> None:
     assert biz_params["lieu"] == "橡皮擦"
     assert biz_params["product_name"] == "按动橡皮擦"
     image = biz_params["image"]
-    assert isinstance(image, dict)
-    urls = image["url"]
-    assert isinstance(urls, list)
-    assert urls[0].startswith("data:image/png;base64,")
+    assert isinstance(image, list)
+    assert image[0]["url"].startswith("data:image/png;base64,")
     assert [item.relative_path for item in manifest.files] == ["main/main.png"]
 
 

@@ -123,7 +123,7 @@ def test_submit_prepared_uses_remote_mapping_without_persisting_base64(
         "TASK-1",
         _input(),
         {
-            "image": {"url": [data_url]},
+            "image": [{"name": "image-1.jpg", "url": data_url}],
             "lieu": "橡皮擦",
             "product_name": "按动橡皮擦",
         },
@@ -131,7 +131,7 @@ def test_submit_prepared_uses_remote_mapping_without_persisting_base64(
     )
 
     _, biz_params = gateway.submit_calls[0]
-    assert biz_params["image"] == {"url": [data_url]}
+    assert biz_params["image"] == [{"name": "image-1.jpg", "url": data_url}]
     saved_input = artifacts.read_json("TASK-1", "attributes/input.v2.json")
     assert data_url not in str(saved_input)
     assert artifacts.read_json(

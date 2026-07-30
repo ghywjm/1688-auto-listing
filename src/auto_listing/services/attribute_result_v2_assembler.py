@@ -268,7 +268,7 @@ def _build_pricing(
 ) -> DraftPricing:
     """按工作流报价决策选择规格价格或运营数量阶梯。"""
     total_sales = sum(sku.stock for sku in result.sku_table)
-    if result.pricing_values.quotation_type.value == 2:
+    if result.pricing_values.quotation_type is not None and result.pricing_values.quotation_type.value == 2:
         return DraftPricing(
             mode=DraftPricingMode.QUANTITY,
             quantity_ranges=operations.pricing.ranges,

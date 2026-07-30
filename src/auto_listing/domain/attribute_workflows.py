@@ -72,10 +72,10 @@ class AttributeSkuResultV2(StrictAttributeModel):
 
     source_pic: str = ""
     image_url: str = ""
-    length_cm: Decimal = Field(validation_alias="length", gt=0)
+    length_cm: Decimal | None = Field(default=None, validation_alias="length", ge=0)
     image_binding_key: str = Field(min_length=1)
     style_code: str = Field(min_length=1)
-    weight_g: Decimal = Field(validation_alias="weight", gt=0)
+    weight_g: Decimal | None = Field(default=None, validation_alias="weight", ge=0)
     sku_id: str = Field(min_length=1)
     reference_price: Decimal | None = Field(default=None, ge=0)
     price_usage: str = ""
@@ -84,11 +84,11 @@ class AttributeSkuResultV2(StrictAttributeModel):
     price_source: str = ""
     volume: Decimal | None = Field(default=None, ge=0)
     properties_value: str = ""
-    width_cm: Decimal = Field(validation_alias="width", gt=0)
+    width_cm: Decimal | None = Field(default=None, validation_alias="width", ge=0)
     stock: int = Field(ge=0)
     sku_code: str = Field(min_length=1)
     cost_price: Decimal | None = Field(default=None, ge=0)
-    height_cm: Decimal = Field(validation_alias="height", gt=0)
+    height_cm: Decimal | None = Field(default=None, validation_alias="height", ge=0)
 
 
 class WorkflowImagesResultV2(StrictAttributeModel):
@@ -145,7 +145,7 @@ class PricingResultV2(StrictAttributeModel):
     quantity_quotation: QuantityQuotationResultV2
     sku_prices: list[dict[str, JsonValue]] = Field(default_factory=list)
     sku_price_source: str = ""
-    quotation_type: QuotationTypeResultV2
+    quotation_type: QuotationTypeResultV2 | None = None
     decision_source: str = Field(min_length=1)
     decision_reason_code: str = ""
 

@@ -288,7 +288,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     if not api_key:
         raise ExternalConfigurationError("启动服务需要设置 AUTO_LISTING_API_KEY")
     task_repository = build_task_repository(settings)
-    http_client = httpx.Client()
+    http_client = httpx.Client(timeout=30.0)
     try:
         alibaba_client = build_alibaba_client(settings, http_client)
         ai_workflow = build_ai_workflow(settings, task_repository, http_client)

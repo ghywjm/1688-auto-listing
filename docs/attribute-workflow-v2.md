@@ -32,7 +32,7 @@ POST /api/v2/tasks/{task_id}/workflows/attributes/submit-from-directory
 
 ```json
 {
-  "image": {"url": ["data:image/jpeg;base64,..."]},
+  "image": [{"name": "image-1.jpg", "url": "data:image/jpeg;base64,..."}],
   "lieu": "橡皮擦",
   "product_name": "按动橡皮擦"
 }

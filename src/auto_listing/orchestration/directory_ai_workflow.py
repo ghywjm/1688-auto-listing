@@ -136,7 +136,10 @@ class DirectoryAiWorkflow:
             task_id,
             remote_input,
             {
-                "image": {"url": prepared.image_urls},
+                "image": [
+                    {"name": f"image-{i + 1}.jpg", "url": url}
+                    for i, url in enumerate(prepared.image_urls)
+                ],
                 "lieu": value.lieu,
                 "product_name": value.product_name,
             },
