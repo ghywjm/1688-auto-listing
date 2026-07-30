@@ -1,0 +1,544 @@
+{
+"sale_prop": {
+"p-1234": {
+"ui_type": "input",
+"readonly": false,
+"values": [
+{
+"text": "超萌Puppy 3159（1支装）",
+"value": "超萌Puppy 3159（1支装）"
+},
+{
+"text": "奶牛啵啵 3162（1支装）",
+"value": "奶牛啵啵 3162（1支装）"
+},
+{
+"text": "豚门永存 3158（1支装）",
+"value": "豚门永存 3158（1支装）"
+},
+{
+"text": "甜心米粒 3264（1支装）",
+"value": "甜心米粒 3264（1支装）"
+}
+],
+"customizable": true,
+"label": "规格",
+"required": true,
+"max_items": 100,
+"support_img": true
+},
+"p-3216": {
+"ui_type": "input",
+"readonly": false,
+"values": [],
+"customizable": true,
+"label": "颜色",
+"required": false,
+"max_items": 100,
+"support_img": false
+}
+},
+"images": {
+"detail_images": [],
+"sku_images": [],
+"main_images": []
+},
+"category_name": "橡皮擦",
+"logistics_values": {
+"freight": {
+"canQuitTime": 0,
+"freightType": "T"
+},
+"officialLogistics": {
+"showLogisticsCategory": "item"
+},
+"cbuSendAddress": {
+"value": 32358509
+}
+},
+"title": "",
+"sku_table": [
+{
+"source_pic": "https://images-erp.sursung.com/prod/erp/ItemSku/13478373/20260122/BF8DCCFBF2F3407C9C87646AC5E24243.jpg?name=sku4_3159超萌PUppy.jpg",
+"image_url": "",
+"length": 10.7,
+"image_binding_key": "超萌Puppy 3159（1支装）",
+"style_code": "按动橡皮擦",
+"weight": 27,
+"sku_id": "ADXPC-001",
+"reference_price": 0.75,
+"price_usage": "reference_only_waiting_quantity_ranges",
+"source": "jushuitan",
+"sale_attributes": [
+{
+"name": "p-1234",
+"label": "规格",
+"text": "超萌Puppy 3159（1支装）",
+"value": "超萌Puppy 3159（1支装）",
+"property_id": 1234
+}
+],
+"price_source": "jushuitan_basic_sale_price",
+"volume": 28.89,
+"properties_value": "超萌Puppy 3159（1支装）",
+"width": 1.8,
+"stock": 1000,
+"sku_code": "ADXPC-001",
+"cost_price": 0.58,
+"height": 1.5
+},
+{
+"source_pic": "https://images-erp.sursung.com/prod/erp/ItemSku/13478373/20260122/DE4FA61029E1487E9E6167694AA7E0EF.jpg?name=sku3_3162奶牛啵啵.jpg",
+"image_url": "",
+"length": 10.7,
+"image_binding_key": "奶牛啵啵 3162（1支装）",
+"style_code": "按动橡皮擦",
+"weight": 27,
+"sku_id": "ADXPC-002",
+"reference_price": 0.75,
+"price_usage": "reference_only_waiting_quantity_ranges",
+"source": "jushuitan",
+"sale_attributes": [
+{
+"name": "p-1234",
+"label": "规格",
+"text": "奶牛啵啵 3162（1支装）",
+"value": "奶牛啵啵 3162（1支装）",
+"property_id": 1234
+}
+],
+"price_source": "jushuitan_basic_sale_price",
+"volume": 28.89,
+"properties_value": "奶牛啵啵 3162（1支装）",
+"width": 1.8,
+"stock": 1000,
+"sku_code": "ADXPC-002",
+"cost_price": 0.58,
+"height": 1.5
+},
+{
+"source_pic": "https://images-erp.sursung.com/prod/erp/ItemSku/13478373/20260122/149F988FA3E94A74915F8AA1444922D3.jpg?name=sku8_3158豚门永存.jpg",
+"image_url": "",
+"length": 10.7,
+"image_binding_key": "豚门永存 3158（1支装）",
+"style_code": "按动橡皮擦",
+"weight": 27,
+"sku_id": "ADXPC-004",
+"reference_price": 0.75,
+"price_usage": "reference_only_waiting_quantity_ranges",
+"source": "jushuitan",
+"sale_attributes": [
+{
+"name": "p-1234",
+"label": "规格",
+"text": "豚门永存 3158（1支装）",
+"value": "豚门永存 3158（1支装）",
+"property_id": 1234
+}
+],
+"price_source": "jushuitan_basic_sale_price",
+"volume": 28.89,
+"properties_value": "豚门永存 3158（1支装）",
+"width": 1.8,
+"stock": 1000,
+"sku_code": "ADXPC-004",
+"cost_price": 0.58,
+"height": 1.5
+},
+{
+"source_pic": "https://images-erp.sursung.com/prod/erp/ItemSku/13478373/20260122/EF140B75F610499DBFC8C1AE4DC9BBCD.jpg?name=sku2_3164甜心米粒.jpg",
+"image_url": "",
+"length": 10.7,
+"image_binding_key": "甜心米粒 3264（1支装）",
+"style_code": "按动橡皮擦",
+"weight": 27,
+"sku_id": "ADXPC-003",
+"reference_price": 0.75,
+"price_usage": "reference_only_waiting_quantity_ranges",
+"source": "jushuitan",
+"sale_attributes": [
+{
+"name": "p-1234",
+"label": "规格",
+"text": "甜心米粒 3264（1支装）",
+"value": "甜心米粒 3264（1支装）",
+"property_id": 1234
+}
+],
+"price_source": "jushuitan_basic_sale_price",
+"volume": 28.89,
+"properties_value": "甜心米粒 3264（1支装）",
+"width": 1.8,
+"stock": 1000,
+"sku_code": "ADXPC-003",
+"cost_price": 0.58,
+"height": 1.5
+}
+],
+"scene": "popular",
+"trade_values": {
+"cbuUnit": {
+"unit": "个"
+},
+"supplyType": {
+"value": 1
+},
+"invReduce": {
+"value": "2"
+},
+"quotationType": {
+"value": 2
+},
+"onlineTrade": {
+"value": 17410
+}
+},
+"product_values": {
+"importProp": {
+"isImportMember": false,
+"importWareDate": "2",
+"isImportOffer": "N",
+"hasOriginCountryCert": "N",
+"importWareHouse": "CustomsCleared",
+"tpIsImportable": true,
+"isImportHighRiskCategory": false,
+"empty": false
+},
+"upshelfTime": {
+"value": 1
+},
+"lightCustom": {
+"text": "不支持",
+"value": -9999
+}
+},
+"schema_hash": "DYN-525FC05A",
+"category_id": 1033061,
+"inventory_values": {
+"mode": "fixed_per_real_sku",
+"sku_inventory": [
+{
+"sku_id": "ADXPC-001",
+"stock": 1000
+},
+{
+"sku_id": "ADXPC-002",
+"stock": 1000
+},
+{
+"sku_id": "ADXPC-004",
+"stock": 1000
+},
+{
+"sku_id": "ADXPC-003",
+"stock": 1000
+}
+],
+"stock_per_sku": 1000,
+"inventory_reduce": {
+"value": "2"
+}
+},
+"component_values": {
+"importProp": {
+"isImportMember": false,
+"importWareDate": "2",
+"isImportOffer": "N",
+"hasOriginCountryCert": "N",
+"importWareHouse": "CustomsCleared",
+"tpIsImportable": true,
+"isImportHighRiskCategory": false,
+"empty": false
+},
+"cbuUnit": {
+"unit": "个"
+},
+"freight": {
+"canQuitTime": 0,
+"freightType": "T"
+},
+"supplyType": {
+"value": 1
+},
+"upshelfTime": {
+"value": 1
+},
+"invReduce": {
+"value": "2"
+},
+"officialLogistics": {
+"showLogisticsCategory": "item"
+},
+"totalSales": 4000,
+"lightCustom": {
+"text": "不支持",
+"value": -9999
+},
+"quotationType": {
+"value": 2
+},
+"cbuSendAddress": {
+"value": 32358509
+},
+"onlineTrade": {
+"value": 17410
+}
+},
+"cat_prop": {
+"p-182282223-182318189": {
+"ui_type": "checkbox",
+"readonly": false,
+"customizable": true,
+"label": "主要下游平台",
+"text": "其他",
+"required": false,
+"max_items": 0
+},
+"p-446": {
+"ui_type": "input",
+"readonly": false,
+"customizable": true,
+"label": "尺寸",
+"text": "10.7×1.8×1.5",
+"required": true,
+"max_items": 0
+},
+"p-3151": {
+"ui_type": "input",
+"readonly": false,
+"customizable": true,
+"label": "型号",
+"text": "231108",
+"required": true,
+"max_items": 0
+},
+"p-143220385": {
+"ui_type": "select",
+"readonly": false,
+"customizable": false,
+"label": "是否专利货源",
+"text": "否",
+"required": false,
+"max_items": 0
+},
+"p-2176": {
+"ui_type": "select",
+"readonly": false,
+"customizable": true,
+"label": "品牌",
+"text": "物岛",
+"required": true,
+"max_items": 0
+},
+"p-287": {
+"ui_type": "checkbox",
+"readonly": false,
+"customizable": false,
+"label": "材质",
+"text": "橡胶",
+"required": true,
+"max_items": 0
+},
+"p-2583": {
+"ui_type": "checkbox",
+"readonly": false,
+"customizable": false,
+"label": "适用年龄",
+"text": "3-6岁(含)",
+"required": false,
+"max_items": 0
+},
+"p-3310": {
+"ui_type": "input",
+"readonly": false,
+"customizable": true,
+"label": "用途",
+"text": "擦字",
+"required": false,
+"max_items": 0
+},
+"p-1498": {
+"ui_type": "select",
+"readonly": false,
+"customizable": false,
+"label": "加印LOGO",
+"text": "可以",
+"required": false,
+"max_items": 0
+},
+"p-2600": {
+"ui_type": "select",
+"readonly": false,
+"customizable": false,
+"label": "适用性别",
+"text": "男女通用",
+"required": false,
+"max_items": 0
+},
+"p-1398": {
+"ui_type": "input",
+"readonly": false,
+"customizable": true,
+"label": "货号",
+"text": "按动橡皮擦",
+"required": false,
+"max_items": 0
+},
+"p-3426": {
+"ui_type": "select",
+"readonly": false,
+"customizable": false,
+"label": "造型",
+"text": "卡通",
+"required": true,
+"max_items": 0
+},
+"p-1661": {
+"ui_type": "input",
+"readonly": false,
+"customizable": true,
+"label": "净重",
+"text": "27",
+"required": false,
+"max_items": 0
+},
+"p-7869": {
+"ui_type": "select",
+"readonly": false,
+"customizable": false,
+"label": "是否进口",
+"text": "否",
+"required": true,
+"max_items": 0
+},
+"p-233195015": {
+"ui_type": "select",
+"readonly": false,
+"customizable": false,
+"label": "是否属于礼品",
+"text": "是",
+"required": true,
+"max_items": 0
+},
+"p-100000729": {
+"ui_type": "select",
+"readonly": false,
+"customizable": false,
+"label": "加工定制",
+"text": "是",
+"required": false,
+"max_items": 0
+},
+"p-182282223-193290003": {
+"ui_type": "select",
+"readonly": false,
+"customizable": false,
+"label": "有可授权的自有品牌",
+"text": "否",
+"required": false,
+"max_items": 0
+},
+"p-10187643": {
+"ui_type": "select",
+"readonly": false,
+"customizable": false,
+"label": "是否电动",
+"text": "否",
+"required": false,
+"max_items": 0
+},
+"p-182282223-193290002": {
+"ui_type": "checkbox",
+"readonly": false,
+"customizable": true,
+"label": "主要销售地区",
+"text": "欧洲,北美,南美,东南亚,东北亚,中东,非洲,其他",
+"required": false,
+"max_items": 0
+},
+"p-246192626": {
+"ui_type": "select",
+"readonly": false,
+"customizable": false,
+"label": "是否IP授权",
+"text": "否",
+"required": true,
+"max_items": 0
+},
+"p-182282223": {
+"ui_type": "select",
+"readonly": false,
+"customizable": false,
+"label": "是否跨境出口专供货源",
+"text": "是",
+"required": false,
+"max_items": 0
+}
+},
+"pricing_values": {
+"mode": "quantity_pending_backend",
+"cost_price_analysis": {
+"require_positive": true,
+"invalid_skus": [],
+"distinct_valid_cost_price_count": 1,
+"distinct_cost_prices": [
+"0.5800"
+],
+"decimal_scale": 4,
+"all_costs_valid": true,
+"total_real_sku_count": 4,
+"valid_cost_price_count": 4,
+"sku_costs": [
+{
+"raw_value": 0.58,
+"field": "cost_price",
+"normalized_cost_price": "0.5800",
+"sku_id": "ADXPC-001",
+"cost_price": 0.58
+},
+{
+"raw_value": 0.58,
+"field": "cost_price",
+"normalized_cost_price": "0.5800",
+"sku_id": "ADXPC-002",
+"cost_price": 0.58
+},
+{
+"raw_value": 0.58,
+"field": "cost_price",
+"normalized_cost_price": "0.5800",
+"sku_id": "ADXPC-004",
+"cost_price": 0.58
+},
+{
+"raw_value": 0.58,
+"field": "cost_price",
+"normalized_cost_price": "0.5800",
+"sku_id": "ADXPC-003",
+"cost_price": 0.58
+}
+],
+"missing_sku_ids": []
+},
+"quantity_quotation": {
+"matched_rule_id": "",
+"rule_version": "",
+"ranges": [],
+"blocking_in_base_workflow": false,
+"source": "backend_operations",
+"status": "pending_backend"
+},
+"sku_prices": [],
+"sku_price_source": "backend_operations_quantity_ranges",
+"quotation_type": {
+"mode": "quantity_pending_backend",
+"reason_code": "JUSHUITAN_SKU_COST_SAME",
+"component_id": "quotationType",
+"decision_source": "jushuitan_cost_price",
+"text": "按产品数量报价",
+"value": 2
+},
+"decision_source": "jushuitan_cost_price",
+"decision_reason_code": "JUSHUITAN_SKU_COST_SAME"
+}
+}

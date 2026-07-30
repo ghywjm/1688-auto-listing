@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from auto_listing.domain.errors import AssetValidationError, DraftNotFoundError
+from auto_listing.domain.draft import ProductDraft
 from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.domain.payload import PayloadValidationIssue, PublishPayload
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
@@ -83,6 +84,25 @@ class FakePublishWorkflow:
         return {"task_id": task_id, "confirmation": confirmation, "item_id": "123"}
 
 
+class FakeDraftAssemblyWorkflow:
+    """记录 V2 草稿汇合请求。"""
+
+    def __init__(self, draft: ProductDraft) -> None:
+        """保存固定草稿并初始化调用记录。"""
+        self.draft = draft
+        self.calls: list[tuple[str, str | None]] = []
+
+    def assemble(
+        self,
+        job_id: str,
+        *,
+        operations_profile_id: str | None = None,
+    ) -> ProductDraft:
+        """记录 profile 请求并返回固定草稿。"""
+        self.calls.append((job_id, operations_profile_id))
+        return self.draft
+
+
 def _client(
     tmp_path: Path,
     *,
@@ -129,6 +149,30 @@ def test_v2_task_api_creates_reads_and_lists_events(tmp_path: Path) -> None:
     assert created.json()["retention_until"] is not None
     assert loaded.json()["task_id"] == "TASK-1"
     assert [event["to_state"] for event in events.json()] == ["CREATED"]
+
+
+def test_v2_assemble_draft_route_delegates_profile_request(tmp_path: Path) -> None:
+    """新汇合接口应传递可选运营 profile 并返回 V2 草稿。"""
+    from tests.unit.test_attribute_result_v2_assembler import _assemble
+
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    repository.create("TASK-1")
+    workflow = FakeDraftAssemblyWorkflow(_assemble())
+    client = TestClient(
+        create_app(
+            task_repository=repository,
+            draft_assembly_workflow=workflow,
+        )
+    )
+
+    response = client.post(
+        "/api/v2/tasks/TASK-1/assemble-draft",
+        json={"operations_profile_id": "ERASER-ZJ"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["pricing"]["mode"] == "quantity"
+    assert workflow.calls == [("TASK-1", "ERASER-ZJ")]
 
 
 def test_v2_cleanup_requires_explicit_confirmation_for_deletion(tmp_path: Path) -> None:

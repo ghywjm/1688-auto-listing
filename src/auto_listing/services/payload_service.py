@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
 
-from auto_listing.domain.draft import ProductDraft
+from auto_listing.domain.draft import DraftPricingMode, ProductDraft
 from auto_listing.domain.marketplace import NormalizedSchema
 from auto_listing.domain.payload import (
     PublishPayload,
@@ -29,7 +29,6 @@ def build_publish_payload(
         "title": draft.selected_title,
         "catProp": _build_category_properties(draft),
         "saleProp": sale_prop,
-        "skuTable": _build_sku_table(draft, sale_values),
         "primaryPicture": {
             "imageList": [{"url": url_mapping[url]} for url in draft.images.main_images]
         },
@@ -48,6 +47,7 @@ def build_publish_payload(
         },
     }
     form_values.update(_build_dynamic_components(draft, schema, raw_schema))
+    form_values.update(_build_pricing_values(draft, sale_values))
     form_values.update(_build_logistics_weight_values(draft, form_values, sale_values))
     raw_global = raw_schema.get("global") if isinstance(raw_schema, Mapping) else None
     global_values = deepcopy(dict(raw_global)) if isinstance(raw_global, Mapping) else {}
@@ -225,11 +225,15 @@ def _build_logistics_weight_values(
     form_values: Mapping[str, object],
     sale_values: Mapping[tuple[str, str], object],
 ) -> dict[str, object]:
-    """仅在草稿明确填写件重尺时构造官方物流重量结构。"""
-    specs = _logistics_specs(form_values)
-    if specs is None:
+    """优先按逐 SKU 最终打包重尺构造官方物流结构。"""
+    sku_specs = _sku_logistics_specs(draft)
+    if sku_specs is None:
+        legacy_specs = _logistics_specs(form_values)
+        if legacy_specs is None:
+            return {}
+        sku_specs = [legacy_specs for _ in draft.skus]
+    if not sku_specs:
         return {}
-    volume = specs["length"] * specs["width"] * specs["height"]
     raw_official = form_values.get("officialLogistics")
     official = dict(raw_official) if isinstance(raw_official, Mapping) else {}
     official["skuInfo"] = [
@@ -238,24 +242,57 @@ def _build_logistics_weight_values(
             "width": specs["width"],
             "height": specs["height"],
             "weight": specs["weight"],
-            "volume": volume,
+            "volume": specs["length"] * specs["width"] * specs["height"],
             "sku_props": _official_logistics_sku_props(draft, sku, sale_values),
         }
-        for sku in draft.skus
+        for sku, specs in zip(draft.skus, sku_specs, strict=True)
     ]
+    maximum = {
+        key: max(specs[key] for specs in sku_specs)
+        for key in ("weight", "length", "width", "height")
+    }
     return {
-        "weight": specs["weight"] / 1000,
-        "suttleWeight": specs["weight"] / 1000,
+        "weight": maximum["weight"] / 1000,
+        "suttleWeight": maximum["weight"] / 1000,
         "volume": {
-            "length": specs["length"],
-            "width": specs["width"],
-            "height": specs["height"],
+            "length": maximum["length"],
+            "width": maximum["width"],
+            "height": maximum["height"],
         },
         "officialLogistics": official,
     }
 
 
-def _logistics_specs(form_values: Mapping[str, object]) -> dict[str, int] | None:
+def _sku_logistics_specs(
+    draft: ProductDraft,
+) -> list[dict[str, int | float]] | None:
+    """读取每个 SKU 的最终打包重尺，全空时交给旧草稿兼容逻辑。"""
+    fields = ("weight_g", "length_cm", "width_cm", "height_cm")
+    if not draft.skus or not any(
+        getattr(sku, field) is not None for sku in draft.skus for field in fields
+    ):
+        return None
+    return [
+        {
+            "weight": _measurement_number(sku.weight_g),
+            "length": _measurement_number(sku.length_cm),
+            "width": _measurement_number(sku.width_cm),
+            "height": _measurement_number(sku.height_cm),
+        }
+        for sku in draft.skus
+    ]
+
+
+def _measurement_number(value: object) -> int | float:
+    """把 Decimal 等件重尺转换为保持小数精度的 JSON 数字。"""
+    try:
+        number = float(str(value))
+    except (TypeError, ValueError):
+        return 0
+    return int(number) if number.is_integer() else number
+
+
+def _logistics_specs(form_values: Mapping[str, object]) -> dict[str, int | float] | None:
     """读取草稿中的重量与长宽高，任一缺失时不猜测。"""
     raw = form_values.get("officialLogistics")
     if not isinstance(raw, Mapping):
@@ -263,16 +300,30 @@ def _logistics_specs(form_values: Mapping[str, object]) -> dict[str, int] | None
     keys = ("weight", "length", "width", "height")
     if any(raw.get(key) in (None, "") for key in keys):
         return None
-    return {key: _positive_int(raw[key]) for key in keys}
+    return {key: _measurement_number(raw[key]) for key in keys}
 
 
-def _positive_int(value: object) -> int:
-    """把件重尺值转成正整数，非法值返回零供校验拦截。"""
-    try:
-        result = int(float(str(value)))
-    except (TypeError, ValueError):
-        return 0
-    return result if result > 0 else 0
+def _build_pricing_values(
+    draft: ProductDraft,
+    sale_values: Mapping[tuple[str, str], object],
+) -> dict[str, object]:
+    """按草稿报价模式构造互斥的 skuTable 或 priceRange。"""
+    if draft.pricing.mode is DraftPricingMode.QUANTITY:
+        return {
+            "quotationType": {"value": 2},
+            "priceRange": [
+                {
+                    "pricerange_beginAmount": item.begin_amount,
+                    "pricerange_price": format(item.unit_price, ".4f"),
+                }
+                for item in draft.pricing.quantity_ranges
+            ],
+            "totalSales": draft.pricing.total_sales,
+        }
+    return {
+        "quotationType": {"value": 1},
+        "skuTable": _build_sku_table(draft, sale_values),
+    }
 
 
 def _official_logistics_sku_props(
@@ -395,6 +446,8 @@ _CORE_FORM_VALUE_KEYS = {
     "catProp",
     "saleProp",
     "skuTable",
+    "priceRange",
+    "totalSales",
     "primaryPicture",
     "description",
 }
@@ -408,7 +461,6 @@ _NON_SUBMITTABLE_COMPONENT_IDS = {
     "industrySelectVideo",
     "officialInspection",
     "importProp",
-    "priceRange",
     "processServiceTrade",
     "blockTradeInfoHidden",
     "buyerProtection",

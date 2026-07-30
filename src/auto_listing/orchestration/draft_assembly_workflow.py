@@ -1,0 +1,302 @@
+"""编排标题、图片、属性和运营配置的 V2 草稿汇合。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Protocol
+
+from auto_listing.application.ports import (
+    AiWorkflowResultReader,
+    ArtifactRepository,
+    DraftRepository,
+    TaskRepository,
+)
+from auto_listing.domain.attribute_workflows import AttributeWorkflowOutputV2
+from auto_listing.domain.draft import ProductDraft
+from auto_listing.domain.errors import (
+    DraftAlreadyExistsError,
+    DraftValidationError,
+    InvalidStateTransitionError,
+)
+from auto_listing.domain.operations import EffectiveOperationsProfile
+from auto_listing.domain.task import ListingTask, TaskState, transition_task_state
+from auto_listing.services.attribute_result_v2_assembler import (
+    assemble_attribute_result_v2,
+    build_preflight_data_body,
+)
+from auto_listing.services.operations_workbook_service import OperationsProfileResolver
+from auto_listing.services.schema_service import merge_sub_schema, parse_schema
+
+OPERATIONS_PROFILE_PATH = "operations/effective_profile.v1.json"
+OPERATIONS_SOURCE_PATH = "operations/source_sha256.json"
+OPERATIONS_MATCH_PATH = "operations/match_request.v1.json"
+SCHEMA_BASE_RAW_PATH = "schema/base.raw.json"
+SCHEMA_BASE_NORMALIZED_PATH = "schema/base.normalized.json"
+SCHEMA_PREFLIGHT_RAW_PATH = "schema/preflight.raw.json"
+SCHEMA_PREFLIGHT_NORMALIZED_PATH = "schema/preflight.normalized.json"
+
+
+class AttributeResultReader(Protocol):
+    """声明草稿汇合所需的属性结果读取能力。"""
+
+    def has_result(self, job_id: str) -> bool:
+        """属性结果是否完成规范化。"""
+        ...
+
+    def load_result(self, job_id: str) -> AttributeWorkflowOutputV2:
+        """读取规范化属性结果。"""
+        ...
+
+
+class DraftSchemaGateway(Protocol):
+    """声明上传前 Schema 读取和动态预检能力。"""
+
+    def get_schema(self, category_id: int, scene: str) -> dict[str, object]:
+        """获取当前完整 Schema。"""
+        ...
+
+    def get_sub_schema(
+        self,
+        category_id: int,
+        scene: str,
+        data_body: dict[str, object],
+    ) -> dict[str, object]:
+        """用候选字段获取一次增量 Schema。"""
+        ...
+
+
+class OperationsResolver(Protocol):
+    """声明运营 profile 的可替换解析接口。"""
+
+    def resolve(
+        self,
+        workbook_path: Path,
+        *,
+        category_id: int,
+        style_codes: set[str],
+        explicit_profile_id: str | None,
+    ) -> EffectiveOperationsProfile:
+        """解析并匹配唯一运营 profile。"""
+        ...
+
+
+class DraftAssemblyWorkflow:
+    """在三路结果屏障后锁定配置、预检 Schema 并保存草稿。"""
+
+    def __init__(
+        self,
+        task_repository: TaskRepository,
+        draft_repository: DraftRepository,
+        artifact_repository: ArtifactRepository,
+        attribute_reader: AttributeResultReader,
+        ai_reader: AiWorkflowResultReader,
+        schema_gateway: DraftSchemaGateway,
+        operations_workbook: Path,
+        *,
+        operations_resolver: OperationsResolver | None = None,
+    ) -> None:
+        """保存汇合所需的仓储、结果读取器、Schema 和运营配置依赖。"""
+        self.task_repository = task_repository
+        self.draft_repository = draft_repository
+        self.artifact_repository = artifact_repository
+        self.attribute_reader = attribute_reader
+        self.ai_reader = ai_reader
+        self.schema_gateway = schema_gateway
+        self.operations_workbook = operations_workbook
+        self.operations_resolver = operations_resolver or OperationsProfileResolver()
+
+    def assemble(
+        self,
+        job_id: str,
+        *,
+        operations_profile_id: str | None = None,
+    ) -> ProductDraft:
+        """汇合全部分支；相同锁定输入可从任一中断点恢复。"""
+        task = self.task_repository.load(job_id)
+        if task.state is TaskState.DRAFT_READY:
+            self._verify_locked_request(job_id, operations_profile_id)
+            return self.draft_repository.load(job_id)
+        if task.state not in {
+            TaskState.CREATED,
+            TaskState.CONTEXT_READY,
+            TaskState.WORKFLOWS_RUNNING,
+            TaskState.RESULTS_READY,
+        }:
+            raise InvalidStateTransitionError(f"任务处于 {task.state.value}，不能组装 V2 商品草稿")
+        if task.state is TaskState.CREATED:
+            task = self._advance(task, TaskState.CONTEXT_READY)
+        if task.state is TaskState.CONTEXT_READY:
+            task = self._advance(task, TaskState.WORKFLOWS_RUNNING)
+        try:
+            attribute, title, images = self._load_branch_results(job_id)
+            if task.state is TaskState.WORKFLOWS_RUNNING:
+                task = self._advance(task, TaskState.RESULTS_READY)
+            raw_schema = self.schema_gateway.get_schema(
+                attribute.category_id,
+                attribute.scene,
+            )
+            schema = parse_schema(
+                raw_schema,
+                category_id=attribute.category_id,
+                scene=attribute.scene,
+            )
+            self._save_schema(job_id, SCHEMA_BASE_RAW_PATH, raw_schema)
+            self._save_schema(
+                job_id,
+                SCHEMA_BASE_NORMALIZED_PATH,
+                schema.model_dump(mode="json"),
+            )
+            profile = self._load_or_resolve_profile(
+                job_id,
+                attribute,
+                operations_profile_id,
+            )
+            draft = assemble_attribute_result_v2(
+                attribute,
+                schema,
+                title,
+                images,
+                profile,
+                job_id=job_id,
+            )
+            preflight_raw, preflight_schema = self._preflight(draft, raw_schema)
+            self._save_schema(job_id, SCHEMA_PREFLIGHT_RAW_PATH, preflight_raw)
+            self._save_schema(
+                job_id,
+                SCHEMA_PREFLIGHT_NORMALIZED_PATH,
+                preflight_schema.model_dump(mode="json"),
+            )
+            final_draft = draft.model_copy(
+                update={
+                    "category": draft.category.model_copy(
+                        update={"schema_hash": preflight_schema.schema_hash}
+                    )
+                }
+            )
+            saved = self._create_or_verify(final_draft)
+            self._advance(task, TaskState.DRAFT_READY)
+            return saved
+        except Exception as exc:
+            latest = self.task_repository.load(job_id)
+            self.task_repository.save(
+                latest.model_copy(update={"last_error": str(exc)}),
+                expected_revision=latest.revision,
+            )
+            raise
+
+    def _load_branch_results(self, job_id: str):
+        """执行标题、图片和属性三路完成屏障。"""
+        issues: list[str] = []
+        if not self.attribute_reader.has_result(job_id):
+            issues.append("百炼属性工作流尚未完成")
+        if not self.ai_reader.has_title_result(job_id):
+            issues.append("百炼标题工作流尚未完成")
+        if not self.ai_reader.has_image_groups(job_id):
+            issues.append("Coze 图片工作流尚未完成")
+        if issues:
+            raise DraftValidationError(issues)
+        return (
+            self.attribute_reader.load_result(job_id),
+            self.ai_reader.load_title_result(job_id),
+            self.ai_reader.load_image_groups(job_id),
+        )
+
+    def _load_or_resolve_profile(
+        self,
+        job_id: str,
+        attribute: AttributeWorkflowOutputV2,
+        requested_profile_id: str | None,
+    ) -> EffectiveOperationsProfile:
+        """已锁定时只读快照；首次成功匹配时原子保存完整配置。"""
+        if self.artifact_repository.exists(job_id, OPERATIONS_PROFILE_PATH):
+            self._verify_locked_request(job_id, requested_profile_id)
+            return EffectiveOperationsProfile.model_validate(
+                self.artifact_repository.read_json(job_id, OPERATIONS_PROFILE_PATH)
+            )
+        profile = self.operations_resolver.resolve(
+            self.operations_workbook,
+            category_id=attribute.category_id,
+            style_codes={sku.style_code for sku in attribute.sku_table},
+            explicit_profile_id=requested_profile_id,
+        )
+        self.artifact_repository.write_json(
+            job_id,
+            OPERATIONS_PROFILE_PATH,
+            profile.model_dump(mode="json"),
+        )
+        self.artifact_repository.write_json(
+            job_id,
+            OPERATIONS_SOURCE_PATH,
+            {"sha256": profile.source_sha256},
+        )
+        self.artifact_repository.write_json(
+            job_id,
+            OPERATIONS_MATCH_PATH,
+            {"operations_profile_id": requested_profile_id},
+        )
+        return profile
+
+    def _verify_locked_request(
+        self,
+        job_id: str,
+        requested_profile_id: str | None,
+    ) -> None:
+        """恢复时拒绝换入不同的显式 profile。"""
+        if not self.artifact_repository.exists(job_id, OPERATIONS_MATCH_PATH):
+            return
+        value = self.artifact_repository.read_json(job_id, OPERATIONS_MATCH_PATH)
+        if not isinstance(value, dict):
+            raise DraftValidationError(["运营 profile 匹配请求快照损坏"])
+        if value.get("operations_profile_id") != requested_profile_id:
+            raise DraftValidationError(["运营 profile 已锁定，不能更换匹配请求"])
+
+    def _preflight(
+        self,
+        draft: ProductDraft,
+        base_raw: dict[str, object],
+    ):
+        """调用一次非资产 getSubSchema 并处理服务端完整重载要求。"""
+        sub_schema = self.schema_gateway.get_sub_schema(
+            draft.category.category_id,
+            draft.category.scene,
+            build_preflight_data_body(draft),
+        )
+        merged = merge_sub_schema(base_raw, sub_schema)
+        if merged.requires_full_reload:
+            resolved_raw = self.schema_gateway.get_schema(
+                draft.category.category_id,
+                draft.category.scene,
+            )
+        else:
+            resolved_raw = merged.merged_schema
+        resolved = parse_schema(
+            resolved_raw,
+            category_id=draft.category.category_id,
+            scene=draft.category.scene,
+        )
+        return resolved_raw, resolved
+
+    def _create_or_verify(self, draft: ProductDraft) -> ProductDraft:
+        """恢复草稿创建和状态推进之间的中断。"""
+        try:
+            return self.draft_repository.create(draft)
+        except DraftAlreadyExistsError:
+            existing = self.draft_repository.load(draft.job_id)
+            excluded = {"revision", "created_at", "updated_at"}
+            if existing.model_dump(exclude=excluded) != draft.model_dump(exclude=excluded):
+                raise DraftValidationError(["既有草稿与当前 V2 汇合结果不一致"])
+            return existing
+
+    def _save_schema(self, job_id: str, path: str, value: object) -> None:
+        """写入可恢复 Schema 快照。"""
+        self.artifact_repository.write_json(job_id, path, value)
+
+    def _advance(self, task: ListingTask, target: TaskState) -> ListingTask:
+        """执行一次合法状态迁移并清除旧错误。"""
+        updated = task.model_copy(
+            update={
+                "state": transition_task_state(task.state, target),
+                "last_error": None,
+            }
+        )
+        return self.task_repository.save(updated, expected_revision=task.revision)

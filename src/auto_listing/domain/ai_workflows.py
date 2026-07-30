@@ -73,3 +73,4 @@ class ImageGroups(BaseModel):
     main_images: list[str] = Field(min_length=1)
     detail_images: list[str]
     sku_images: list[str]
+    sku_image_bindings: dict[str, str] = Field(default_factory=dict)

@@ -189,6 +189,22 @@ class AttributeWorkflowGateway(Protocol):
         ...
 
 
+class AttributeWorkflowAsyncGateway(Protocol):
+    """声明百炼属性工作流提交和单次查询能力。"""
+
+    def submit(
+        self,
+        prompt: str,
+        biz_params: dict[str, object],
+    ) -> RemoteRunResult:
+        """提交后台属性任务。"""
+        ...
+
+    def retrieve(self, task_id: str) -> RemoteRunResult:
+        """查询一次属性任务。"""
+        ...
+
+
 class BailianGateway(Protocol):
     """声明百炼标题异步任务的可替换平台端口。"""
 

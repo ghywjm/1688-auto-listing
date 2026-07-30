@@ -68,6 +68,40 @@ def test_parse_image_groups_accepts_counts_labels_and_wrappers() -> None:
     assert parse_image_groups(wrapped).main_images == ["https://example.com/main.jpg"]
 
 
+def test_parse_image_groups_extracts_explicit_sku_binding_keys() -> None:
+    """SKU 图冒号后的文本应成为确定性绑定键。"""
+    groups = parse_image_groups(
+        {
+            "image_urls": [
+                "https://example.com/main.jpg",
+                "https://example.com/sku.jpg",
+            ],
+            "image_urls_id": ["主图1", "SKU图:ADXPC-001"],
+        }
+    )
+
+    assert groups.sku_image_bindings == {"ADXPC-001": "https://example.com/sku.jpg"}
+
+
+def test_parse_image_groups_rejects_duplicate_sku_binding_key() -> None:
+    """同一绑定键对应多张 SKU 图会产生歧义，必须阻断。"""
+    with pytest.raises(WorkflowOutputError, match="重复"):
+        parse_image_groups(
+            {
+                "image_urls": [
+                    "https://example.com/main.jpg",
+                    "https://example.com/sku-1.jpg",
+                    "https://example.com/sku-2.jpg",
+                ],
+                "image_urls_id": [
+                    "主图1",
+                    "SKU图:ADXPC-001",
+                    "SKU图:ADXPC-001",
+                ],
+            }
+        )
+
+
 @pytest.mark.parametrize(
     ("output", "message"),
     [

@@ -11,7 +11,7 @@ from auto_listing.web.server import create_app
 
 
 class FakeDirectoryAiWorkflow:
-    """记录标题和图片目录提交调用。"""
+    """记录标题、图片和属性目录提交调用。"""
 
     def __init__(self) -> None:
         """初始化空调用记录。"""
@@ -26,6 +26,11 @@ class FakeDirectoryAiWorkflow:
         """记录图片目录提交并返回稳定远程结果。"""
         self.calls.append(("submit_images", task_id))
         return _result("exec-directory-1")
+
+    def submit_attributes(self, task_id: str, value: object) -> RemoteRunResult:
+        """记录属性目录提交并返回稳定远程结果。"""
+        self.calls.append(("submit_attributes", task_id))
+        return _result("resp-attribute-directory-1")
 
 
 class InvalidDirectoryAiWorkflow(FakeDirectoryAiWorkflow):
@@ -93,6 +98,24 @@ def test_v2_image_directory_submit_delegates_request(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert response.json()["remote_id"] == "exec-directory-1"
     assert workflow.calls == [("submit_images", "JOB-1")]
+
+
+def test_v2_attribute_directory_submit_delegates_request(tmp_path: Path) -> None:
+    """属性目录接口应复用主图并委托属性异步编排器。"""
+    workflow = FakeDirectoryAiWorkflow()
+    response = _client(tmp_path, workflow).post(
+        "/api/v2/tasks/JOB-1/workflows/attributes/submit-from-directory",
+        json={
+            "input_ref": "TEST-001-images",
+            "product_code": "TEST-001",
+            "product_name": "按动橡皮擦",
+            "lieu": "橡皮擦",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["remote_id"] == "resp-attribute-directory-1"
+    assert workflow.calls == [("submit_attributes", "JOB-1")]
 
 
 def test_directory_routes_report_missing_configuration(tmp_path: Path) -> None:

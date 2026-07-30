@@ -15,16 +15,14 @@ from auto_listing.adapters.alibaba1688_client import Alibaba1688Client
 from auto_listing.adapters.alibaba_listing_mapper import AlibabaListingMapper
 from auto_listing.adapters.bailian_client import BailianAsyncClient
 from auto_listing.adapters.coze_client import CozeAsyncClient
-from auto_listing.adapters.http_attribute_workflow_gateway import (
-    HttpAttributeWorkflowGateway,
-)
 from auto_listing.adapters.jushuitan_client import JushuitanClient
 from auto_listing.config import Settings
 from auto_listing.domain.errors import AutoListingError, ExternalConfigurationError
 from auto_listing.domain.retention import TaskRetentionPolicy
-from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
+from auto_listing.orchestration.attribute_ai_workflow import AttributeAiWorkflow
 from auto_listing.orchestration.ai_workflow import AiWorkflow
 from auto_listing.orchestration.directory_ai_workflow import DirectoryAiWorkflow
+from auto_listing.orchestration.draft_assembly_workflow import DraftAssemblyWorkflow
 from auto_listing.orchestration.payload_workflow import PayloadWorkflow
 from auto_listing.orchestration.publish_workflow import PublishWorkflow
 from auto_listing.services.category_service import CategoryService
@@ -168,34 +166,62 @@ def build_ai_workflow(
 def build_directory_ai_workflow(
     settings: Settings,
     ai_workflow: AiWorkflow | None,
+    attribute_ai_workflow: AttributeAiWorkflow | None = None,
 ) -> DirectoryAiWorkflow | None:
     """在任一 AI 分支启用时装配受限本地目录输入适配层。"""
-    if ai_workflow is None:
+    if ai_workflow is None and attribute_ai_workflow is None:
         return None
-    return DirectoryAiWorkflow(ai_workflow, settings.resolved_input_dir)
+    return DirectoryAiWorkflow(
+        ai_workflow,
+        settings.resolved_input_dir,
+        attribute_ai_workflow=attribute_ai_workflow,
+    )
 
 
-def build_attribute_pipeline(
+def build_attribute_ai_workflow(
     settings: Settings,
     task_repository: SQLiteTaskRepository,
     http_client: httpx.Client,
-    *,
-    ai_workflow: AiWorkflow | None = None,
-) -> AttributePipelineService | None:
-    """在配置 HTTP 端点时装配无人工等待的属性流水线。"""
-    endpoint = settings.attribute_workflow_url.strip()
-    if not endpoint:
+) -> AttributeAiWorkflow | None:
+    """按独立百炼应用凭证装配属性异步工作流。"""
+    api_key = _secret_value(settings.bailian_attribute_api_key)
+    app_id = _secret_value(settings.bailian_attribute_app_id)
+    if bool(api_key) != bool(app_id):
+        raise ExternalConfigurationError("启用百炼属性工作流需要同时配置 API Key 和应用 ID")
+    if not api_key:
         return None
-    return AttributePipelineService(
+    return AttributeAiWorkflow(
+        task_repository,
+        ArtifactStore(settings.resolved_output_dir),
+        BailianAsyncClient(api_key, app_id, http_client),
+        prompt=settings.bailian_attribute_prompt,
+    )
+
+
+def build_draft_assembly_workflow(
+    settings: Settings,
+    task_repository: SQLiteTaskRepository,
+    alibaba_client: Alibaba1688Client | None,
+    ai_workflow: AiWorkflow | None,
+    attribute_ai_workflow: AttributeAiWorkflow | None,
+) -> DraftAssemblyWorkflow | None:
+    """三路 AI 和 1688 均可用时装配 V2 草稿汇合工作流。"""
+    if (
+        alibaba_client is None
+        or ai_workflow is None
+        or not ai_workflow.title_enabled
+        or not ai_workflow.images_enabled
+        or attribute_ai_workflow is None
+    ):
+        return None
+    return DraftAssemblyWorkflow(
         task_repository,
         DraftStore(settings.resolved_output_dir),
         ArtifactStore(settings.resolved_output_dir),
-        HttpAttributeWorkflowGateway(
-            endpoint,
-            http_client,
-            api_key=_secret_value(settings.attribute_workflow_api_key) or None,
-        ),
-        ai_result_reader=ai_workflow,
+        attribute_ai_workflow,
+        ai_workflow,
+        alibaba_client,
+        settings.resolved_operations_workbook,
     )
 
 
@@ -266,11 +292,28 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     try:
         alibaba_client = build_alibaba_client(settings, http_client)
         ai_workflow = build_ai_workflow(settings, task_repository, http_client)
+        attribute_ai_workflow = build_attribute_ai_workflow(
+            settings,
+            task_repository,
+            http_client,
+        )
         category_service = CategoryService(alibaba_client) if alibaba_client else None
         app = create_app(
             task_repository=task_repository,
             ai_workflow=ai_workflow,
-            directory_ai_workflow=build_directory_ai_workflow(settings, ai_workflow),
+            directory_ai_workflow=build_directory_ai_workflow(
+                settings,
+                ai_workflow,
+                attribute_ai_workflow,
+            ),
+            attribute_ai_workflow=attribute_ai_workflow,
+            draft_assembly_workflow=build_draft_assembly_workflow(
+                settings,
+                task_repository,
+                alibaba_client,
+                ai_workflow,
+                attribute_ai_workflow,
+            ),
             payload_workflow=build_payload_workflow(
                 settings,
                 task_repository,
@@ -288,12 +331,6 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             task_cleanup_service=TaskCleanupService(
                 task_repository,
                 ArtifactStore(settings.resolved_output_dir),
-            ),
-            attribute_pipeline_service=build_attribute_pipeline(
-                settings,
-                task_repository,
-                http_client,
-                ai_workflow=ai_workflow,
             ),
             api_key=api_key,
             max_request_body_bytes=settings.max_request_body_bytes,

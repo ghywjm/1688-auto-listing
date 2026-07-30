@@ -15,7 +15,9 @@ from auto_listing.domain.ai_workflows import (
     RemoteRunStatus,
     TitleWorkflowInput,
 )
+from auto_listing.domain.attribute_workflows import AttributeWorkflowTaskInputV2
 from auto_listing.domain.directory_workflows import (
+    DirectoryAttributeWorkflowInput,
     DirectoryInputFile,
     DirectoryInputManifest,
     DirectoryImageWorkflowInput,
@@ -48,6 +50,14 @@ class FakeAiWorkflow:
             ]
         ] = []
         self.image_content_hashes: list[list[str]] = []
+        self.attribute_calls: list[
+            tuple[
+                str,
+                AttributeWorkflowTaskInputV2,
+                dict[str, object],
+                DirectoryInputManifest,
+            ]
+        ] = []
         self.fail_image_submission = False
         self.result = RemoteRunResult(
             remote_id="remote-1",
@@ -87,6 +97,17 @@ class FakeAiWorkflow:
         self.image_calls.append((task_id, value, input_snapshot, manifest))
         if self.fail_image_submission:
             raise RuntimeError("模拟 Coze 上传失败")
+        return self.result
+
+    def submit_prepared(
+        self,
+        task_id: str,
+        value: AttributeWorkflowTaskInputV2,
+        biz_params: dict[str, object],
+        manifest: DirectoryInputManifest,
+    ) -> RemoteRunResult:
+        """记录属性远程参数和共用主图清单。"""
+        self.attribute_calls.append((task_id, value, biz_params, manifest))
         return self.result
 
 
@@ -215,6 +236,40 @@ def test_submit_images_discovers_directories_and_uses_request_snapshot(
         "moban/template.png",
     ]
     assert target.image_content_hashes[0] == [item.sha256 for item in manifest.files]
+
+
+def test_submit_attributes_reuses_title_main_images(tmp_path: Path) -> None:
+    """属性目录提交必须复用标题主图并映射真实百炼开始节点。"""
+    input_root = tmp_path / "inputs"
+    _write_valid_image_tree(input_root / "product")
+    target = FakeAiWorkflow()
+    request = DirectoryAttributeWorkflowInput(
+        input_ref="product",
+        product_code="ADXPC",
+        product_name="按动橡皮擦",
+        lieu="橡皮擦",
+    )
+
+    result = DirectoryAiWorkflow(
+        target,
+        input_root,
+        attribute_ai_workflow=target,
+    ).submit_attributes("JOB-1", request)
+
+    assert result.remote_id == "remote-1"
+    task_id, remote, biz_params, manifest = target.attribute_calls[0]
+    assert task_id == "JOB-1"
+    assert remote.job_id == "JOB-1"
+    assert remote.product_code == "ADXPC"
+    assert remote.facts["lieu"] == "橡皮擦"
+    assert biz_params["lieu"] == "橡皮擦"
+    assert biz_params["product_name"] == "按动橡皮擦"
+    image = biz_params["image"]
+    assert isinstance(image, dict)
+    urls = image["url"]
+    assert isinstance(urls, list)
+    assert urls[0].startswith("data:image/png;base64,")
+    assert [item.relative_path for item in manifest.files] == ["main/main.png"]
 
 
 def test_directory_workflow_rejects_escaping_input_ref(tmp_path: Path) -> None:

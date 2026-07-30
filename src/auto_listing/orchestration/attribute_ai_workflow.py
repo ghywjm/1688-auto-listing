@@ -1,0 +1,222 @@
+"""编排百炼属性工作流的异步提交、查询和结果恢复。"""
+
+from __future__ import annotations
+
+from auto_listing.application.ports import (
+    ArtifactRepository,
+    AttributeWorkflowAsyncGateway,
+    TaskRepository,
+)
+from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
+from auto_listing.domain.attribute_workflows import (
+    AttributeWorkflowOutputV2,
+    AttributeWorkflowTaskInputV2,
+)
+from auto_listing.domain.directory_workflows import DirectoryInputManifest
+from auto_listing.domain.errors import (
+    ExternalWorkflowError,
+    WorkflowInputError,
+    WorkflowOutputError,
+)
+from auto_listing.services.attribute_workflow_output_service import (
+    parse_attribute_response,
+)
+
+INPUT_PATH = "attributes/input.v2.json"
+INTENT_PATH = "attributes/submission_intent.json"
+SUBMISSION_PATH = "attributes/submission.json"
+STATUS_PATH = "attributes/status.json"
+RAW_RESPONSE_PATH = "attributes/raw_response.json"
+NORMALIZED_PATH = "attributes/normalized.v2.json"
+INPUT_MANIFEST_PATH = "attributes/input_manifest.json"
+
+
+class AttributeAiWorkflow:
+    """以任务级产物恢复百炼属性工作流的异步生命周期。"""
+
+    def __init__(
+        self,
+        task_repository: TaskRepository,
+        artifact_repository: ArtifactRepository,
+        gateway: AttributeWorkflowAsyncGateway,
+        *,
+        prompt: str,
+    ) -> None:
+        """保存任务、产物、百炼端口和固定提示词。"""
+        self.task_repository = task_repository
+        self.artifact_repository = artifact_repository
+        self.gateway = gateway
+        self.prompt = prompt
+
+    def submit(
+        self,
+        job_id: str,
+        value: AttributeWorkflowTaskInputV2,
+    ) -> RemoteRunResult:
+        """幂等提交属性任务并在远程调用前保存保守意图。"""
+        return self._submit(
+            job_id,
+            value,
+            biz_params=value.model_dump(mode="json"),
+            manifest=None,
+        )
+
+    def submit_prepared(
+        self,
+        job_id: str,
+        value: AttributeWorkflowTaskInputV2,
+        biz_params: dict[str, object],
+        manifest: DirectoryInputManifest,
+    ) -> RemoteRunResult:
+        """提交已由受限目录适配器生成的真实百炼参数和图片证据。"""
+        return self._submit(
+            job_id,
+            value,
+            biz_params=biz_params,
+            manifest=manifest,
+        )
+
+    def _submit(
+        self,
+        job_id: str,
+        value: AttributeWorkflowTaskInputV2,
+        *,
+        biz_params: dict[str, object],
+        manifest: DirectoryInputManifest | None,
+    ) -> RemoteRunResult:
+        """共享直接提交与目录提交的幂等事务边界。"""
+        self.task_repository.load(job_id)
+        if value.job_id != job_id:
+            raise WorkflowInputError("属性工作流输入 job_id 与路径任务标识不一致")
+        self._save_or_verify_input(job_id, value)
+        if manifest is not None:
+            self._save_or_verify_manifest(job_id, manifest)
+        existing = self._load_optional_run(job_id, SUBMISSION_PATH)
+        if existing is not None:
+            return existing
+        if self.artifact_repository.exists(job_id, INTENT_PATH):
+            raise ExternalWorkflowError("属性工作流已有提交意图但结果不确定，禁止自动重复提交")
+        self.artifact_repository.write_json(
+            job_id,
+            INTENT_PATH,
+            {"status": "SUBMISSION_STARTED"},
+        )
+        result = self.gateway.submit(
+            self.prompt,
+            biz_params,
+        )
+        self.artifact_repository.write_json(
+            job_id,
+            SUBMISSION_PATH,
+            result.model_dump(mode="json"),
+        )
+        self.artifact_repository.write_json(
+            job_id,
+            INTENT_PATH,
+            {
+                "status": "SUBMITTED",
+                "remote_id": result.remote_id,
+            },
+        )
+        return result
+
+    def refresh(self, job_id: str) -> RemoteRunResult:
+        """查询一次远程状态，完成时保存并严格规范化结果。"""
+        self.task_repository.load(job_id)
+        completed = self._load_completed_result(job_id)
+        if completed is not None:
+            return completed
+        submission = self._load_optional_run(job_id, SUBMISSION_PATH)
+        if submission is None:
+            raise WorkflowOutputError("属性工作流任务尚未提交")
+        result = self.gateway.retrieve(submission.remote_id)
+        if result.remote_id != submission.remote_id:
+            raise WorkflowOutputError("属性工作流查询结果的远程任务 ID 不一致")
+        self.artifact_repository.write_json(
+            job_id,
+            RAW_RESPONSE_PATH,
+            result.raw_response,
+        )
+        self.artifact_repository.write_json(
+            job_id,
+            STATUS_PATH,
+            result.model_dump(mode="json"),
+        )
+        if result.status is RemoteRunStatus.COMPLETED:
+            normalized = parse_attribute_response(result.raw_response)
+            self.artifact_repository.write_json(
+                job_id,
+                NORMALIZED_PATH,
+                normalized.model_dump(mode="json", by_alias=True),
+            )
+        return result
+
+    def has_result(self, job_id: str) -> bool:
+        """返回属性结果是否已经完成规范化。"""
+        self.task_repository.load(job_id)
+        return self.artifact_repository.exists(job_id, NORMALIZED_PATH)
+
+    def load_result(self, job_id: str) -> AttributeWorkflowOutputV2:
+        """读取并重新验证已保存的 V2 属性结果。"""
+        self.task_repository.load(job_id)
+        if not self.artifact_repository.exists(job_id, NORMALIZED_PATH):
+            raise WorkflowOutputError("属性工作流结果尚未完成")
+        return AttributeWorkflowOutputV2.model_validate(
+            self.artifact_repository.read_json(job_id, NORMALIZED_PATH)
+        )
+
+    def _save_or_verify_input(
+        self,
+        job_id: str,
+        value: AttributeWorkflowTaskInputV2,
+    ) -> None:
+        """首次保存输入，恢复时拒绝替换任务事实。"""
+        serialized = value.model_dump(mode="json")
+        if not self.artifact_repository.exists(job_id, INPUT_PATH):
+            self.artifact_repository.write_json(job_id, INPUT_PATH, serialized)
+            return
+        existing = AttributeWorkflowTaskInputV2.model_validate(
+            self.artifact_repository.read_json(job_id, INPUT_PATH)
+        )
+        if existing != value:
+            raise WorkflowInputError("属性工作流输入与任务已锁定快照不一致")
+
+    def _save_or_verify_manifest(
+        self,
+        job_id: str,
+        manifest: DirectoryInputManifest,
+    ) -> None:
+        """锁定属性分支实际读取的共同主图内容证据。"""
+        if not self.artifact_repository.exists(job_id, INPUT_MANIFEST_PATH):
+            self.artifact_repository.write_json(
+                job_id,
+                INPUT_MANIFEST_PATH,
+                manifest.model_dump(mode="json"),
+            )
+            return
+        existing = DirectoryInputManifest.model_validate(
+            self.artifact_repository.read_json(job_id, INPUT_MANIFEST_PATH)
+        )
+        if existing != manifest:
+            raise WorkflowInputError("属性工作流输入图片清单与任务已锁定快照不一致")
+
+    def _load_optional_run(
+        self,
+        job_id: str,
+        path: str,
+    ) -> RemoteRunResult | None:
+        """读取可选远程任务状态。"""
+        if not self.artifact_repository.exists(job_id, path):
+            return None
+        return RemoteRunResult.model_validate(self.artifact_repository.read_json(job_id, path))
+
+    def _load_completed_result(self, job_id: str) -> RemoteRunResult | None:
+        """规范化结果已存在时复用完成状态，不重复查询百炼。"""
+        if not self.artifact_repository.exists(job_id, NORMALIZED_PATH):
+            return None
+        status = self._load_optional_run(job_id, STATUS_PATH)
+        if status is None:
+            raise WorkflowOutputError("属性规范化结果缺少对应状态快照")
+        if status.status is not RemoteRunStatus.COMPLETED:
+            raise WorkflowOutputError("属性规范化结果与远程状态不一致")
+        return status

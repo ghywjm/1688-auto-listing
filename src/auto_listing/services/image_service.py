@@ -42,6 +42,7 @@ def parse_image_groups(output: object) -> ImageGroups:
 
     if _is_label_format(labels):
         main_images, detail_images, sku_images = _split_by_labels(urls, labels)
+        sku_image_bindings = _extract_sku_bindings(urls, labels)
     else:
         if len(labels) != 3:
             raise WorkflowOutputError(
@@ -50,6 +51,7 @@ def parse_image_groups(output: object) -> ImageGroups:
         if not all(item.isdigit() for item in labels):
             raise WorkflowOutputError("image_urls_id 的每项必须是非负整数字符串")
         main_images, detail_images, sku_images = _split_by_counts(urls, labels)
+        sku_image_bindings = {}
 
     if not main_images:
         raise WorkflowOutputError("image_urls_id 中缺少主图，主图至少需要 1 张")
@@ -59,6 +61,7 @@ def parse_image_groups(output: object) -> ImageGroups:
         main_images=main_images,
         detail_images=detail_images,
         sku_images=sku_images,
+        sku_image_bindings=sku_image_bindings,
     )
 
 
@@ -99,6 +102,24 @@ def _split_by_labels(
             raise WorkflowOutputError(f"image_urls_id 存在无法识别的图片类别标签：{label}")
         groups[category].append(url)
     return groups["main"], groups["detail"], groups["sku"]
+
+
+def _extract_sku_bindings(
+    urls: list[str],
+    labels: list[str],
+) -> dict[str, str]:
+    """从 SKU图:<key> 标签提取唯一且非空的精确绑定。"""
+    bindings: dict[str, str] = {}
+    for url, label in zip(urls, labels, strict=True):
+        if not label.startswith("SKU图:"):
+            continue
+        key = label.removeprefix("SKU图:").strip()
+        if not key:
+            raise WorkflowOutputError("SKU 图绑定键不能为空")
+        if key in bindings:
+            raise WorkflowOutputError(f"SKU 图绑定键重复：{key}")
+        bindings[key] = url
+    return bindings
 
 
 def _decode_json_layers(output: object) -> object:

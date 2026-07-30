@@ -56,3 +56,57 @@ def test_settings_expose_attribute_and_ai_provider_configuration(
     assert hasattr(settings, "coze_base_url")
     assert hasattr(settings, "coze_bot_id")
     assert hasattr(settings, "coze_app_id")
+
+
+def test_settings_expose_attribute_bailian_application_configuration(
+    tmp_path: Path,
+) -> None:
+    """属性应用使用独立百炼凭证、提示词和运营表路径。"""
+    settings = Settings(project_root=tmp_path, _env_file=None)
+
+    assert settings.bailian_attribute_api_key is None
+    assert settings.bailian_attribute_app_id is None
+    assert settings.bailian_attribute_prompt == "执行商品属性工作流"
+    assert settings.operations_workbook == Path("config/operations.xlsx")
+    assert settings.resolved_operations_workbook == tmp_path / "config/operations.xlsx"
+
+
+def test_settings_linked_worktree_reads_primary_worktree_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Git worktree 与主工作区必须读取同一份主根目录配置。"""
+    monkeypatch.delenv("AUTO_LISTING_API_KEY", raising=False)
+    primary = tmp_path / "primary"
+    linked = primary / ".worktrees" / "feature"
+    worktree_admin = primary / ".git" / "worktrees" / "feature"
+    linked.mkdir(parents=True)
+    worktree_admin.mkdir(parents=True)
+    (primary / ".env").write_text("AUTO_LISTING_API_KEY=shared-secret\n", encoding="utf-8")
+    (linked / ".git").write_text(f"gitdir: {worktree_admin}\n", encoding="utf-8")
+    (worktree_admin / "commondir").write_text("../..\n", encoding="utf-8")
+
+    settings = Settings(project_root=linked)
+
+    assert settings.api_key is not None
+    assert settings.api_key.get_secret_value() == "shared-secret"
+
+
+def test_settings_regular_checkout_reads_its_own_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """普通检出仍从自身项目根目录读取配置。"""
+    monkeypatch.delenv("AUTO_LISTING_API_KEY", raising=False)
+    project_root = tmp_path / "regular"
+    project_root.mkdir()
+    (project_root / ".git").mkdir()
+    (project_root / ".env").write_text(
+        "AUTO_LISTING_API_KEY=regular-secret\n",
+        encoding="utf-8",
+    )
+
+    settings = Settings(project_root=project_root)
+
+    assert settings.api_key is not None
+    assert settings.api_key.get_secret_value() == "regular-secret"

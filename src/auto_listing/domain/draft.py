@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from decimal import Decimal
+from enum import StrEnum
 
 from pydantic import BaseModel, Field, JsonValue
 
 from auto_listing.domain.marketplace import SchemaOption
+from auto_listing.domain.operations import QuantityPriceRange
 
 
 class DraftCategory(BaseModel):
@@ -64,7 +67,31 @@ class DraftSku(BaseModel):
     price: str | None = None
     stock: int | None = Field(default=None, ge=0)
     sku_code: str = ""
+    sku_id: str = ""
+    style_code: str = ""
+    image_binding_key: str = ""
     image_url: str | None = None
+    weight_g: Decimal | None = Field(default=None, gt=0)
+    length_cm: Decimal | None = Field(default=None, gt=0)
+    width_cm: Decimal | None = Field(default=None, gt=0)
+    height_cm: Decimal | None = Field(default=None, gt=0)
+
+
+class DraftPricingMode(StrEnum):
+    """区分最终互斥的规格报价与数量报价。"""
+
+    SPECIFICATION = "specification"
+    QUANTITY = "quantity"
+
+
+class DraftPricing(BaseModel):
+    """保存报价方式、运营数量阶梯和库存汇总。"""
+
+    mode: DraftPricingMode = DraftPricingMode.SPECIFICATION
+    quantity_ranges: list[QuantityPriceRange] = Field(default_factory=list)
+    total_sales: int | None = Field(default=None, ge=0)
+    matched_rule_id: str = ""
+    rule_version: str = ""
 
 
 class DraftImages(BaseModel):
@@ -90,6 +117,8 @@ class ProductDraft(BaseModel):
     images: DraftImages = Field(default_factory=DraftImages)
     logistics: dict[str, JsonValue] = Field(default_factory=dict)
     trade: dict[str, JsonValue] = Field(default_factory=dict)
+    pricing: DraftPricing = Field(default_factory=DraftPricing)
+    operations_sha256: str = ""
     confirmed: bool = False
     created_at: datetime
     updated_at: datetime

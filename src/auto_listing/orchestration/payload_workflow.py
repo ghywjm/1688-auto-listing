@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import ExitStack
 from datetime import UTC, datetime
 
@@ -147,20 +148,36 @@ class PayloadWorkflow:
                     image_url=reference.image_url,
                 )
             self.upload_store.save_references(job_id, references)
+            normalized_path = (
+                "schema/preflight.normalized.json"
+                if self.artifact_store.exists(job_id, "schema/preflight.normalized.json")
+                else "schema.normalized.json"
+            )
             schema = NormalizedSchema.model_validate(
-                self.artifact_store.read_json(job_id, "schema.normalized.json")
+                self.artifact_store.read_json(job_id, normalized_path)
             )
             raw_schema: dict[str, object] | None = None
-            if self.artifact_store.exists(job_id, "schema.raw.json"):
-                raw_schema_value = self.artifact_store.read_json(job_id, "schema.raw.json")
+            raw_path = (
+                "schema/preflight.raw.json"
+                if self.artifact_store.exists(job_id, "schema/preflight.raw.json")
+                else "schema.raw.json"
+            )
+            if self.artifact_store.exists(job_id, raw_path):
+                raw_schema_value = self.artifact_store.read_json(job_id, raw_path)
                 if not isinstance(raw_schema_value, dict):
-                    raise PayloadValidationError(["schema.raw.json 必须是对象"])
+                    raise PayloadValidationError([f"{raw_path} 必须是对象"])
                 raw_schema = raw_schema_value
             if raw_schema is not None and callable(
                 getattr(self.album_client, "get_sub_schema", None)
             ):
                 raw_schema, schema = self._refresh_dynamic_schema(
                     draft, raw_schema, schema, plan, references
+                )
+            else:
+                self.artifact_store.write_json(
+                    job_id,
+                    "schema/final.normalized.json",
+                    schema.model_dump(mode="json"),
                 )
             payload = self.listing_mapper.map_listing(
                 draft,
@@ -179,7 +196,8 @@ class PayloadWorkflow:
                 PreparedPayloadManifest(
                     job_id=job_id,
                     draft_revision=draft.revision,
-                    schema_hash=draft.category.schema_hash,
+                    schema_hash=schema.schema_hash,
+                    operations_sha256=draft.operations_sha256,
                     payload_sha256=digest,
                     prepared_at=datetime.now(UTC),
                 )
@@ -211,7 +229,7 @@ class PayloadWorkflow:
         plan: UploadPlan,
         references: dict[str, UploadedImageReference],
     ) -> tuple[dict[str, object], NormalizedSchema]:
-        """把当前填写值提交给 getSubSchema，并以服务端返回为最终规则。"""
+        """用正式相册 URL 至少调用一次 getSubSchema 并收敛最终规则。"""
         current_raw = raw_schema
         current_schema = schema
         current_raw = self._enrich_freight_options(
@@ -222,12 +240,20 @@ class PayloadWorkflow:
             category_id=draft.category.category_id,
             scene=draft.category.scene,
         )
-        for _ in range(3):
-            preliminary = self.listing_mapper.map_listing(
+        trace: list[dict[str, object]] = [
+            {
+                "phase": "preflight",
+                "round": 0,
+                "schema_hash": schema.schema_hash,
+            }
+        ]
+        for round_number in range(1, 4):
+            candidate = self.listing_mapper.map_listing(
                 draft, current_schema, plan, references, current_raw
             )
-            global_values = preliminary.data_body.get("global", {})
-            form_values = preliminary.data_body.get("formValues", {})
+            self._assert_asset_bound(candidate, plan)
+            global_values = candidate.data_body.get("global", {})
+            form_values = candidate.data_body.get("formValues", {})
             sub_schema = self.album_client.get_sub_schema(
                 draft.category.category_id,
                 draft.category.scene,
@@ -245,10 +271,38 @@ class PayloadWorkflow:
                 category_id=draft.category.category_id,
                 scene=draft.category.scene,
             )
+            trace.append(
+                {
+                    "phase": "asset_bound_final",
+                    "round": round_number,
+                    "before_hash": current_schema.schema_hash,
+                    "after_hash": next_schema.schema_hash,
+                    "reload": merged.requires_full_reload,
+                }
+            )
             if next_schema.schema_hash == current_schema.schema_hash:
                 current_raw, current_schema = next_raw, next_schema
                 break
             current_raw, current_schema = next_raw, next_schema
+        else:
+            self.artifact_store.write_json(
+                draft.job_id,
+                "schema/resolution_trace.json",
+                trace,
+            )
+            raise PayloadValidationError(["最终动态 Schema 三轮后仍未稳定"])
+        self.artifact_store.write_json(draft.job_id, "schema/final.raw.json", current_raw)
+        self.artifact_store.write_json(
+            draft.job_id,
+            "schema/final.normalized.json",
+            current_schema.model_dump(mode="json"),
+        )
+        self.artifact_store.write_json(
+            draft.job_id,
+            "schema/resolution_trace.json",
+            trace,
+        )
+        # 保留旧产物名，供尚未迁移的只读诊断工具使用。
         self.artifact_store.write_json(draft.job_id, "schema.resolved.raw.json", current_raw)
         self.artifact_store.write_json(
             draft.job_id,
@@ -256,6 +310,26 @@ class PayloadWorkflow:
             current_schema.model_dump(mode="json"),
         )
         return current_raw, current_schema
+
+    def _assert_asset_bound(
+        self,
+        candidate: PublishPayload,
+        plan: UploadPlan,
+    ) -> None:
+        """阻止源站图片地址进入资产绑定后的最终 Schema 请求。"""
+        serialized = json.dumps(
+            candidate.model_dump(mode="json"),
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        leaked = [entry.source_url for entry in plan.entries if entry.source_url in serialized]
+        if leaked:
+            raise PayloadValidationError(["最终 getSubSchema 候选仍包含源站图片 URL"])
+        image_issues = [
+            issue for issue in validate_payload(candidate) if issue.code == "IMAGE_URL_INVALID"
+        ]
+        if image_issues:
+            raise PayloadValidationError(image_issues)
 
     def _enrich_freight_options(
         self,

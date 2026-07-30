@@ -74,7 +74,8 @@ class PreparedPayloadManifest(BaseModel):
 
     job_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
     draft_revision: int = Field(ge=0)
-    schema_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    schema_hash: str = Field(pattern=r"^[A-Fa-f0-9]{64}$")
+    operations_sha256: str = Field(default="", pattern=r"^$|^[a-f0-9]{64}$")
     payload_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     prepared_at: datetime
 

@@ -39,6 +39,7 @@ storage ──┴─ 实现 application/ports，不被领域层反向依赖
 CREATED
   ├─ 百炼标题：提交 → 查询 → 规范化候选
   ├─ Coze 图片：上传 → 提交 → 查询 → 三类图片
+  ├─ 百炼属性：提交 → 查询 → 实时类目与属性/SKU JSON
   → CONTEXT_READY
   → WORKFLOWS_RUNNING
   → RESULTS_READY
@@ -54,11 +55,13 @@ CREATED
 - 百炼和 Coze 分别通过 `BailianGateway`、`CozeGateway` 隔离供应商 SDK 与 HTTP 契约。
 - 远程提交前先写 `submission_intent.json`；意图存在但提交结果缺失时禁止自动重发。
 - 标题和图片输入、远程 ID、状态、原始响应及规范化结果保存在任务目录，支持进程恢复。
-- 属性工作流输入与输出保存在 `pipeline/*.v1.json`，重复调用必须与已锁定输入一致。
-- 已配置的标题或图片分支未完成时禁止组装草稿，避免静默丢失核心能力。
+- 属性分支输入与输出保存在 `attributes/*.v2.json`，重复调用必须与已锁定输入一致。
+- 标题、图片或属性任一分支未完成时禁止组装草稿。
+- 运营 Excel 匹配成功后保存有效 profile 与源文件 SHA-256；恢复只读快照。
 - 草稿通过 `revision` 乐观锁保护；属性结果组装成功后由流水线自动确认。
 - 图片只在 `TemporaryImageWorkspace` 中短暂存在，正常和异常路径都会释放。
-- 发布参数由草稿 revision、Schema hash 和 Payload SHA-256 三重绑定。
+- 发布参数由草稿 revision、图片绑定后的最终 Schema hash、运营配置 SHA-256 和 Payload
+  SHA-256 四重绑定。
 - 发布前写入意图，成功、明确拒绝和未知结果分别保存独立回执。
 - `PUBLISH_UNKNOWN` 需由运维人工核对远程结果；普通发布入口不会重发，当前不提供自动恢复 API。
 
@@ -70,9 +73,10 @@ output/
   <task-id>/
     title/                   # 百炼输入、提交意图、远程状态和标题候选
     images/                  # Coze 输入、上传参数、远程状态和图片分组
-    pipeline/                # v1 输入与输出契约快照
+    attributes/              # 百炼属性 V2 输入、状态和规范化结果
+    operations/              # 匹配请求、有效 profile 和源文件摘要
     draft.json               # 平台无关商品草稿
-    schema*.json             # Schema 审计快照
+    schema/                  # base、preflight、asset-bound final 与收敛轨迹
     image_upload_plan.json   # 可恢复上传计划
     image_uploads.json       # 1688 相册引用
     publish_payload.json     # 最终参数
