@@ -1,0 +1,22 @@
+{
+  "title": {
+    "product_info": "防晒帽",
+    "current_title": "",
+    "task_type": "",
+    "max_results": 10,
+    "top_k": 10,
+    "candidate_count": 2,
+    "brand_name": ""
+  },
+  "images": {
+    "Product_Name": "防晒帽",
+    "category": "成人帽",
+    "filename": "",
+    "parameters": "",
+    "platform": "1688"
+  },
+  "shuxing": {
+    "lieu": "成人帽",
+    "product_name": "遮阳帽"
+  }
+}

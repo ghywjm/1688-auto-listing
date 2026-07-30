@@ -92,7 +92,7 @@ class DirectoryAttributeWorkflowInput(BaseModel):
 class DirectoryWorkflowParameters(BaseModel):
     """表示商品目录内 workflow.json 的固定两段结构。"""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     title: DirectoryTitleWorkflowParameters
     images: DirectoryImageWorkflowParameters
