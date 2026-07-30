@@ -166,11 +166,16 @@ def build_ai_workflow(
 def build_directory_ai_workflow(
     settings: Settings,
     ai_workflow: AiWorkflow | None,
+    attribute_ai_workflow: AttributeAiWorkflow | None = None,
 ) -> DirectoryAiWorkflow | None:
     """在任一 AI 分支启用时装配受限本地目录输入适配层。"""
-    if ai_workflow is None:
+    if ai_workflow is None and attribute_ai_workflow is None:
         return None
-    return DirectoryAiWorkflow(ai_workflow, settings.resolved_input_dir)
+    return DirectoryAiWorkflow(
+        ai_workflow,
+        settings.resolved_input_dir,
+        attribute_ai_workflow=attribute_ai_workflow,
+    )
 
 
 def build_attribute_ai_workflow(
@@ -296,7 +301,11 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         app = create_app(
             task_repository=task_repository,
             ai_workflow=ai_workflow,
-            directory_ai_workflow=build_directory_ai_workflow(settings, ai_workflow),
+            directory_ai_workflow=build_directory_ai_workflow(
+                settings,
+                ai_workflow,
+                attribute_ai_workflow,
+            ),
             attribute_ai_workflow=attribute_ai_workflow,
             draft_assembly_workflow=build_draft_assembly_workflow(
                 settings,

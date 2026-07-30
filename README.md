@@ -81,7 +81,7 @@ POST /api/jobs/JOB-001/workflows/title/submit
 POST /api/jobs/JOB-001/workflows/title/refresh
 POST /api/jobs/JOB-001/workflows/images/submit
 POST /api/jobs/JOB-001/workflows/images/refresh
-POST /api/v2/tasks/JOB-001/workflows/attributes/submit
+POST /api/v2/tasks/JOB-001/workflows/attributes/submit-from-directory
 POST /api/v2/tasks/JOB-001/workflows/attributes/refresh
 ```
 
@@ -91,10 +91,13 @@ POST /api/v2/tasks/JOB-001/workflows/attributes/refresh
 ```text
 POST /api/v2/tasks/JOB-001/workflows/title/submit-from-directory
 POST /api/v2/tasks/JOB-001/workflows/images/submit-from-directory
+POST /api/v2/tasks/JOB-001/workflows/attributes/submit-from-directory
 ```
 
 百炼主图只在请求内存中编码为 Base64 Data URL，不上传 1688 相册，也不会把 Base64
-写入任务产物。Coze 继续通过官方文件接口上传目录图片。
+写入任务产物。标题和属性分支复用同一 `main/` 目录；属性分支将图片映射为
+`image: {"url": [...]}`，并补充 `lieu` 与 `product_name`。Coze 继续通过官方文件接口上传
+目录图片。
 
 三条分支都返回 `COMPLETED` 且完成规范化后继续调用：
 

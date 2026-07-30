@@ -59,6 +59,17 @@ class DirectoryTitleWorkflowInput(BaseModel):
     brand_name: str = ""
 
 
+class DirectoryAttributeWorkflowInput(BaseModel):
+    """表示百炼属性目录提交中的目录引用和真实开始节点字段。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    input_ref: str
+    product_code: str = Field(min_length=1)
+    product_name: str = Field(min_length=1)
+    lieu: str = Field(min_length=1)
+
+
 class DirectoryImageWorkflowInput(BaseModel):
     """表示 Coze 图片目录提交中的目录引用和非图片业务字段。"""
 

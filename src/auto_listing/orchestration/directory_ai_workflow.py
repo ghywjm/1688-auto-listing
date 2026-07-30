@@ -11,11 +11,14 @@ from auto_listing.domain.ai_workflows import (
     RemoteRunResult,
     TitleWorkflowInput,
 )
+from auto_listing.domain.attribute_workflows import AttributeWorkflowTaskInputV2
 from auto_listing.domain.directory_workflows import (
+    DirectoryAttributeWorkflowInput,
     DirectoryInputManifest,
     DirectoryImageWorkflowInput,
     DirectoryTitleWorkflowInput,
 )
+from auto_listing.domain.errors import ExternalConfigurationError
 from auto_listing.services.input_image_service import (
     InputDirectoryResolver,
     PreparedCozeInputImages,
@@ -46,12 +49,33 @@ class AiWorkflowSubmitter(Protocol):
         ...
 
 
+class AttributeWorkflowSubmitter(Protocol):
+    """声明目录适配器提交属性工作流所需的预处理边界。"""
+
+    def submit_prepared(
+        self,
+        task_id: str,
+        value: AttributeWorkflowTaskInputV2,
+        biz_params: dict[str, object],
+        manifest: DirectoryInputManifest,
+    ) -> RemoteRunResult:
+        """提交真实百炼入参，同时仅持久化无 Base64 的输入证据。"""
+        ...
+
+
 class DirectoryAiWorkflow:
     """将安全目录引用适配为现有百炼和 Coze 输入。"""
 
-    def __init__(self, ai_workflow: AiWorkflowSubmitter, input_root: Path) -> None:
+    def __init__(
+        self,
+        ai_workflow: AiWorkflowSubmitter | None,
+        input_root: Path,
+        *,
+        attribute_ai_workflow: AttributeWorkflowSubmitter | None = None,
+    ) -> None:
         """保存既有工作流并创建受输入根目录约束的解析器。"""
         self.ai_workflow = ai_workflow
+        self.attribute_ai_workflow = attribute_ai_workflow
         self.input_resolver = InputDirectoryResolver(input_root)
 
     def submit_title(
@@ -60,6 +84,8 @@ class DirectoryAiWorkflow:
         value: DirectoryTitleWorkflowInput,
     ) -> RemoteRunResult:
         """编码目录主图后委托既有百炼标题提交。"""
+        if self.ai_workflow is None:
+            raise ExternalConfigurationError("百炼标题目录工作流尚未配置")
 
         def prepare() -> tuple[TitleWorkflowInput, BaseModel]:
             """仅在底层幂等预检未命中时读取并编码本地图片。"""
@@ -77,12 +103,46 @@ class DirectoryAiWorkflow:
 
         return self.ai_workflow.submit_title_deferred(task_id, value, prepare)
 
+    def submit_attributes(
+        self,
+        task_id: str,
+        value: DirectoryAttributeWorkflowInput,
+    ) -> RemoteRunResult:
+        """读取标题共同主图并映射属性工作流的真实开始节点字段。"""
+        if self.attribute_ai_workflow is None:
+            raise ExternalConfigurationError("百炼属性目录工作流尚未配置")
+        input_directory = self.input_resolver.resolve(value.input_ref)
+        prepared = prepare_bailian_main_images(input_directory)
+        remote_input = AttributeWorkflowTaskInputV2(
+            job_id=task_id,
+            product_code=value.product_code,
+            product_name=value.product_name,
+            input_ref=value.input_ref,
+            facts={"lieu": value.lieu},
+        )
+        manifest = DirectoryInputManifest(
+            input_ref=value.input_ref,
+            files=prepared.files,
+        )
+        return self.attribute_ai_workflow.submit_prepared(
+            task_id,
+            remote_input,
+            {
+                "image": {"url": prepared.image_urls},
+                "lieu": value.lieu,
+                "product_name": value.product_name,
+            },
+            manifest,
+        )
+
     def submit_images(
         self,
         task_id: str,
         value: DirectoryImageWorkflowInput,
     ) -> RemoteRunResult:
         """扫描目录图片后委托既有 Coze 图片提交。"""
+        if self.ai_workflow is None:
+            raise ExternalConfigurationError("Coze 图片目录工作流尚未配置")
         prepared_inputs: list[PreparedCozeInputImages] = []
 
         def prepare() -> tuple[ImageWorkflowInput, BaseModel]:

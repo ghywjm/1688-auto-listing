@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from auto_listing.domain.ai_workflows import RemoteRunResult
 from auto_listing.domain.directory_workflows import (
+    DirectoryAttributeWorkflowInput,
     DirectoryImageWorkflowInput,
     DirectoryTitleWorkflowInput,
 )
@@ -29,6 +30,14 @@ class DirectoryAiWorkflowProtocol(Protocol):
         value: DirectoryImageWorkflowInput,
     ) -> RemoteRunResult:
         """从目录提交图片任务。"""
+        ...
+
+    def submit_attributes(
+        self,
+        task_id: str,
+        value: DirectoryAttributeWorkflowInput,
+    ) -> RemoteRunResult:
+        """复用标题主图从目录提交属性任务。"""
         ...
 
 
@@ -71,6 +80,21 @@ def create_directory_ai_router() -> APIRouter:
         """从配置输入根目录提交 Coze 图片任务。"""
         try:
             return _get_directory_ai_workflow(request).submit_images(task_id, body)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise_ai_workflow_http_error(exc)
+            raise AssertionError("异常转换函数必须抛出异常") from exc
+
+    @router.post("/attributes/submit-from-directory", response_model=RemoteRunResult)
+    def submit_attributes_from_directory(
+        task_id: str,
+        body: DirectoryAttributeWorkflowInput,
+        request: Request,
+    ) -> RemoteRunResult:
+        """从共同主图目录提交百炼属性任务。"""
+        try:
+            return _get_directory_ai_workflow(request).submit_attributes(task_id, body)
         except HTTPException:
             raise
         except Exception as exc:

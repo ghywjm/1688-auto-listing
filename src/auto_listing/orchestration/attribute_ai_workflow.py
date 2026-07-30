@@ -12,6 +12,7 @@ from auto_listing.domain.attribute_workflows import (
     AttributeWorkflowOutputV2,
     AttributeWorkflowTaskInputV2,
 )
+from auto_listing.domain.directory_workflows import DirectoryInputManifest
 from auto_listing.domain.errors import (
     ExternalWorkflowError,
     WorkflowInputError,
@@ -27,6 +28,7 @@ SUBMISSION_PATH = "attributes/submission.json"
 STATUS_PATH = "attributes/status.json"
 RAW_RESPONSE_PATH = "attributes/raw_response.json"
 NORMALIZED_PATH = "attributes/normalized.v2.json"
+INPUT_MANIFEST_PATH = "attributes/input_manifest.json"
 
 
 class AttributeAiWorkflow:
@@ -52,10 +54,43 @@ class AttributeAiWorkflow:
         value: AttributeWorkflowTaskInputV2,
     ) -> RemoteRunResult:
         """幂等提交属性任务并在远程调用前保存保守意图。"""
+        return self._submit(
+            job_id,
+            value,
+            biz_params=value.model_dump(mode="json"),
+            manifest=None,
+        )
+
+    def submit_prepared(
+        self,
+        job_id: str,
+        value: AttributeWorkflowTaskInputV2,
+        biz_params: dict[str, object],
+        manifest: DirectoryInputManifest,
+    ) -> RemoteRunResult:
+        """提交已由受限目录适配器生成的真实百炼参数和图片证据。"""
+        return self._submit(
+            job_id,
+            value,
+            biz_params=biz_params,
+            manifest=manifest,
+        )
+
+    def _submit(
+        self,
+        job_id: str,
+        value: AttributeWorkflowTaskInputV2,
+        *,
+        biz_params: dict[str, object],
+        manifest: DirectoryInputManifest | None,
+    ) -> RemoteRunResult:
+        """共享直接提交与目录提交的幂等事务边界。"""
         self.task_repository.load(job_id)
         if value.job_id != job_id:
             raise WorkflowInputError("属性工作流输入 job_id 与路径任务标识不一致")
         self._save_or_verify_input(job_id, value)
+        if manifest is not None:
+            self._save_or_verify_manifest(job_id, manifest)
         existing = self._load_optional_run(job_id, SUBMISSION_PATH)
         if existing is not None:
             return existing
@@ -68,7 +103,7 @@ class AttributeAiWorkflow:
         )
         result = self.gateway.submit(
             self.prompt,
-            value.model_dump(mode="json"),
+            biz_params,
         )
         self.artifact_repository.write_json(
             job_id,
@@ -145,6 +180,25 @@ class AttributeAiWorkflow:
         )
         if existing != value:
             raise WorkflowInputError("属性工作流输入与任务已锁定快照不一致")
+
+    def _save_or_verify_manifest(
+        self,
+        job_id: str,
+        manifest: DirectoryInputManifest,
+    ) -> None:
+        """锁定属性分支实际读取的共同主图内容证据。"""
+        if not self.artifact_repository.exists(job_id, INPUT_MANIFEST_PATH):
+            self.artifact_repository.write_json(
+                job_id,
+                INPUT_MANIFEST_PATH,
+                manifest.model_dump(mode="json"),
+            )
+            return
+        existing = DirectoryInputManifest.model_validate(
+            self.artifact_repository.read_json(job_id, INPUT_MANIFEST_PATH)
+        )
+        if existing != manifest:
+            raise WorkflowInputError("属性工作流输入图片清单与任务已锁定快照不一致")
 
     def _load_optional_run(
         self,

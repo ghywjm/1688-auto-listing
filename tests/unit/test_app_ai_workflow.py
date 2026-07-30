@@ -93,6 +93,25 @@ def test_build_directory_ai_workflow_uses_resolved_input_root(
     assert workflow.input_resolver.root == tmp_path / "workflow-inputs"
 
 
+def test_build_directory_ai_workflow_wires_attribute_branch(
+    tmp_path: Path,
+) -> None:
+    """属性分支可独立接入同一受限输入目录。"""
+    settings = _settings(tmp_path, input_dir=Path("workflow-inputs"))
+    attribute_target = object()
+
+    workflow = build_directory_ai_workflow(
+        settings,
+        None,
+        attribute_target,
+    )
+
+    assert workflow is not None
+    assert workflow.ai_workflow is None
+    assert workflow.attribute_ai_workflow is attribute_target
+    assert workflow.input_resolver.root == tmp_path / "workflow-inputs"
+
+
 def test_build_attribute_ai_workflow_returns_none_without_configuration(
     tmp_path: Path,
 ) -> None:

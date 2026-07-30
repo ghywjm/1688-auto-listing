@@ -10,6 +10,36 @@ POST /api/v2/tasks/{task_id}/workflows/attributes/submit
 POST /api/v2/tasks/{task_id}/workflows/attributes/refresh
 ```
 
+本地目录场景应优先调用：
+
+```text
+POST /api/v2/tasks/{task_id}/workflows/attributes/submit-from-directory
+```
+
+请求体只提供稳定目录引用和文本字段：
+
+```json
+{
+  "input_ref": "TEST-001-images",
+  "product_code": "TEST-001",
+  "product_name": "按动橡皮擦",
+  "lieu": "橡皮擦"
+}
+```
+
+程序与标题分支共同读取 `inputs/TEST-001-images/main/`，在内存中生成 Base64 Data URL，
+再按百炼开始节点契约提交：
+
+```json
+{
+  "image": {"url": ["data:image/jpeg;base64,..."]},
+  "lieu": "橡皮擦",
+  "product_name": "按动橡皮擦"
+}
+```
+
+Base64 不写入任务产物；系统只保存 `attributes/input_manifest.json` 文件哈希清单。
+
 环境变量使用独立属性应用，不能与标题 App ID 混用：
 
 ```dotenv
@@ -24,7 +54,7 @@ AUTO_LISTING_BAILIAN_ATTRIBUTE_PROMPT=执行商品属性工作流
 
 ## 输入与输出契约
 
-开始节点收到 `AttributeWorkflowTaskInputV2`：
+服务内部使用 `AttributeWorkflowTaskInputV2` 锁定任务、商品和目录事实：
 
 ```json
 {
@@ -33,9 +63,12 @@ AUTO_LISTING_BAILIAN_ATTRIBUTE_PROMPT=执行商品属性工作流
   "product_code": "ADXPC",
   "product_name": "按动橡皮擦",
   "input_ref": "TEST-001-images",
-  "facts": {}
+  "facts": {"lieu": "橡皮擦"}
 }
 ```
+
+百炼开始节点不接收这个内部对象，只接收前述 `image`、`lieu` 和 `product_name` 三个正式
+`biz_params` 字段。
 
 完成响应按 `output` 和 `content` 顺序拼接所有 `output_text`。拼接结果必须是一个 JSON 对象，
 不接受 Markdown 围栏、解释文字、多个对象或非对象根值。规范化结果保存为

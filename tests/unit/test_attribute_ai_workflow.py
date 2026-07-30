@@ -8,6 +8,10 @@ import pytest
 
 from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
 from auto_listing.domain.attribute_workflows import AttributeWorkflowTaskInputV2
+from auto_listing.domain.directory_workflows import (
+    DirectoryInputFile,
+    DirectoryInputManifest,
+)
 from auto_listing.domain.errors import (
     ExternalWorkflowError,
     WorkflowInputError,
@@ -94,6 +98,46 @@ def test_submit_persists_intent_remote_id_and_versioned_input(tmp_path: Path) ->
     assert prompt == "生成商品属性"
     assert biz_params["product_code"] == "ADXPC"
     assert biz_params["job_id"] == "TASK-1"
+
+
+def test_submit_prepared_uses_remote_mapping_without_persisting_base64(
+    tmp_path: Path,
+) -> None:
+    """目录属性提交只保存图片证据，不得把 Base64 写入任务产物。"""
+    gateway = FakeAttributeGateway()
+    service, artifacts = _service(tmp_path, gateway)
+    data_url = "data:image/png;base64,AAAA"
+    manifest = DirectoryInputManifest(
+        input_ref="TEST-001-images",
+        files=[
+            DirectoryInputFile(
+                relative_path="main/main.png",
+                size_bytes=4,
+                media_type="image/png",
+                sha256="a" * 64,
+            )
+        ],
+    )
+
+    service.submit_prepared(
+        "TASK-1",
+        _input(),
+        {
+            "image": {"url": [data_url]},
+            "lieu": "橡皮擦",
+            "product_name": "按动橡皮擦",
+        },
+        manifest,
+    )
+
+    _, biz_params = gateway.submit_calls[0]
+    assert biz_params["image"] == {"url": [data_url]}
+    saved_input = artifacts.read_json("TASK-1", "attributes/input.v2.json")
+    assert data_url not in str(saved_input)
+    assert artifacts.read_json(
+        "TASK-1",
+        "attributes/input_manifest.json",
+    ) == manifest.model_dump(mode="json")
 
 
 def test_submit_reuses_remote_id_and_rejects_changed_input(tmp_path: Path) -> None:
