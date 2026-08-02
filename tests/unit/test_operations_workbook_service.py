@@ -1,4 +1,4 @@
-"""验证运营 Excel 的严格契约、匹配顺序和数量报价不变量。"""
+"""验证运营 Excel 的简化契约、匹配逻辑和数量报价不变量。"""
 
 from __future__ import annotations
 
@@ -12,56 +12,32 @@ from openpyxl.worksheet.worksheet import Worksheet
 
 from auto_listing.domain.errors import WorkflowInputError
 from auto_listing.services.operations_workbook_service import (
-    COMMON_COLUMNS,
     LOGISTICS_COLUMNS,
     PRICING_COLUMNS,
     OperationsProfileResolver,
 )
+
+FREIGHT_TEMPLATES: list[dict[str, object]] = [
+    {"id": 11864709, "name": "义乌小件模板"},
+    {"id": 99999, "name": "其他模板"},
+]
 
 
 def _build_workbook(
     path: Path,
     mutate: Callable[[dict[str, Worksheet]], None] | None = None,
 ) -> None:
-    """创建三张固定表及一份可匹配的运营配置。"""
+    """创建两张固定表及一份可匹配的运营配置（数量报价产品）。"""
     workbook = Workbook()
-    pricing = workbook.active
-    pricing.title = "pricing_rules"
-    logistics = workbook.create_sheet("logistics_profiles")
-    common = workbook.create_sheet("common_defaults")
-    pricing.append(PRICING_COLUMNS)
-    pricing.append(("ERASER-01", True, 10, 1033061, "按动橡皮擦", 1, 2.5, "CNY", "2026-07"))
-    pricing.append(("ERASER-01", True, 10, 1033061, "按动橡皮擦", 100, 2.2, "CNY", "2026-07"))
+    logistics = workbook.active
+    logistics.title = "logistics_profiles"
+    pricing = workbook.create_sheet("pricing_rules")
     logistics.append(LOGISTICS_COLUMNS)
-    logistics.append(
-        (
-            "ERASER-ZJ",
-            1033061,
-            "按动橡皮擦",
-            90001,
-            "freightTemplate",
-            11864709,
-            "义乌小件模板",
-            True,
-        )
-    )
-    common.append(COMMON_COLUMNS)
-    common.append(
-        (
-            "ERASER-ZJ",
-            "支",
-            1,
-            "online",
-            "付款减库存",
-            "现货",
-            "立即上架",
-        )
-    )
-    sheets = {
-        "pricing_rules": pricing,
-        "logistics_profiles": logistics,
-        "common_defaults": common,
-    }
+    logistics.append(("按动橡皮擦", "义乌小件模板"))
+    pricing.append(PRICING_COLUMNS)
+    pricing.append(("按动橡皮擦", 1, 2.5))
+    pricing.append(("按动橡皮擦", 100, 2.2))
+    sheets = {"logistics_profiles": logistics, "pricing_rules": pricing}
     if mutate is not None:
         mutate(sheets)
     workbook.save(path)
@@ -72,14 +48,14 @@ def _resolve(
     path: Path,
     *,
     style_codes: set[str] | None = None,
-    explicit_profile_id: str | None = None,
+    freight_templates: list[dict[str, object]] | None = None,
 ):
     """用默认类目和款式解析测试工作簿。"""
     return OperationsProfileResolver().resolve(
         path,
         category_id=1033061,
         style_codes=style_codes or {"按动橡皮擦"},
-        explicit_profile_id=explicit_profile_id,
+        freight_templates=freight_templates if freight_templates is not None else FREIGHT_TEMPLATES,
     )
 
 
@@ -90,46 +66,65 @@ def test_resolve_effective_operations_profile(tmp_path: Path) -> None:
 
     profile = _resolve(path)
 
-    assert profile.profile_id == "ERASER-ZJ"
-    assert profile.pricing.rule_id == "ERASER-01"
+    assert profile.logistics.freight_template_id == 11864709
+    assert profile.logistics.freight_template_name == "义乌小件模板"
+    assert profile.logistics.style_code == "按动橡皮擦"
+    assert profile.pricing is not None
     assert profile.pricing.ranges[0].begin_amount == 1
     assert profile.pricing.ranges[1].unit_price == Decimal("2.2")
-    assert profile.logistics.freight_template_id == 11864709
-    assert profile.common.cbu_unit == "支"
+    assert profile.pricing.rule_id.startswith("AUTO-")
+    assert profile.pricing.category_id == 1033061
+    assert profile.pricing.currency == "CNY"
     assert len(profile.source_sha256) == 64
 
 
-def test_rejects_missing_profile_match(tmp_path: Path) -> None:
-    """类目款式无精确匹配时必须阻断。"""
+def test_resolve_returns_none_pricing_for_empty_pricing_sheet(tmp_path: Path) -> None:
+    """pricing_rules 为空时应返回 pricing=None（规格报价产品）。"""
+    path = tmp_path / "operations.xlsx"
+
+    def clear_pricing(sheets: dict[str, Worksheet]) -> None:
+        sheets["pricing_rules"].delete_rows(2, 10)
+
+    _build_workbook(path, clear_pricing)
+
+    profile = _resolve(path)
+
+    assert profile.pricing is None
+    assert profile.logistics.freight_template_id == 11864709
+
+
+def test_rejects_missing_logistics_match(tmp_path: Path) -> None:
+    """款式编码无物流匹配时必须阻断。"""
     path = tmp_path / "operations.xlsx"
     _build_workbook(path)
 
-    with pytest.raises(WorkflowInputError, match="无匹配"):
+    with pytest.raises(WorkflowInputError, match="无款式"):
         _resolve(path, style_codes={"不存在款式"})
 
 
 def test_rejects_multiple_logistics_profile_matches(tmp_path: Path) -> None:
-    """多个物流 profile 同时匹配时必须阻断。"""
+    """多个物流行同时匹配时必须阻断。"""
     path = tmp_path / "operations.xlsx"
 
     def duplicate(sheets: dict[str, Worksheet]) -> None:
-        """追加第二个同条件物流 profile。"""
-        sheets["logistics_profiles"].append(
-            (
-                "ERASER-ZJ-2",
-                1033061,
-                "按动橡皮擦",
-                90002,
-                "freightTemplate",
-                11864710,
-                "重复模板",
-                True,
-            )
-        )
+        sheets["logistics_profiles"].append(("按动橡皮擦", "其他模板"))
 
     _build_workbook(path, duplicate)
 
-    with pytest.raises(WorkflowInputError, match="多个匹配"):
+    with pytest.raises(WorkflowInputError, match="多个"):
+        _resolve(path)
+
+
+def test_rejects_unknown_freight_template_name(tmp_path: Path) -> None:
+    """运费模板名称在账号中找不到时必须给出可用列表并阻断。"""
+    path = tmp_path / "operations.xlsx"
+
+    def bad_template(sheets: dict[str, Worksheet]) -> None:
+        sheets["logistics_profiles"]["B2"] = "不存在的模板"
+
+    _build_workbook(path, bad_template)
+
+    with pytest.raises(WorkflowInputError, match="未在账号中找到"):
         _resolve(path)
 
 
@@ -138,8 +133,7 @@ def test_rejects_increasing_unit_price(tmp_path: Path) -> None:
     path = tmp_path / "operations.xlsx"
 
     def increase_price(sheets: dict[str, Worksheet]) -> None:
-        """把第二档价格改得高于第一档。"""
-        sheets["pricing_rules"]["G3"] = 2.8
+        sheets["pricing_rules"]["C3"] = 2.8
 
     _build_workbook(path, increase_price)
 
@@ -152,8 +146,7 @@ def test_rejects_duplicate_begin_amount(tmp_path: Path) -> None:
     path = tmp_path / "operations.xlsx"
 
     def duplicate_begin(sheets: dict[str, Worksheet]) -> None:
-        """把第二档起订量改成与第一档相同。"""
-        sheets["pricing_rules"]["F3"] = 1
+        sheets["pricing_rules"]["B3"] = 1
 
     _build_workbook(path, duplicate_begin)
 
@@ -161,30 +154,22 @@ def test_rejects_duplicate_begin_amount(tmp_path: Path) -> None:
         _resolve(path)
 
 
-def test_multiple_style_codes_require_explicit_profile(tmp_path: Path) -> None:
-    """多个款式编码只能通过显式 profile 消除歧义。"""
+def test_rejects_multiple_style_codes(tmp_path: Path) -> None:
+    """SKU 存在多个款式编码时必须阻断。"""
     path = tmp_path / "operations.xlsx"
     _build_workbook(path)
 
-    with pytest.raises(WorkflowInputError, match="显式指定"):
+    with pytest.raises(WorkflowInputError, match="多个或缺少"):
         _resolve(path, style_codes={"按动橡皮擦", "另一款"})
-
-    profile = _resolve(
-        path,
-        style_codes={"按动橡皮擦", "另一款"},
-        explicit_profile_id="ERASER-ZJ",
-    )
-    assert profile.profile_id == "ERASER-ZJ"
 
 
 def test_rejects_unknown_workbook_column(tmp_path: Path) -> None:
-    """未知列应阻断，避免运营表偷偷覆盖 SKU 重尺。"""
+    """未知列应阻断，避免运营表偷偷覆盖业务字段。"""
     path = tmp_path / "operations.xlsx"
 
     def add_unknown_column(sheets: dict[str, Worksheet]) -> None:
-        """追加不允许的重量列。"""
-        sheets["common_defaults"]["H1"] = "weight"
-        sheets["common_defaults"]["H2"] = 27
+        sheets["logistics_profiles"]["C1"] = "extra_col"
+        sheets["logistics_profiles"]["C2"] = "some_value"
 
     _build_workbook(path, add_unknown_column)
 
@@ -192,16 +177,29 @@ def test_rejects_unknown_workbook_column(tmp_path: Path) -> None:
         _resolve(path)
 
 
+def test_rule_id_is_deterministic(tmp_path: Path) -> None:
+    """相同输入产生相同 rule_id。"""
+    path = tmp_path / "operations.xlsx"
+    _build_workbook(path)
+
+    profile1 = _resolve(path)
+    profile2 = _resolve(path)
+
+    assert profile1.pricing is not None
+    assert profile1.pricing.rule_id == profile2.pricing.rule_id
+
+
 def test_repository_operations_template_matches_parser_contract() -> None:
     """仓库交付的运营模板必须能被正式解析器直接读取。"""
-    template = Path(__file__).parents[2] / "config/operations.template.xlsx"
+    template = Path(__file__).parents[2] / "config/operations.xlsx"
 
     profile = OperationsProfileResolver().resolve(
         template,
         category_id=1033061,
-        style_codes={"按动橡皮擦"},
-        explicit_profile_id=None,
+        style_codes={"贝雷帽"},
+        freight_templates=[{"id": 11864709, "name": "运费模版-气泡袋"}],
     )
 
-    assert profile.pricing.rule_id == "ERASER-01"
     assert profile.logistics.freight_template_id == 11864709
+    assert profile.pricing is not None
+    assert profile.pricing.rule_id.startswith("AUTO-")

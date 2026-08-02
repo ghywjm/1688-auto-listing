@@ -18,7 +18,6 @@ from auto_listing.domain.marketplace import (
     SchemaProperty,
 )
 from auto_listing.domain.operations import (
-    CommonDefaults,
     EffectiveOperationsProfile,
     LogisticsProfile,
     QuantityPriceRange,
@@ -96,36 +95,20 @@ def _schema(result: AttributeWorkflowOutputV2) -> NormalizedSchema:
 def _profile() -> EffectiveOperationsProfile:
     """创建包含数量报价和物流值的有效运营 profile。"""
     return EffectiveOperationsProfile(
-        profile_id="ERASER-ZJ",
         pricing=QuantityPricingRule(
-            rule_id="ERASER-01",
-            priority=10,
-            category_id=1033061,
             style_code="按动橡皮擦",
-            currency="CNY",
+            rule_id="ERASER-01",
             rule_version="2026-07",
+            category_id=1033061,
             ranges=[
                 QuantityPriceRange(begin_amount=1, unit_price=Decimal("0.9000")),
                 QuantityPriceRange(begin_amount=100, unit_price=Decimal("0.8200")),
             ],
         ),
         logistics=LogisticsProfile(
-            profile_id="ERASER-ZJ",
-            category_id=1033061,
             style_code="按动橡皮擦",
-            send_address_id=90001,
-            freight_type="freightTemplate",
             freight_template_id=11864709,
             freight_template_name="义乌小件模板",
-        ),
-        common=CommonDefaults(
-            profile_id="ERASER-ZJ",
-            cbu_unit="支",
-            minimum_order=1,
-            online_trade=17410,
-            inventory_reduce="2",
-            supply_type=1,
-            upshelf_time="立即上架",
         ),
         source_sha256="a" * 64,
     )
@@ -192,21 +175,21 @@ def test_matches_properties_by_schema_name_and_keeps_custom_sale_values() -> Non
     assert draft.skus[0].sale_values["p-1234"] == "超萌Puppy 3159（1支装）"
 
 
-def test_rejects_attribute_name_missing_from_live_schema() -> None:
-    """属性结果包含最新 Schema 未定义的 name 时必须阻断。"""
+def test_ignores_attribute_name_missing_from_live_schema() -> None:
+    """属性结果包含最新 Schema 未定义的 name 时应静默跳过，不阻断组装。"""
     result = _result()
     schema = _schema(result)
     schema = schema.model_copy(update={"item_properties": schema.item_properties[1:]})
 
-    with pytest.raises(DraftValidationError, match="未定义"):
-        assemble_attribute_result_v2(
-            result,
-            schema,
-            TitleResult(raw_text="标题", candidates=["标题"]),
-            _images(),
-            _profile(),
-            job_id="TASK-1",
-        )
+    draft = assemble_attribute_result_v2(
+        result,
+        schema,
+        TitleResult(raw_text="标题", candidates=["标题"]),
+        _images(),
+        _profile(),
+        job_id="TASK-1",
+    )
+    assert len(draft.attributes) == len(schema.item_properties)
 
 
 def test_rejects_inventory_total_mismatch() -> None:
