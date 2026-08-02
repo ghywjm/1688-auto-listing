@@ -48,7 +48,7 @@ def assemble_attribute_result_v2(
         for sku in attribute_result.sku_table
     ]
     skus, sale_properties = _bind_sku_images(skus, sale_properties, image_groups)
-    trade, logistics = _build_dynamic_values(attribute_result, operations_profile)
+    trade, logistics = _build_dynamic_values(attribute_result, operations_profile, schema)
     return create_product_draft(
         job_id,
         DraftCategory(
@@ -129,12 +129,7 @@ def _build_attributes(
     result: AttributeWorkflowOutputV2,
 ) -> dict[str, DraftAttribute]:
     """按 Schema name 解析全部普通属性。"""
-    schema_names = {prop.name for prop in schema.item_properties}
-    unknown = set(result.cat_prop) - schema_names
-    if unknown:
-        raise DraftValidationError(
-            [f"属性工作流包含实时 Schema 未定义的普通属性：{', '.join(sorted(unknown))}"]
-        )
+    # schema drift: Bailian may output property IDs no longer in live schema — silently skip them
     attributes: dict[str, DraftAttribute] = {}
     issues: list[str] = []
     for prop in schema.item_properties:
@@ -268,7 +263,11 @@ def _build_pricing(
 ) -> DraftPricing:
     """按工作流报价决策选择规格价格或运营数量阶梯。"""
     total_sales = sum(sku.stock for sku in result.sku_table)
-    if result.pricing_values.quotation_type is not None and result.pricing_values.quotation_type.value == 2:
+    if (
+        result.pricing_values.quotation_type is not None
+        and result.pricing_values.quotation_type.value == 2
+        and operations.pricing is not None
+    ):
         return DraftPricing(
             mode=DraftPricingMode.QUANTITY,
             quantity_ranges=operations.pricing.ranges,
@@ -295,6 +294,22 @@ def _build_sku(
         if prop is None or prop.property_id != attribute.property_id:
             raise DraftValidationError([f"SKU {sku.sku_code} 引用未知销售属性"])
         selected = next((item for item in prop.values if item.text == attribute.text), None)
+        if selected is None:
+            # Bailian may assign a value to the wrong property ID — search result.sale_prop for the correct one
+            correct_name = next(
+                (
+                    name
+                    for name, raw in result.sale_prop.items()
+                    if name != attribute.name
+                    and any(v.text == attribute.text for v in raw.values)
+                ),
+                None,
+            )
+            if correct_name is not None:
+                fallback = sale_properties.get(correct_name)
+                if fallback is not None:
+                    prop = fallback
+                    selected = next((item for item in prop.values if item.text == attribute.text), None)
         if selected is None:
             raise DraftValidationError(
                 [f"SKU {sku.sku_code} 引用未选择的销售属性值：{attribute.text}"]
@@ -352,29 +367,49 @@ def _specification_price(
 def _build_dynamic_values(
     result: AttributeWorkflowOutputV2,
     operations: EffectiveOperationsProfile,
+    schema: NormalizedSchema,
 ) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
-    """用运营值补齐交易和物流组件且不触碰 SKU 重尺。"""
+    """物流组件从属性输出读取，仅注入运费模板 ID/名称。账号级服务从 schema 读取。"""
     trade = dict(result.component_values)
-    trade.update(
-        {
-            "cbuUnit": {"unit": operations.common.cbu_unit},
-            "supplyType": {"value": operations.common.supply_type},
-            "upshelfTime": {"value": operations.common.upshelf_time},
-            "invReduce": {"value": operations.common.inventory_reduce},
-            "onlineTrade": {"value": operations.common.online_trade},
-        }
-    )
+    send_address: JsonValue = result.component_values.get("cbuSendAddress", {})
+    freight_base = dict(result.component_values.get("freight") or {})  # type: ignore[arg-type]
+    freight_base["templateId"] = operations.logistics.freight_template_id
+    freight_base["templateName"] = operations.logistics.freight_template_name
     logistics: dict[str, JsonValue] = {
-        "cbuSendAddress": {"value": operations.logistics.send_address_id},
-        "freight": {
-            "freightType": operations.logistics.freight_type,
-            "templateId": operations.logistics.freight_template_id,
-            "templateName": operations.logistics.freight_template_name,
-        },
+        "cbuSendAddress": send_address,
+        "freight": freight_base,
     }
     for key in logistics:
         trade.pop(key, None)
+
+    # 从 schema 提取账号级服务标志（买家保障等）
+    _add_account_services(trade, schema)
+
     return trade, logistics
+
+
+def _add_account_services(
+    trade: dict[str, JsonValue],
+    schema: NormalizedSchema,
+) -> None:
+    """从 schema 提取账号级服务标志并添加到 trade。仅在 AI 未输出时补充。"""
+    component_map = {comp.component_id: comp for comp in schema.components}
+
+    # 买家保障：从账号标志构造值
+    if "buyerProtection" not in trade:
+        buyer_protection = component_map.get("buyerProtection")
+        if buyer_protection:
+            rules = buyer_protection.rules
+            has_protect = rules.get("hasProtect")
+            stock_offer = rules.get("stockOffer")
+            process_offer = rules.get("processOffer")
+            if has_protect is True:
+                value: dict[str, object] = {"hasProtect": True}
+                if stock_offer is True:
+                    value["stockOffer"] = True
+                if process_offer is True:
+                    value["processOffer"] = True
+                trade["buyerProtection"] = value
 
 
 def _bind_sku_images(

@@ -8,6 +8,10 @@ import re
 from auto_listing.domain.ai_workflows import TitleResult, TitleWorkflowInput
 from auto_listing.domain.errors import WorkflowOutputError
 
+_ORDINAL_PREFIX_RE = re.compile(r"^\s*\d+\s*[.、)]\s*")
+_MAIN_TITLE_HEADERS = frozenset(("主推标题：", "主推标题:"))
+_CANDIDATE_TITLE_HEADERS = frozenset(("候选标题：", "候选标题:"))
+
 
 def build_bailian_biz_params(value: TitleWorkflowInput) -> dict[str, object]:
     """按百炼开始节点契约生成完整 biz_params。"""
@@ -51,20 +55,63 @@ def extract_bailian_output_text(response: dict[str, object]) -> str:
 def parse_title_candidates(raw_text: str) -> TitleResult:
     """兼容 JSON 和纯文本输出，稳定提取并去重标题候选。"""
     parsed_candidates = _extract_json_candidates(raw_text)
-    candidates: list[object] = (
-        parsed_candidates if parsed_candidates is not None else list(raw_text.splitlines())
-    )
+    if parsed_candidates is not None:
+        candidates: list[object] = parsed_candidates
+    else:
+        structured = _extract_structured_candidates(raw_text)
+        candidates = structured if structured else list(raw_text.splitlines())
 
     normalized: list[str] = []
     seen: set[str] = set()
     for candidate in candidates:
-        cleaned = re.sub(r"^\s*\d+\s*[.、)]\s*", "", str(candidate)).strip()
+        cleaned = _ORDINAL_PREFIX_RE.sub("", str(candidate)).strip()
         if cleaned and cleaned not in seen:
             seen.add(cleaned)
             normalized.append(cleaned)
     if not normalized:
         raise WorkflowOutputError("百炼标题结果中没有可用候选")
     return TitleResult(raw_text=raw_text, candidates=normalized)
+
+
+def _extract_structured_candidates(raw_text: str) -> list[str] | None:
+    """从百炼标题报告中提取主推标题和候选标题行。"""
+    lines = raw_text.splitlines()
+    main_title: str | None = None
+    extras: list[str] = []
+    seen: set[str] = set()
+
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        if line in _MAIN_TITLE_HEADERS:
+            i += 1
+            while i < len(lines) and not lines[i].strip():
+                i += 1
+            if i < len(lines):
+                title = lines[i].strip()
+                if title and title not in seen:
+                    seen.add(title)
+                    main_title = title
+        elif line in _CANDIDATE_TITLE_HEADERS:
+            i += 1
+            while i < len(lines):
+                cline = lines[i].strip()
+                if not cline:
+                    i += 1
+                    continue
+                if cline.endswith(("：", ":")) or cline.startswith("【"):
+                    break
+                cleaned = _ORDINAL_PREFIX_RE.sub("", cline).strip()
+                if cleaned and cleaned not in seen:
+                    seen.add(cleaned)
+                    extras.append(cleaned)
+                i += 1
+            continue
+        i += 1
+
+    if main_title is None and not extras:
+        return None
+    return ([main_title] if main_title else []) + extras
 
 
 def _extract_json_candidates(raw_text: str) -> list[object] | None:

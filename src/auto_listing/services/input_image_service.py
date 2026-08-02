@@ -23,13 +23,6 @@ _BAILIAN_IMAGE_MIME_TYPES = {
     "WEBP": "image/webp",
 }
 _BAILIAN_IMAGE_MAX_BYTES = 20 * 1024 * 1024
-_ARRAY_DIRECTORIES = {
-    "main_image": "main",
-    "detail_image": "detail_image",
-    "comimage": "comimage",
-    "sku_info": "sku",
-}
-_REQUIRED_ARRAY_FIELDS = {"main_image", "detail_image", "comimage"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,13 +87,12 @@ def discover_coze_input_images(root: Path) -> dict[str, object]:
         raise WorkflowInputError(f"Coze 图片输入目录不存在：{root}")
 
     result: dict[str, object] = {}
-    for field, directory_name in _ARRAY_DIRECTORIES.items():
-        paths = _discover_images(root / directory_name, trusted_root=root)
-        if field in _REQUIRED_ARRAY_FIELDS and not paths:
-            raise WorkflowInputError(
-                f"Coze 图片字段 {field} 至少需要一张图片：{root / directory_name}"
-            )
-        result[field] = [str(path) for path in paths]
+    main_image_paths = _discover_images(root / "sku", trusted_root=root)
+    if not main_image_paths:
+        raise WorkflowInputError(
+            f"Coze 图片字段 main_image 至少需要一张图片：{root / 'main'} 或 {root / 'sku'}"
+        )
+    result["main_image"] = [str(path) for path in main_image_paths]
 
     templates = _discover_images(root / "moban", trusted_root=root)
     if len(templates) != 1:
@@ -154,23 +146,22 @@ def prepare_coze_input_images(root: Path) -> PreparedCozeInputImages:
     copied_parameters = dict(parameters)
     files: list[DirectoryInputFile] = []
     try:
-        for field_name in _ARRAY_DIRECTORIES:
-            value = parameters[field_name]
-            if not isinstance(value, list):
-                raise WorkflowInputError(f"Coze 图片字段 {field_name} 必须是文件路径数组")
-            copied_paths: list[str] = []
-            for index, item in enumerate(value):
-                source = Path(str(item))
-                copied_path, evidence = _copy_validated_image(
-                    root,
-                    source,
-                    workspace_root,
-                    field_name,
-                    index,
-                )
-                copied_paths.append(str(copied_path))
-                files.append(evidence)
-            copied_parameters[field_name] = copied_paths
+        value = parameters["main_image"]
+        if not isinstance(value, list):
+            raise WorkflowInputError("Coze 图片字段 main_image 必须是文件路径数组")
+        copied_paths: list[str] = []
+        for index, item in enumerate(value):
+            source = Path(str(item))
+            copied_path, evidence = _copy_validated_image(
+                root,
+                source,
+                workspace_root,
+                "main_image",
+                index,
+            )
+            copied_paths.append(str(copied_path))
+            files.append(evidence)
+        copied_parameters["main_image"] = copied_paths
 
         template = parameters["moban"]
         if not isinstance(template, str):
