@@ -281,6 +281,10 @@ def _build_pricing(
     )
 
 
+def _find_sale_value(prop: DraftSaleProperty, text: str) -> DraftSaleValue | None:
+    return next((item for item in prop.values if item.text == text), None)
+
+
 def _build_sku(
     sku: AttributeSkuResultV2,
     sale_properties: dict[str, DraftSaleProperty],
@@ -293,7 +297,7 @@ def _build_sku(
         prop = sale_properties.get(attribute.name)
         if prop is None or prop.property_id != attribute.property_id:
             raise DraftValidationError([f"SKU {sku.sku_code} 引用未知销售属性"])
-        selected = next((item for item in prop.values if item.text == attribute.text), None)
+        selected = _find_sale_value(prop, attribute.text)
         if selected is None:
             # Bailian may assign a value to the wrong property ID — search result.sale_prop for the correct one
             correct_name = next(
@@ -309,7 +313,7 @@ def _build_sku(
                 fallback = sale_properties.get(correct_name)
                 if fallback is not None:
                     prop = fallback
-                    selected = next((item for item in prop.values if item.text == attribute.text), None)
+                    selected = _find_sale_value(prop, attribute.text)
         if selected is None:
             raise DraftValidationError(
                 [f"SKU {sku.sku_code} 引用未选择的销售属性值：{attribute.text}"]
@@ -393,23 +397,17 @@ def _add_account_services(
     schema: NormalizedSchema,
 ) -> None:
     """从 schema 提取账号级服务标志并添加到 trade。仅在 AI 未输出时补充。"""
-    component_map = {comp.component_id: comp for comp in schema.components}
-
-    # 买家保障：从账号标志构造值
-    if "buyerProtection" not in trade:
-        buyer_protection = component_map.get("buyerProtection")
-        if buyer_protection:
-            rules = buyer_protection.rules
-            has_protect = rules.get("hasProtect")
-            stock_offer = rules.get("stockOffer")
-            process_offer = rules.get("processOffer")
-            if has_protect is True:
-                value: dict[str, object] = {"hasProtect": True}
-                if stock_offer is True:
-                    value["stockOffer"] = True
-                if process_offer is True:
-                    value["processOffer"] = True
-                trade["buyerProtection"] = value
+    if "buyerProtection" in trade:
+        return
+    buyer_protection = next((c for c in schema.components if c.component_id == "buyerProtection"), None)
+    if buyer_protection is None or buyer_protection.rules.get("hasProtect") is not True:
+        return
+    value: dict[str, object] = {"hasProtect": True}
+    if buyer_protection.rules.get("stockOffer") is True:
+        value["stockOffer"] = True
+    if buyer_protection.rules.get("processOffer") is True:
+        value["processOffer"] = True
+    trade["buyerProtection"] = value
 
 
 def _bind_sku_images(
