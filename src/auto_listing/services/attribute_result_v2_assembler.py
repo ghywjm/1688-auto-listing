@@ -377,8 +377,7 @@ def _build_dynamic_values(
     trade = dict(result.component_values)
     send_address: JsonValue = result.component_values.get("cbuSendAddress", {})
     freight_base = dict(result.component_values.get("freight") or {})  # type: ignore[arg-type]
-    freight_base["templateId"] = operations.logistics.freight_template_id
-    freight_base["templateName"] = operations.logistics.freight_template_name
+    freight_base["freightId"] = operations.logistics.freight_template_id
     logistics: dict[str, JsonValue] = {
         "cbuSendAddress": send_address,
         "freight": freight_base,

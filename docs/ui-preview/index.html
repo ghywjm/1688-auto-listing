@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>1688 自动上架 — 控制台</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Fira+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #F8FAFC; --surface: #FFFFFF; --surface-2: #F1F5F9;
+  --fg: #020617; --fg-muted: #64748B; --fg-subtle: #94A3B8;
+  --primary: #0F172A; --accent: #0369A1; --accent-hover: #0284C7;
+  --border: #E2E8F0; --border-strong: #CBD5E1;
+  --s-gray: #64748B; --s-blue: #2563EB; --s-cyan: #0891B2;
+  --s-amber: #D97706; --s-green: #16A34A; --s-red: #DC2626; --s-orange: #EA580C;
+  --radius: 6px; --radius-lg: 10px;
+  --font: 'Fira Sans', system-ui, sans-serif; --font-mono: 'Fira Code', monospace;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: var(--font); font-size: 14px; background: var(--bg); color: var(--fg); line-height: 1.5; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* Layout */
+.topbar { background: var(--primary); color: #fff; height: 52px; display: flex; align-items: center; padding: 0 24px; gap: 12px; position: sticky; top: 0; z-index: 100; }
+.topbar-logo { font-size: 15px; font-weight: 600; letter-spacing: -0.3px; }
+.topbar-badge { background: rgba(255,255,255,.12); font-size: 11px; padding: 2px 8px; border-radius: 20px; font-family: var(--font-mono); }
+.topbar-spacer { flex: 1; }
+.topbar-link { color: rgba(255,255,255,.65); font-size: 13px; cursor: pointer; padding: 4px 8px; border-radius: var(--radius); transition: background .15s; }
+.topbar-link:hover { background: rgba(255,255,255,.1); color: #fff; text-decoration: none; }
+.container { max-width: 1280px; margin: 0 auto; padding: 28px 24px; }
+
+.page-head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 20px; }
+.page-title { font-size: 20px; font-weight: 600; }
+.page-sub { color: var(--fg-muted); font-size: 13px; margin-top: 4px; }
+.btn { font-family: var(--font); font-size: 13px; font-weight: 500; border: 1px solid var(--border-strong); background: var(--surface); color: var(--fg); padding: 8px 14px; border-radius: var(--radius); cursor: pointer; transition: all .15s; display: inline-flex; align-items: center; gap: 6px; }
+.btn:hover { background: var(--surface-2); border-color: var(--fg-subtle); }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn-primary:disabled, .btn:disabled { opacity: .45; cursor: not-allowed; background: var(--surface-2); border-color: var(--border); color: var(--fg-subtle); }
+
+/* Stats */
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 24px; }
+.stat-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px 18px; }
+.stat-label { font-size: 12px; color: var(--fg-muted); display: flex; align-items: center; gap: 6px; }
+.stat-value { font-family: var(--font-mono); font-size: 26px; font-weight: 600; margin-top: 6px; }
+.stat-card.accent-blue .stat-value { color: var(--s-blue); }
+.stat-card.accent-green .stat-value { color: var(--s-green); }
+.stat-card.accent-red .stat-value { color: var(--s-red); }
+
+/* Table */
+.table-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+table { width: 100%; border-collapse: collapse; }
+thead th { text-align: left; font-size: 11.5px; font-weight: 600; color: var(--fg-muted); text-transform: uppercase; letter-spacing: .04em; padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+tbody td { padding: 13px 16px; border-bottom: 1px solid var(--border); font-size: 13.5px; vertical-align: middle; }
+tbody tr:last-child td { border-bottom: none; }
+tbody tr { transition: background .1s; }
+tbody tr:hover { background: #FAFBFC; }
+.cell-id { font-family: var(--font-mono); font-weight: 500; }
+.cell-id a { color: var(--fg); }
+.cell-id a:hover { color: var(--accent); }
+.cell-muted { color: var(--fg-subtle); font-family: var(--font-mono); font-size: 12.5px; }
+.row-link { cursor: pointer; }
+
+/* Status badges */
+.badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 20px; white-space: nowrap; }
+.dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.badge-gray { background: #F1F5F9; color: #475569; } .badge-gray .dot { background: var(--s-gray); }
+.badge-blue { background: #EFF6FF; color: #1D4ED8; } .badge-blue .dot { background: var(--s-blue); animation: pulse 1.4s infinite; }
+.badge-cyan { background: #ECFEFF; color: #0E7490; } .badge-cyan .dot { background: var(--s-cyan); }
+.badge-amber { background: #FFFBEB; color: #B45309; } .badge-amber .dot { background: var(--s-amber); animation: pulse 1.4s infinite; }
+.badge-green { background: #F0FDF4; color: #15803D; } .badge-green .dot { background: var(--s-green); }
+.badge-red { background: #FEF2F2; color: #B91C1C; } .badge-red .dot { background: var(--s-red); }
+.badge-orange { background: #FFF7ED; color: #C2410C; } .badge-orange .dot { background: var(--s-orange); }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .dot { animation: none !important; } }
+
+.icon-warn { width: 13px; height: 13px; }
+.empty-hint { text-align: center; padding: 48px 0; color: var(--fg-subtle); font-size: 13px; }
+footer { text-align: center; color: var(--fg-subtle); font-size: 12px; padding: 32px 0 16px; }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <span class="topbar-logo">1688 自动上架控制台</span>
+  <span class="topbar-badge">静态预览 · 非真实数据</span>
+  <div class="topbar-spacer"></div>
+  <span class="topbar-link">运营配置</span>
+  <span class="topbar-link">系统状态</span>
+</div>
+
+<div class="container">
+  <div class="page-head">
+    <div>
+      <div class="page-title">任务列表</div>
+      <div class="page-sub">标题 / 图片 / 属性三路工作流并行执行，全部完成后汇合草稿并发布</div>
+    </div>
+    <button class="btn btn-primary">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+      新建任务
+    </button>
+  </div>
+
+  <div class="stats">
+    <div class="stat-card">
+      <div class="stat-label">全部任务</div>
+      <div class="stat-value">10</div>
+    </div>
+    <div class="stat-card accent-blue">
+      <div class="stat-label">
+        <svg class="icon-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        进行中
+      </div>
+      <div class="stat-value">4</div>
+    </div>
+    <div class="stat-card accent-green">
+      <div class="stat-label">已发布</div>
+      <div class="stat-value">3</div>
+    </div>
+    <div class="stat-card accent-red">
+      <div class="stat-label">
+        <svg class="icon-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+        需人工介入
+      </div>
+      <div class="stat-value">1</div>
+    </div>
+  </div>
+
+  <div class="table-card">
+    <table>
+      <thead>
+        <tr>
+          <th>任务 ID</th>
+          <th>状态</th>
+          <th>已发布商品</th>
+          <th>创建时间</th>
+          <th>更新时间</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody id="task-rows"></tbody>
+    </table>
+  </div>
+
+  <footer>展示用静态预览 · 无接口调用 · 数据均为示例</footer>
+</div>
+
+<script>
+const STATE_BADGE = {
+  CREATED:            { cls: 'badge-gray',   label: '已创建' },
+  CONTEXT_READY:      { cls: 'badge-gray',   label: '上下文就绪' },
+  WORKFLOWS_RUNNING:  { cls: 'badge-blue',   label: '工作流执行中' },
+  RESULTS_READY:      { cls: 'badge-cyan',   label: '结果就绪' },
+  DRAFT_READY:        { cls: 'badge-cyan',   label: '草稿就绪' },
+  ASSET_PREPARING:    { cls: 'badge-cyan',   label: '资产准备中' },
+  READY_FOR_PUBLISH:  { cls: 'badge-cyan',   label: '待发布' },
+  PUBLISHING:         { cls: 'badge-amber',  label: '发布中' },
+  PUBLISHED:          { cls: 'badge-green',  label: '已发布' },
+  PUBLISH_REJECTED:   { cls: 'badge-red',    label: '发布被拒绝' },
+  PUBLISH_UNKNOWN:    { cls: 'badge-orange', label: '结果未知 · 需人工介入' },
+};
+
+function badgeHtml(state) {
+  const s = STATE_BADGE[state];
+  const warn = state === 'PUBLISH_UNKNOWN'
+    ? '<svg class="icon-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 9v4M12 17h.01"/></svg>'
+    : '';
+  return `<span class="badge ${s.cls}">${warn}<span class="dot"></span>${s.label}</span>`;
+}
+
+const TASKS = [
+  { id: 'JOB-2026-0801-001', state: 'PUBLISHED',         item: '968812345678', created: '08-01 09:12', updated: '08-01 09:47' },
+  { id: 'JOB-2026-0801-002', state: 'WORKFLOWS_RUNNING',  item: '—',            created: '08-01 10:03', updated: '08-01 10:05' },
+  { id: 'JOB-2026-0801-003', state: 'READY_FOR_PUBLISH',  item: '—',            created: '08-01 10:20', updated: '08-01 10:41' },
+  { id: 'JOB-2026-0801-004', state: 'PUBLISH_UNKNOWN',    item: '—',            created: '07-31 16:55', updated: '07-31 17:02' },
+  { id: 'JOB-2026-0801-005', state: 'DRAFT_READY',        item: '—',            created: '08-01 11:02', updated: '08-01 11:15' },
+  { id: 'JOB-2026-0801-006', state: 'PUBLISHING',         item: '—',            created: '08-01 11:30', updated: '08-01 11:32' },
+  { id: 'JOB-2026-0801-007', state: 'PUBLISHED',          item: '968812349911', created: '07-31 09:00', updated: '07-31 09:38' },
+  { id: 'JOB-2026-0801-008', state: 'CONTEXT_READY',      item: '—',            created: '08-01 12:00', updated: '08-01 12:00' },
+  { id: 'JOB-2026-0801-009', state: 'PUBLISH_REJECTED',   item: '—',            created: '07-30 14:20', updated: '07-30 14:44' },
+  { id: 'JOB-2026-0801-010', state: 'PUBLISHED',          item: '968812350102', created: '07-30 08:10', updated: '07-30 08:50' },
+];
+
+const rows = TASKS.map(t => `
+  <tr class="row-link" onclick="location.href='task.html?id=${t.id}'">
+    <td class="cell-id"><a href="task.html?id=${t.id}">${t.id}</a></td>
+    <td>${badgeHtml(t.state)}</td>
+    <td class="cell-muted">${t.item}</td>
+    <td class="cell-muted">${t.created}</td>
+    <td class="cell-muted">${t.updated}</td>
+    <td><button class="btn" onclick="event.stopPropagation(); location.href='task.html?id=${t.id}'">查看详情</button></td>
+  </tr>
+`).join('');
+
+document.getElementById('task-rows').innerHTML = rows;
+</script>
+</body>
+</html>

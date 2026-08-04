@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class StrictOperationsModel(BaseModel):
@@ -22,46 +22,27 @@ class QuantityPriceRange(StrictOperationsModel):
 
 
 class QuantityPricingRule(StrictOperationsModel):
-    """表示一个版本化数量报价规则。"""
+    """表示数量报价规则，rule_id/rule_version/category_id 由解析器自动生成。"""
 
-    rule_id: str = Field(min_length=1)
-    priority: int
-    category_id: int = Field(gt=0)
     style_code: str = Field(min_length=1)
-    currency: Literal["CNY"]
-    rule_version: str = Field(min_length=1)
     ranges: list[QuantityPriceRange] = Field(min_length=1)
+    rule_id: str = Field(min_length=1)
+    rule_version: str = Field(min_length=1)
+    category_id: int = Field(gt=0)
+    currency: Literal["CNY"] = "CNY"
 
 
 class LogisticsProfile(StrictOperationsModel):
-    """表示发货地和运费模板选择。"""
+    """表示运费模板选择，freight_template_id 由解析器通过 API 匹配名称得到。"""
 
-    profile_id: str = Field(min_length=1)
-    category_id: int = Field(gt=0)
     style_code: str = Field(min_length=1)
-    send_address_id: int = Field(gt=0)
-    freight_type: str = Field(min_length=1)
-    freight_template_id: int = Field(gt=0)
     freight_template_name: str = Field(min_length=1)
-
-
-class CommonDefaults(StrictOperationsModel):
-    """表示与物流 profile 关联的通用交易默认值。"""
-
-    profile_id: str = Field(min_length=1)
-    cbu_unit: JsonValue
-    minimum_order: int = Field(gt=0)
-    online_trade: JsonValue
-    inventory_reduce: JsonValue
-    supply_type: JsonValue
-    upshelf_time: JsonValue
+    freight_template_id: int = Field(gt=0)
 
 
 class EffectiveOperationsProfile(StrictOperationsModel):
     """保存任务匹配成功后可锁定的完整运营配置。"""
 
-    profile_id: str = Field(min_length=1)
-    pricing: QuantityPricingRule
+    pricing: QuantityPricingRule | None = None
     logistics: LogisticsProfile
-    common: CommonDefaults
     source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")

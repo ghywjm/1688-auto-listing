@@ -116,17 +116,18 @@ class DirectoryAiWorkflow:
         task_id: str,
         value: DirectoryAttributeWorkflowInput,
     ) -> RemoteRunResult:
-        """读取标题共同主图并映射属性工作流的真实开始节点字段。"""
+        """读取 workflow.json 的 shuxing 节和标题共同主图并映射属性工作流入参。"""
         if self.attribute_ai_workflow is None:
             raise ExternalConfigurationError("百炼属性目录工作流尚未配置")
         input_directory = self.input_resolver.resolve(value.input_ref)
+        parameters = _load_workflow_parameters(input_directory)
         prepared = prepare_bailian_main_images(input_directory)
         remote_input = AttributeWorkflowTaskInputV2(
             job_id=task_id,
             product_code=value.product_code,
-            product_name=value.product_name,
+            product_name=parameters.shuxing.product_name,
             input_ref=value.input_ref,
-            facts={"lieu": value.lieu},
+            facts={"lieu": parameters.shuxing.lieu},
         )
         manifest = DirectoryInputManifest(
             input_ref=value.input_ref,
@@ -140,8 +141,8 @@ class DirectoryAiWorkflow:
                     {"name": f"image-{i + 1}.jpg", "url": url}
                     for i, url in enumerate(prepared.image_urls)
                 ],
-                "lieu": value.lieu,
-                "product_name": value.product_name,
+                "lieu": parameters.shuxing.lieu,
+                "product_name": parameters.shuxing.product_name,
             },
             manifest,
         )

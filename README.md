@@ -2,7 +2,6 @@
 
 
 cd /Users/bln/自动上架/1688-auto-listing
-  conda activate 1688_zdsj
   auto-listing serve
 
 

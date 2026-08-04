@@ -53,12 +53,8 @@ class ImageWorkflowInput(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    category: str = Field(min_length=1)
     main_image: list[str] = Field(default_factory=list)
-    detail_image: list[str] = Field(default_factory=list)
     parameters: str = ""
-    comimage: list[str] = Field(default_factory=list)
-    sku_info: list[str] = Field(default_factory=list)
     platform: str = "1688"
     product_name: str = Field(alias="Product_Name", min_length=1)
     filename: str = ""

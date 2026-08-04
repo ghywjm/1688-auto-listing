@@ -28,6 +28,7 @@ SUBMISSION_PATH = "attributes/submission.json"
 STATUS_PATH = "attributes/status.json"
 RAW_RESPONSE_PATH = "attributes/raw_response.json"
 NORMALIZED_PATH = "attributes/normalized.v2.json"
+PARSE_ERROR_PATH = "attributes/parse_error.json"
 INPUT_MANIFEST_PATH = "attributes/input_manifest.json"
 
 
@@ -143,12 +144,19 @@ class AttributeAiWorkflow:
             result.model_dump(mode="json"),
         )
         if result.status is RemoteRunStatus.COMPLETED:
-            normalized = parse_attribute_response(result.raw_response)
-            self.artifact_repository.write_json(
-                job_id,
-                NORMALIZED_PATH,
-                normalized.model_dump(mode="json", by_alias=True),
-            )
+            try:
+                normalized = parse_attribute_response(result.raw_response)
+                self.artifact_repository.write_json(
+                    job_id,
+                    NORMALIZED_PATH,
+                    normalized.model_dump(mode="json", by_alias=True),
+                )
+            except WorkflowOutputError as exc:
+                self.artifact_repository.write_json(
+                    job_id,
+                    PARSE_ERROR_PATH,
+                    {"error": str(exc)},
+                )
         return result
 
     def has_result(self, job_id: str) -> bool:
@@ -160,6 +168,11 @@ class AttributeAiWorkflow:
         """读取并重新验证已保存的 V2 属性结果。"""
         self.task_repository.load(job_id)
         if not self.artifact_repository.exists(job_id, NORMALIZED_PATH):
+            if self.artifact_repository.exists(job_id, PARSE_ERROR_PATH):
+                error_data = self.artifact_repository.read_json(job_id, PARSE_ERROR_PATH)
+                raise WorkflowOutputError(
+                    f"属性工作流输出解析失败：{error_data.get('error', '未知错误')}"
+                )
             raise WorkflowOutputError("属性工作流结果尚未完成")
         return AttributeWorkflowOutputV2.model_validate(
             self.artifact_repository.read_json(job_id, NORMALIZED_PATH)
@@ -211,8 +224,10 @@ class AttributeAiWorkflow:
         return RemoteRunResult.model_validate(self.artifact_repository.read_json(job_id, path))
 
     def _load_completed_result(self, job_id: str) -> RemoteRunResult | None:
-        """规范化结果已存在时复用完成状态，不重复查询百炼。"""
-        if not self.artifact_repository.exists(job_id, NORMALIZED_PATH):
+        """规范化结果或解析错误已存在时复用完成状态，不重复查询百炼。"""
+        has_normalized = self.artifact_repository.exists(job_id, NORMALIZED_PATH)
+        has_parse_error = self.artifact_repository.exists(job_id, PARSE_ERROR_PATH)
+        if not has_normalized and not has_parse_error:
             return None
         status = self._load_optional_run(job_id, STATUS_PATH)
         if status is None:

@@ -160,6 +160,7 @@ def build_ai_workflow(
         coze_client=coze_client,
         bailian_prompt=settings.bailian_prompt,
         coze_workflow_id=coze_workflow_id,
+        http_client=http_client,
     )
 
 

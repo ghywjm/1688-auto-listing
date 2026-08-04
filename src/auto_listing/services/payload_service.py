@@ -75,16 +75,30 @@ def _build_category_properties(draft: ProductDraft) -> dict[str, object]:
     for name, attribute in draft.attributes.items():
         if attribute.value is None:
             continue
-        value: object = attribute.value
-        text: object = attribute.text
         if attribute.ui_type.lower() == "checkbox":
             values = _split_multi_value(attribute.value)
             coerced_values = [_coerce_option_value(item, attribute.options) for item in values]
-            value = coerced_values[0] if len(coerced_values) == 1 else coerced_values
-            if attribute.text is not None:
-                text_values = _split_multi_value(attribute.text)
-                text = text_values[0] if len(text_values) == 1 else ",".join(text_values)
-        result[name] = {"value": value, "text": text}
+            text_values = (
+                _split_multi_value(attribute.text) if attribute.text is not None else []
+            )
+            if len(coerced_values) == 1:
+                result[name] = {
+                    "value": coerced_values[0],
+                    "text": text_values[0] if text_values else attribute.text,
+                }
+            else:
+                # 官方文档里 catProp 的多值示例只出现在 saleProp 里(数组套
+                # 对象);把多值塞进单个 {"value": [...]} 会被判定为
+                # CHK_BASIC_ONEOF。每个取值必须拆成独立对象提交。
+                result[name] = [
+                    {
+                        "value": value,
+                        "text": text_values[index] if index < len(text_values) else None,
+                    }
+                    for index, value in enumerate(coerced_values)
+                ]
+        else:
+            result[name] = {"value": attribute.value, "text": attribute.text}
     return result
 
 
@@ -147,20 +161,26 @@ def _resolve_component_value(
     selected: object,
 ) -> object:
     """依据组件的实时类型、默认结构和选项解析提交值。"""
+    ui_type = str(fields.get("uiType") or "").lower()
+    default_value = fields.get("value")
+    if ui_type == "cbu_freight" and isinstance(default_value, Mapping):
+        resolved = deepcopy(dict(default_value))
+        if isinstance(selected, Mapping):
+            freight_id = selected.get("freightId")
+            if freight_id is not None:
+                resolved["freightId"] = freight_id
+        else:
+            option_value = _match_data_source_value(fields.get("dataSource"), selected)
+            if option_value is not None:
+                resolved["freightId"] = option_value
+        return resolved
     if isinstance(selected, Mapping):
         return dict(selected)
-    ui_type = str(fields.get("uiType") or "").lower()
     if ui_type == "cbu_begin_amount":
         return _coerce_number(selected)
-    default_value = fields.get("value")
     if ui_type == "cbu_unit":
         return {"unit": str(selected)}
     option_value = _match_data_source_value(fields.get("dataSource"), selected)
-    if ui_type == "cbu_freight" and isinstance(default_value, Mapping):
-        resolved = deepcopy(dict(default_value))
-        if option_value is not None:
-            resolved["freightId"] = option_value
-        return resolved
     if isinstance(default_value, Mapping) and "value" in default_value:
         resolved = deepcopy(dict(default_value))
         resolved["value"] = option_value if option_value is not None else selected
@@ -236,6 +256,11 @@ def _build_logistics_weight_values(
         return {}
     raw_official = form_values.get("officialLogistics")
     official = dict(raw_official) if isinstance(raw_official, Mapping) else {}
+    # Schema 默认值是 {"showLogisticsCategory": "item"}，但我们只填充了
+    # 逐 SKU 的 skuInfo（无商品级 weight/length/width/height），若不改成
+    # "sku" 会导致 1688 按“item”规则校验缺失字段，报
+    # CHK_LOGISTICS_ITEM_NUM_ERROR。
+    official["showLogisticsCategory"] = "sku"
     official["skuInfo"] = [
         {
             "length": specs["length"],

@@ -64,6 +64,14 @@ class DraftSchemaGateway(Protocol):
         """用候选字段获取一次增量 Schema。"""
         ...
 
+    def get_freight_templates(
+        self,
+        category_id: int,
+        address_id: int | None = None,
+    ) -> list[dict[str, object]]:
+        """获取运费模板列表。"""
+        ...
+
 
 class OperationsResolver(Protocol):
     """声明运营 profile 的可替换解析接口。"""
@@ -75,6 +83,7 @@ class OperationsResolver(Protocol):
         category_id: int,
         style_codes: set[str],
         explicit_profile_id: str | None,
+        freight_templates: list[dict[str, object]],
     ) -> EffectiveOperationsProfile:
         """解析并匹配唯一运营 profile。"""
         ...
@@ -131,16 +140,22 @@ class DraftAssemblyWorkflow:
             attribute, title, images = self._load_branch_results(job_id)
             if task.state is TaskState.WORKFLOWS_RUNNING:
                 task = self._advance(task, TaskState.RESULTS_READY)
-            raw_schema = self.schema_gateway.get_schema(
-                attribute.category_id,
-                attribute.scene,
-            )
+
+            # 优先使用属性工作流保存的schema，避免schema漂移
+            if self.artifact_repository.exists(job_id, SCHEMA_BASE_RAW_PATH):
+                raw_schema = self.artifact_repository.read_json(job_id, SCHEMA_BASE_RAW_PATH)
+            else:
+                raw_schema = self.schema_gateway.get_schema(
+                    attribute.category_id,
+                    attribute.scene,
+                )
+                self._save_schema(job_id, SCHEMA_BASE_RAW_PATH, raw_schema)
+
             schema = parse_schema(
                 raw_schema,
                 category_id=attribute.category_id,
                 scene=attribute.scene,
             )
-            self._save_schema(job_id, SCHEMA_BASE_RAW_PATH, raw_schema)
             self._save_schema(
                 job_id,
                 SCHEMA_BASE_NORMALIZED_PATH,
@@ -166,12 +181,15 @@ class DraftAssemblyWorkflow:
                 SCHEMA_PREFLIGHT_NORMALIZED_PATH,
                 preflight_schema.model_dump(mode="json"),
             )
-            final_draft = draft.model_copy(
-                update={
-                    "category": draft.category.model_copy(
-                        update={"schema_hash": preflight_schema.schema_hash}
-                    )
-                }
+            # getSubSchema 可能揭示 base schema 里不存在的属性（如根据面料名称联动出的
+            # 主面料成分），必须用 preflight schema 重新汇合一次，否则这些属性会被静默丢弃。
+            final_draft = assemble_attribute_result_v2(
+                attribute,
+                preflight_schema,
+                title,
+                images,
+                profile,
+                job_id=job_id,
             )
             saved = self._create_or_verify(final_draft)
             self._advance(task, TaskState.DRAFT_READY)
@@ -213,11 +231,21 @@ class DraftAssemblyWorkflow:
             return EffectiveOperationsProfile.model_validate(
                 self.artifact_repository.read_json(job_id, OPERATIONS_PROFILE_PATH)
             )
+        raw_addr = attribute.component_values.get("cbuSendAddress")
+        send_address_id = (
+            int(raw_addr["value"])  # type: ignore[index]
+            if isinstance(raw_addr, dict) and raw_addr.get("value") is not None
+            else None
+        )
+        freight_templates = self.schema_gateway.get_freight_templates(
+            attribute.category_id, send_address_id
+        )
         profile = self.operations_resolver.resolve(
             self.operations_workbook,
             category_id=attribute.category_id,
             style_codes={sku.style_code for sku in attribute.sku_table},
             explicit_profile_id=requested_profile_id,
+            freight_templates=freight_templates,
         )
         self.artifact_repository.write_json(
             job_id,

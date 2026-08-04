@@ -337,10 +337,10 @@ def test_build_payload_maps_live_schema_terms_and_checkbox_values() -> None:
     payload = build_publish_payload(draft, schema, plan, references, raw_schema)
 
     form_values = payload.data_body["formValues"]
-    assert form_values["catProp"]["p-1141"] == {
-        "value": [9206874, 137928],
-        "text": "遮阳,透气",
-    }
+    assert form_values["catProp"]["p-1141"] == [
+        {"value": 9206874, "text": "遮阳"},
+        {"value": 137928, "text": "透气"},
+    ]
     assert form_values["catProp"]["custom"] == []
     assert form_values["catProp"]["spuId"] is None
     assert form_values["onlineTrade"] == {"value": 17410}

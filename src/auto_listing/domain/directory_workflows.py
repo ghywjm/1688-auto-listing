@@ -71,31 +71,38 @@ class DirectoryImageWorkflowParameters(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    category: str = Field(min_length=1)
     parameters: str = ""
     platform: str = "1688"
     product_name: str = Field(alias="Product_Name", min_length=1)
     filename: str = ""
 
 
+class DirectoryAttributeWorkflowParameters(BaseModel):
+    """表示 workflow.json 中的百炼属性非图片参数。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    product_name: str = Field(min_length=1)
+    lieu: str = Field(min_length=1)
+
+
 class DirectoryAttributeWorkflowInput(BaseModel):
-    """表示百炼属性目录提交中的目录引用和真实开始节点字段。"""
+    """表示百炼属性目录提交中的目录引用和产品编码。"""
 
     model_config = ConfigDict(extra="forbid")
 
     input_ref: str
     product_code: str = Field(min_length=1)
-    product_name: str = Field(min_length=1)
-    lieu: str = Field(min_length=1)
 
 
 class DirectoryWorkflowParameters(BaseModel):
-    """表示商品目录内 workflow.json 的固定两段结构。"""
+    """表示商品目录内 workflow.json 的固定三段结构。"""
 
     model_config = ConfigDict(extra="ignore")
 
     title: DirectoryTitleWorkflowParameters
     images: DirectoryImageWorkflowParameters
+    shuxing: DirectoryAttributeWorkflowParameters
 
 
 class DirectoryTitleWorkflowInput(DirectoryTitleWorkflowParameters):

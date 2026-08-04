@@ -1,0 +1,13 @@
+/opt/anaconda3/envs/1688_zdsj/lib/python3.12/site-packages/cozepy/auth/__init__.py:7: AuthlibDeprecationWarning: authlib.jose module is deprecated, please use joserfc instead.
+It will be compatible before version 2.0.0.
+  from authlib.jose import jwt  # type: ignore
+INFO:     Started server process [4679]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:4060 (Press CTRL+C to quit)
+INFO:     127.0.0.1:53425 - "POST /api/v2/tasks/TEST-ATTR-01/prepare-payload HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53976 - "POST /api/v2/tasks/TEST-ATTR-01/prepare-payload HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [4679]

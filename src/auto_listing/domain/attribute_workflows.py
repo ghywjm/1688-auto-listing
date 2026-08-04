@@ -89,6 +89,8 @@ class AttributeSkuResultV2(StrictAttributeModel):
     sku_code: str = Field(min_length=1)
     cost_price: Decimal | None = Field(default=None, ge=0)
     height_cm: Decimal | None = Field(default=None, validation_alias="height", ge=0)
+    publish_price: Decimal | None = Field(default=None, ge=0)
+    price: Decimal | None = Field(default=None, ge=0)
 
 
 class WorkflowImagesResultV2(StrictAttributeModel):

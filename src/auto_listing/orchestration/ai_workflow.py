@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+import httpx
 from pydantic import BaseModel
 
 from auto_listing.application.ports import (
@@ -29,6 +30,8 @@ from auto_listing.domain.errors import (
 from auto_listing.services.artifact_sanitization_service import (
     sanitize_artifact_value,
 )
+from auto_listing.domain.draft import DraftImages
+from auto_listing.services.image_processing_service import download_and_fit_image
 from auto_listing.services.image_service import build_coze_parameters, parse_image_groups
 from auto_listing.services.title_service import (
     build_bailian_biz_params,
@@ -49,6 +52,7 @@ class AiWorkflow:
         coze_client: CozeGateway | None = None,
         bailian_prompt: str = "根据我输入参数生成标题",
         coze_workflow_id: str = "",
+        http_client: httpx.Client | None = None,
     ) -> None:
         """保存任务、产物、平台客户端和正式工作流配置。"""
         self.task_repository = task_repository
@@ -57,6 +61,7 @@ class AiWorkflow:
         self.coze_client = coze_client
         self.bailian_prompt = bailian_prompt
         self.coze_workflow_id = coze_workflow_id.strip()
+        self.http_client = http_client
 
     @property
     def title_enabled(self) -> bool:
@@ -273,6 +278,7 @@ class AiWorkflow:
                 "images/groups.json",
                 groups.model_dump(mode="json"),
             )
+            self._localize_image_groups(job_id, groups)
         return result
 
     def load_title_result(self, job_id: str) -> TitleResult:
@@ -403,6 +409,33 @@ class AiWorkflow:
             job_id,
             f"{directory}/status.json",
             result.model_dump(mode="json"),
+        )
+
+    def _localize_image_groups(self, job_id: str, groups: ImageGroups) -> None:
+        """下载临时图片 URL，保存到产物目录并写入 local_groups.json。"""
+        if self.http_client is None:
+            return
+        local: dict[str, list[str]] = {"main": [], "detail": [], "sku": []}
+        for prefix, urls in (
+            ("main", groups.main_images),
+            ("detail", groups.detail_images),
+            ("sku", groups.sku_images),
+        ):
+            for index, url in enumerate(urls, start=1):
+                content, suffix, _ = download_and_fit_image(url, self.http_client)
+                relative_path = f"images/downloaded/{prefix}-{index:02d}{suffix}"
+                self.artifact_store.write_bytes(job_id, relative_path, content)
+                local[prefix].append(relative_path)
+        local_images = DraftImages(
+            image_urls_id=groups.image_urls_id,
+            main_images=local["main"],
+            detail_images=local["detail"],
+            sku_images=local["sku"],
+        )
+        self._write_artifact(
+            job_id,
+            "images/local_groups.json",
+            local_images.model_dump(mode="json"),
         )
 
     def _write_artifact(

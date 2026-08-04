@@ -40,9 +40,16 @@ def parse_image_groups(output: object) -> ImageGroups:
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise WorkflowOutputError("image_urls 中存在无效 HTTP(S) URL")
 
+    skuid = value.get("skuid")
+    valid_skuid = (
+        skuid
+        if isinstance(skuid, list) and all(isinstance(s, str) for s in skuid)
+        else None
+    )
+
     if _is_label_format(labels):
         main_images, detail_images, sku_images = _split_by_labels(urls, labels)
-        sku_image_bindings = _extract_sku_bindings(urls, labels)
+        sku_image_bindings = _extract_sku_bindings(urls, labels, skuid=valid_skuid)
     else:
         if len(labels) != 3:
             raise WorkflowOutputError(
@@ -107,13 +114,24 @@ def _split_by_labels(
 def _extract_sku_bindings(
     urls: list[str],
     labels: list[str],
+    *,
+    skuid: list[str] | None = None,
 ) -> dict[str, str]:
-    """从 SKU图:<key> 标签提取唯一且非空的精确绑定。"""
+    """从 SKU图:<key> 或 SKU图N+skuid 数组提取唯一且非空的精确绑定。"""
     bindings: dict[str, str] = {}
     for url, label in zip(urls, labels, strict=True):
-        if not label.startswith("SKU图:"):
+        if label.startswith("SKU图:"):
+            key = label.removeprefix("SKU图:").strip()
+        elif label.startswith("SKU图") and skuid is not None:
+            suffix = label.removeprefix("SKU图").strip()
+            if not suffix.isdigit():
+                continue
+            idx = int(suffix) - 1
+            if idx < 0 or idx >= len(skuid):
+                continue
+            key = skuid[idx].strip()
+        else:
             continue
-        key = label.removeprefix("SKU图:").strip()
         if not key:
             raise WorkflowOutputError("SKU 图绑定键不能为空")
         if key in bindings:

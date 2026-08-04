@@ -142,6 +142,10 @@ def _write_workflow_file(root: Path) -> None:
                     "Product_Name": "保温杯",
                     "category": "杯子",
                 },
+                "shuxing": {
+                    "product_name": "按动橡皮擦",
+                    "lieu": "橡皮擦",
+                },
             },
             ensure_ascii=False,
         ),
@@ -242,12 +246,11 @@ def test_submit_attributes_reuses_title_main_images(tmp_path: Path) -> None:
     """属性目录提交必须复用标题主图并映射真实百炼开始节点。"""
     input_root = tmp_path / "inputs"
     _write_valid_image_tree(input_root / "product")
+    _write_workflow_file(input_root / "product")
     target = FakeAiWorkflow()
     request = DirectoryAttributeWorkflowInput(
         input_ref="product",
         product_code="ADXPC",
-        product_name="按动橡皮擦",
-        lieu="橡皮擦",
     )
 
     result = DirectoryAiWorkflow(

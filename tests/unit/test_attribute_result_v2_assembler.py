@@ -163,7 +163,7 @@ def test_assembles_quantity_draft_and_preserves_packaged_measurements() -> None:
     assert draft.skus[0].width_cm == Decimal("1.8")
     assert draft.skus[0].height_cm == Decimal("1.5")
     assert draft.operations_sha256 == "a" * 64
-    assert draft.logistics["freight"]["templateId"] == 11864709
+    assert draft.logistics["freight"]["freightId"] == 11864709
 
 
 def test_matches_properties_by_schema_name_and_keeps_custom_sale_values() -> None:

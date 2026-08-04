@@ -1,22 +1,20 @@
 {
   "title": {
-    "product_info": "防晒帽",
+    "product_info": "黑胶贝壳帽",
     "current_title": "",
     "task_type": "",
     "max_results": 10,
     "top_k": 10,
-    "candidate_count": 2,
+    "candidate_count": 1,
     "brand_name": ""
   },
   "images": {
-    "Product_Name": "防晒帽",
-    "category": "成人帽",
-    "filename": "",
-    "parameters": "",
-    "platform": "1688"
+    "parameters": "卡其色,黑色,粉色,藏青色,米色",
+    "platform": "1688",
+"Product_Name": "黑胶贝壳帽"
   },
   "shuxing": {
     "lieu": "成人帽",
-    "product_name": "遮阳帽"
+    "product_name": "黑胶贝壳帽"
   }
 }

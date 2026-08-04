@@ -6,8 +6,6 @@ BASE_URL="${BASE_URL:-http://127.0.0.1:4060}"
 TASK_ID="${TASK_ID:-TEST-$(date +%Y%m%d-%H%M%S)}"
 INPUT_REF="${INPUT_REF:-TEST-001-images}"
 PRODUCT_CODE="${PRODUCT_CODE:-HAT-001}"
-PRODUCT_NAME="${PRODUCT_NAME:-防晒帽}"
-LIEU="${LIEU:-成人帽}"
 POLL_INTERVAL="${POLL_INTERVAL:-5}"
 MAX_POLLS="${MAX_POLLS:-480}"
 
@@ -58,7 +56,7 @@ api POST "/api/v2/tasks/$TASK_ID/workflows/images/submit-from-directory" \
 echo ""
 echo "[4/6] 提交属性工作流..."
 api POST "/api/v2/tasks/$TASK_ID/workflows/attributes/submit-from-directory" \
-  "{\"input_ref\": \"$INPUT_REF\", \"product_code\": \"$PRODUCT_CODE\", \"product_name\": \"$PRODUCT_NAME\", \"lieu\": \"$LIEU\"}" | jq '.'
+  "{\"input_ref\": \"$INPUT_REF\", \"product_code\": \"$PRODUCT_CODE\"}" | jq '.'
 
 echo ""
 echo "[5/6] 轮询三路工作流（并发，每 ${POLL_INTERVAL}s 刷新，Ctrl+C 可中断）..."
@@ -82,7 +80,7 @@ fi
 
 echo ""
 echo "[6/6] 组装草稿..."
-api POST "/api/v2/tasks/$TASK_ID/assemble-draft" | jq '.'
+api POST "/api/v2/tasks/$TASK_ID/assemble-draft" '{}' | jq '.'
 
 echo ""
 echo "=== 完成 | 输出: output/$TASK_ID/ ==="

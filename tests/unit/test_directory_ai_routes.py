@@ -108,8 +108,6 @@ def test_v2_attribute_directory_submit_delegates_request(tmp_path: Path) -> None
         json={
             "input_ref": "TEST-001-images",
             "product_code": "TEST-001",
-            "product_name": "按动橡皮擦",
-            "lieu": "橡皮擦",
         },
     )
 
