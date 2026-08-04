@@ -7,6 +7,7 @@ import json
 from collections.abc import Mapping
 from copy import deepcopy
 from typing import cast
+from urllib.parse import parse_qs, urlparse
 
 from pydantic import JsonValue
 
@@ -18,6 +19,136 @@ from auto_listing.domain.marketplace import (
     SchemaOption,
     SchemaProperty,
 )
+
+
+def collect_child_property_queries(
+    sub_schema: Mapping[str, object],
+    data_body: Mapping[str, object],
+) -> list[str]:
+    """收集本轮已填写父属性需要调用的异步子属性查询类型。"""
+    properties = _optional_cat_property_data_source(sub_schema)
+    raw_data = data_body.get("data")
+    raw_cat_prop = raw_data.get("catProp") if isinstance(raw_data, Mapping) else None
+    values = raw_cat_prop if isinstance(raw_cat_prop, Mapping) else {}
+    queries: list[str] = []
+    seen: set[str] = set()
+    for prop in properties:
+        name = prop.get("name")
+        raw_async = prop.get("async")
+        if not isinstance(name, str) or not _is_filled_property_value(values.get(name)):
+            continue
+        if not isinstance(raw_async, Mapping):
+            continue
+        child_prop_url = raw_async.get("childPropUrl")
+        if not isinstance(child_prop_url, str) or not child_prop_url.strip():
+            continue
+        opt_types = [
+            item.strip()
+            for item in parse_qs(urlparse(child_prop_url).query).get("optType", [])
+            if item.strip()
+        ]
+        if len(opt_types) != 1:
+            raise SchemaStructureError(f"属性 {name} 的 childPropUrl 缺少唯一 optType")
+        opt_type = opt_types[0]
+        if opt_type not in seen:
+            seen.add(opt_type)
+            queries.append(opt_type)
+    return queries
+
+
+def merge_child_property_schema(
+    sub_schema: Mapping[str, object],
+    async_result: Mapping[str, object],
+) -> dict[str, object]:
+    """把异步查询返回的下一层普通属性合并到 SubSchema。"""
+    merged = deepcopy(dict(sub_schema))
+    target = _cat_property_data_source(merged)
+    children = _extract_async_child_properties(async_result)
+    for child in children:
+        matched_index = _matching_property_index(target, child)
+        cloned = deepcopy(dict(child))
+        if matched_index is None:
+            target.append(cloned)
+        else:
+            target[matched_index] = cloned
+    return merged
+
+
+def _optional_cat_property_data_source(
+    value: Mapping[str, object],
+) -> list[dict[str, object]]:
+    """读取 catProp.fields.dataSource；缺失整段结构时视为无普通属性。"""
+    raw_data = value.get("data")
+    raw_cat_prop = raw_data.get("catProp") if isinstance(raw_data, Mapping) else None
+    if not isinstance(raw_cat_prop, Mapping):
+        return []
+    raw_fields = raw_cat_prop.get("fields")
+    raw_source = raw_fields.get("dataSource") if isinstance(raw_fields, Mapping) else None
+    if raw_source is None:
+        return []
+    if not isinstance(raw_source, list) or not all(isinstance(item, dict) for item in raw_source):
+        raise SchemaStructureError("SubSchema catProp.fields.dataSource 必须是对象数组")
+    return cast(list[dict[str, object]], raw_source)
+
+
+def _cat_property_data_source(value: Mapping[str, object]) -> list[dict[str, object]]:
+    """读取可修改的 catProp.fields.dataSource 属性数组。"""
+    raw_data = value.get("data")
+    raw_cat_prop = raw_data.get("catProp") if isinstance(raw_data, Mapping) else None
+    raw_fields = raw_cat_prop.get("fields") if isinstance(raw_cat_prop, Mapping) else None
+    raw_source = raw_fields.get("dataSource") if isinstance(raw_fields, Mapping) else None
+    if not isinstance(raw_source, list) or not all(isinstance(item, dict) for item in raw_source):
+        raise SchemaStructureError("SubSchema catProp.fields.dataSource 必须是对象数组")
+    return cast(list[dict[str, object]], raw_source)
+
+
+def _extract_async_child_properties(
+    value: Mapping[str, object],
+) -> list[dict[str, object]]:
+    """从异步查询的常见 Schema 包装中提取子属性数组。"""
+    candidates: list[object] = [value]
+    raw_data = value.get("data")
+    if isinstance(raw_data, Mapping):
+        candidates.append(raw_data)
+    for candidate in list(candidates):
+        if isinstance(candidate, Mapping) and isinstance(candidate.get("catProp"), Mapping):
+            candidates.append(candidate["catProp"])
+    for candidate in list(candidates):
+        if isinstance(candidate, Mapping) and isinstance(candidate.get("fields"), Mapping):
+            candidates.append(candidate["fields"])
+    for candidate in candidates:
+        if not isinstance(candidate, Mapping):
+            continue
+        raw_source = candidate.get("dataSource")
+        if isinstance(raw_source, list) and all(isinstance(item, dict) for item in raw_source):
+            return cast(list[dict[str, object]], raw_source)
+    raise SchemaStructureError("异步子属性响应缺少 catProp.fields.dataSource")
+
+
+def _matching_property_index(
+    properties: list[dict[str, object]],
+    candidate: Mapping[str, object],
+) -> int | None:
+    """按 name 优先、propertyId 兜底查找已有属性位置。"""
+    name = candidate.get("name")
+    property_id = candidate.get("propertyId")
+    for index, prop in enumerate(properties):
+        if isinstance(name, str) and name and prop.get("name") == name:
+            return index
+    if property_id not in (None, ""):
+        for index, prop in enumerate(properties):
+            if prop.get("propertyId") == property_id:
+                return index
+    return None
+
+
+def _is_filled_property_value(value: object) -> bool:
+    """判断普通属性提交值是否已填写，同时保留数字零和布尔假。"""
+    if isinstance(value, Mapping) and "value" in value:
+        return value.get("value") not in (None, "", [], {})
+    if isinstance(value, list):
+        return any(_is_filled_property_value(item) for item in value)
+    return value not in (None, "", [], {})
 
 
 def collect_active_component_ids(schema: Mapping[str, object]) -> list[str]:

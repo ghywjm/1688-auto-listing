@@ -1,5 +1,6 @@
 """提供类目候选过滤、场景映射和选择业务规则。"""
 
+from collections.abc import Mapping
 from typing import Protocol
 
 from auto_listing.domain.errors import (
@@ -10,6 +11,10 @@ from auto_listing.domain.marketplace import (
     CategoryCandidate,
     CategoryInfo,
     CategorySelection,
+)
+from auto_listing.services.schema_service import (
+    collect_child_property_queries,
+    merge_child_property_schema,
 )
 
 
@@ -46,6 +51,14 @@ class CategoryGateway(Protocol):
         data_body: dict[str, object],
     ) -> dict[str, object]:
         """返回当前填写值触发的原始增量 Schema。"""
+        ...
+
+    def query_async_info(
+        self,
+        opt_type: str,
+        data_json: Mapping[str, object],
+    ) -> dict[str, object]:
+        """按 Schema 中的异步选项类型查询下一层属性定义。"""
         ...
 
 
@@ -112,5 +125,9 @@ class CategoryService:
         scene: str,
         data_body: dict[str, object],
     ) -> dict[str, object]:
-        """把动态 Schema 请求直接转发给 1688 网关，不维护工作流状态。"""
-        return self.gateway.get_sub_schema(category_id, scene, data_body)
+        """返回动态 Schema，并补入本轮已填写父属性的下一层子属性定义。"""
+        result = self.gateway.get_sub_schema(category_id, scene, data_body)
+        for opt_type in collect_child_property_queries(result, data_body):
+            async_result = self.gateway.query_async_info(opt_type, data_body)
+            result = merge_child_property_schema(result, async_result)
+        return result

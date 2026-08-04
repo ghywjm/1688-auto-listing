@@ -1,6 +1,7 @@
 """验证类目标准模型、成功夹具和 1688 场景映射规则。"""
 
 import hashlib
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -23,12 +24,20 @@ class FakeCategoryGateway:
         self,
         candidates: list[CategoryCandidate],
         category_info: CategoryInfo | None = None,
+        sub_schema_result: dict[str, object] | None = None,
+        async_result: dict[str, object] | None = None,
     ) -> None:
         """保存测试需要返回的类目数据和调用记录。"""
         self.candidates = candidates
         self.category_info = category_info
+        self.sub_schema_result = sub_schema_result or {
+            "reload": False,
+            "data": {"skuTable": {"fields": {}}},
+        }
+        self.async_result = async_result or {}
         self.schema_calls: list[tuple[int, str]] = []
         self.subschema_calls: list[tuple[int, str, dict[str, object]]] = []
+        self.async_calls: list[tuple[str, dict[str, object]]] = []
 
     def search_categories(self, keyword: str) -> list[CategoryCandidate]:
         """返回预设候选列表。"""
@@ -51,9 +60,18 @@ class FakeCategoryGateway:
         scene: str,
         data_body: dict[str, object],
     ) -> dict[str, object]:
-        """记录增量 Schema 参数并返回原始业务结果。"""
+        """记录增量 Schema 参数并返回预设业务结果。"""
         self.subschema_calls.append((category_id, scene, data_body))
-        return {"reload": False, "data": {"skuTable": {"fields": {}}}}
+        return deepcopy(self.sub_schema_result)
+
+    def query_async_info(
+        self,
+        opt_type: str,
+        data_json: dict[str, object],
+    ) -> dict[str, object]:
+        """记录异步子属性查询参数并返回预设子属性定义。"""
+        self.async_calls.append((opt_type, data_json))
+        return deepcopy(self.async_result)
 
 
 def _sha256(path: Path) -> str:
@@ -144,8 +162,8 @@ def test_select_verifies_leaf_and_loads_schema() -> None:
     assert gateway.schema_calls == [(125748004, "popular")]
 
 
-def test_get_sub_schema_forwards_raw_data_body_without_processing() -> None:
-    """类目服务只转发动态 Schema 请求，不合并或解释业务数据。"""
+def test_get_sub_schema_without_child_properties_forwards_result() -> None:
+    """无 childPropUrl 触发时，动态 Schema 保持原样且不发起异步查询。"""
     gateway = FakeCategoryGateway([])
     data_body = {
         "global": {"systemParam": {"catId": 1829}},
@@ -160,3 +178,88 @@ def test_get_sub_schema_forwards_raw_data_body_without_processing() -> None:
 
     assert result == {"reload": False, "data": {"skuTable": {"fields": {}}}}
     assert gateway.subschema_calls == [(1829, "popular", data_body)]
+    assert gateway.async_calls == []
+
+
+def _sub_schema_with_parent() -> dict[str, object]:
+    """构造带 async.childPropUrl 父属性的动态 Schema。"""
+    return {
+        "reload": False,
+        "data": {
+            "catProp": {
+                "fields": {
+                    "dataSource": [
+                        {
+                            "name": "p-2176",
+                            "propertyId": 2176,
+                            "label": "品牌",
+                            "async": {
+                                "childPropUrl": (
+                                    "/popular/simpleAsyncRender.htm"
+                                    "?optType=cbuRender&catId=125748004"
+                                )
+                            },
+                        }
+                    ]
+                }
+            }
+        },
+    }
+
+
+def _async_child_result() -> dict[str, object]:
+    """构造异步查询返回的下一层子属性定义。"""
+    return {
+        "data": {
+            "catProp": {
+                "fields": {
+                    "dataSource": [
+                        {
+                            "name": "p-9999",
+                            "propertyId": 9999,
+                            "label": "系列",
+                        }
+                    ]
+                }
+            }
+        }
+    }
+
+
+def test_get_sub_schema_expands_filled_child_property() -> None:
+    """已填写且带 childPropUrl 的父属性触发异步查询并合并子属性。"""
+    gateway = FakeCategoryGateway(
+        [],
+        sub_schema_result=_sub_schema_with_parent(),
+        async_result=_async_child_result(),
+    )
+    data_body = {
+        "global": {"systemParam": {"catId": 125748004}},
+        "data": {"catProp": {"p-2176": {"value": 4363356}}},
+    }
+
+    result = CategoryService(gateway).get_sub_schema(125748004, "popular", data_body)
+
+    assert gateway.async_calls == [("cbuRender", data_body)]
+    data_source = result["data"]["catProp"]["fields"]["dataSource"]
+    names = [prop["name"] for prop in data_source]
+    assert names == ["p-2176", "p-9999"]
+
+
+def test_get_sub_schema_skips_unfilled_child_property() -> None:
+    """父属性未填写时不发起异步查询，动态 Schema 保持原样。"""
+    gateway = FakeCategoryGateway(
+        [],
+        sub_schema_result=_sub_schema_with_parent(),
+        async_result=_async_child_result(),
+    )
+    data_body = {
+        "global": {"systemParam": {"catId": 125748004}},
+        "data": {"catProp": {"p-2176": {"value": ""}}},
+    }
+
+    result = CategoryService(gateway).get_sub_schema(125748004, "popular", data_body)
+
+    assert gateway.async_calls == []
+    data_source = result["data"]["catProp"]["fields"]["dataSource"]
+    assert [prop["name"] for prop in data_source] == ["p-2176"]

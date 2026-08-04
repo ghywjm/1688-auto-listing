@@ -331,3 +331,60 @@ def test_list_my_freight_templates_sends_official_optional_flags() -> None:
             "fromAreaCode": "420802",
         }
     ]
+
+
+def test_query_async_info_signs_form_and_decodes_object_result() -> None:
+    """验证异步子属性查询发送 optType 与 JSON 编码的 dataJson，并解码对象 result。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """检查异步查询表单并返回对象形式的 result。"""
+        assert request.url.path.endswith(
+            "/param2/1/com.alibaba.product/product.asyncQueryInfo.getInfo/123456"
+        )
+        form = parse_qs(request.content.decode("utf-8"))
+        assert form["optType"] == ["cbuRender"]
+        assert json.loads(form["dataJson"][0]) == {
+            "data": {"catProp": {"p-2176": {"value": 4363356}}}
+        }
+        return httpx.Response(
+            200,
+            json={"result": {"data": {"catProp": {"fields": {"dataSource": []}}}}},
+        )
+
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
+    )
+
+    result = client.query_async_info(
+        "cbuRender",
+        {"data": {"catProp": {"p-2176": {"value": 4363356}}}},
+    )
+
+    assert result == {"data": {"catProp": {"fields": {"dataSource": []}}}}
+
+
+def test_query_async_info_decodes_string_result_json() -> None:
+    """验证异步查询返回字符串 result 时会被再次解析为对象。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """返回字符串编码的 result 负载。"""
+        return httpx.Response(
+            200,
+            json={"result": json.dumps({"data": {"catProp": {"fields": {"dataSource": []}}}})},
+        )
+
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
+    )
+
+    result = client.query_async_info("cbuRender", {"data": {}})
+
+    assert result == {"data": {"catProp": {"fields": {"dataSource": []}}}}

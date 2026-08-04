@@ -41,7 +41,7 @@ class WorkflowCategoryServiceProtocol(Protocol):
         scene: str,
         data_body: dict[str, object],
     ) -> dict[str, object]:
-        """直接返回当前填写值触发的原始增量 Schema。"""
+        """返回增量 Schema，并展开本轮已填写父属性的下一层定义。"""
         ...
 
 
@@ -149,7 +149,7 @@ def create_workflow_router() -> APIRouter:
         body: WorkflowSubSchemaRequest,
         request: Request,
     ) -> dict[str, object]:
-        """一对一代理 1688 getSubSchema，不合并或解释返回的增量规则。"""
+        """返回已展开当前已填写父属性下一层定义的 getSubSchema 结果。"""
         try:
             return _category_service(request).get_sub_schema(
                 body.category_id,
@@ -160,7 +160,11 @@ def create_workflow_router() -> APIRouter:
             raise
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except (AlibabaApiError, AlibabaResponseError) as exc:
+        except (
+            AlibabaApiError,
+            AlibabaResponseError,
+            SchemaStructureError,
+        ) as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     return router
