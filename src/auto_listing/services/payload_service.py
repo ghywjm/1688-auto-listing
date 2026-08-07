@@ -20,6 +20,9 @@ def build_publish_payload(
     upload_plan: UploadPlan,
     references: Mapping[str, UploadedImageReference],
     raw_schema: Mapping[str, object] | None = None,
+    buyer_protection_service_codes: list[str] | None = None,
+    main_video_id: int | None = None,
+    intro_video_id: int | None = None,
 ) -> PublishPayload:
     """构造不含认证数据的新版商品发布参数，要求所有图片已有相册引用。"""
     url_mapping = _album_url_mapping(upload_plan, references)
@@ -32,20 +35,18 @@ def build_publish_payload(
         "primaryPicture": {
             "imageList": [{"url": url_mapping[url]} for url in draft.images.main_images]
         },
-        "description": {
-            "detailList": [
-                {
-                    "id": str(index),
-                    "title": "图文详情",
-                    # 商品详情 HTML 会过滤相对路径；相册接口返回的 img/ibank/...
-                    # 必须补成可访问的 HTTPS 地址，才能在详情页保留图片。
-                    "content": f'<p><img src="{_absolute_detail_image_url(url_mapping[url])}" /></p>',
-                    "isRequired": True,
-                }
-                for index, url in enumerate(draft.images.detail_images)
-            ]
-        },
+        "description": _build_description(draft, url_mapping),
     }
+    if buyer_protection_service_codes:
+        # 官方发布接口 buyerProtection 提交结构为扁平服务码数组（spsCode），
+        # 与 schema 里 cbubuyerprotection 组件展示用的 hasProtect/stockOffer
+        # 等账号能力标志完全不同，因此单独构造，不走通用动态组件映射。
+        form_values["buyerProtection"] = {"spsCode": list(buyer_protection_service_codes)}
+    if main_video_id is not None or intro_video_id is not None:
+        form_values["primaryVideo"] = {
+            "mainVideoId": str(main_video_id) if main_video_id else "",
+            "introVideoId": str(intro_video_id) if intro_video_id else ""
+        }
     form_values.update(_build_dynamic_components(draft, schema, raw_schema))
     form_values.update(_build_pricing_values(draft, sale_values))
     form_values.update(_build_logistics_weight_values(draft, form_values, sale_values))
@@ -65,6 +66,43 @@ def build_publish_payload(
             "formValues": form_values,
         },
     )
+
+
+def _build_description(
+    draft: ProductDraft,
+    url_mapping: Mapping[str, str],
+) -> dict[str, object]:
+    """构造商品详情页内容：优先使用智能详情页HTML，否则使用详情图。"""
+    if draft.intelligent_detail and draft.intelligent_detail.page_content:
+        # 使用智能详情页的HTML内容
+        return {
+            "detailList": [
+                {
+                    "id": "0",
+                    "title": "商品详情",
+                    "content": draft.intelligent_detail.page_content,
+                    "isRequired": True,
+                }
+            ]
+        }
+    # 使用传统的详情图拼接方式
+    return {
+        "detailList": [
+            {
+                "id": "0",
+                "title": "图文详情",
+                # 商品详情 HTML 会过滤相对路径；相册接口返回的 img/ibank/...
+                # 必须补成可访问的 HTTPS 地址，才能在详情页保留图片。所有详情图
+                # 合并进同一个画布（单个 content），而不是每张图片各占一个
+                # detailList 条目——后台会把每个条目渲染成独立的 tab。
+                "content": "".join(
+                    f'<p><img src="{_absolute_detail_image_url(url_mapping[url])}" /></p>'
+                    for url in draft.images.detail_images
+                ),
+                "isRequired": True,
+            }
+        ]
+    }
 
 
 def _build_category_properties(draft: ProductDraft) -> dict[str, object]:
@@ -482,7 +520,6 @@ _NON_SUBMITTABLE_COMPONENT_IDS = {
     "globalMessage",
     "navStruct",
     "catNamer",
-    "primaryVideo",
     "industrySelectVideo",
     "officialInspection",
     "importProp",
