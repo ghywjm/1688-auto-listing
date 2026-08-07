@@ -103,6 +103,25 @@ class DraftImages(BaseModel):
     sku_images: list[str] = Field(default_factory=list)
 
 
+class DraftVideos(BaseModel):
+    """保存主图视频和介绍视频的来源配置：URL 或 inputs/ 相对路径二选一。"""
+
+    main_video_url: str | None = None
+    main_video_local_path: str | None = None
+    intro_video_url: str | None = None
+    intro_video_local_path: str | None = None
+
+
+class IntelligentDetailPage(BaseModel):
+    """保存智能详情页的元数据和编辑器返回的HTML内容。"""
+
+    recognise_id: str | None = None
+    page_id: str | None = None
+    page_content: str | None = None
+    editor_url: str | None = None
+    last_updated: datetime | None = None
+
+
 class ProductDraft(BaseModel):
     """作为断点恢复和后续 Payload 生成的内部唯一草稿。"""
 
@@ -115,6 +134,8 @@ class ProductDraft(BaseModel):
     sale_properties: dict[str, DraftSaleProperty] = Field(default_factory=dict)
     skus: list[DraftSku] = Field(default_factory=list)
     images: DraftImages = Field(default_factory=DraftImages)
+    videos: DraftVideos = Field(default_factory=DraftVideos)
+    intelligent_detail: IntelligentDetailPage | None = None
     logistics: dict[str, JsonValue] = Field(default_factory=dict)
     trade: dict[str, JsonValue] = Field(default_factory=dict)
     pricing: DraftPricing = Field(default_factory=DraftPricing)
