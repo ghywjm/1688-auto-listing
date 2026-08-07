@@ -18,6 +18,8 @@ from auto_listing.web.routes import create_api_router
 from auto_listing.web.security import ApiKeyMiddleware, SecurityHeadersMiddleware
 from auto_listing.web.task_v2_routes import (
     DraftAssemblyProtocol,
+    DraftVideoWorkflowProtocol,
+    IntelligentDetailProtocol,
     PayloadPreparationProtocol,
     PublishWorkflowProtocol,
     create_task_compatibility_router,
@@ -51,6 +53,8 @@ def create_app(
     task_cleanup_service: TaskCleanupService | None = None,
     attribute_pipeline_service: AttributePipelineService | None = None,
     draft_assembly_workflow: DraftAssemblyProtocol | None = None,
+    draft_video_workflow: DraftVideoWorkflowProtocol | None = None,
+    intelligent_detail_workflow: IntelligentDetailProtocol | None = None,
     api_key: str | None = None,
     max_request_body_bytes: int = 2 * 1024 * 1024,
 ) -> FastAPI:
@@ -73,6 +77,8 @@ def create_app(
     app.state.task_cleanup_service = task_cleanup_service
     app.state.attribute_pipeline_service = attribute_pipeline_service
     app.state.draft_assembly_workflow = draft_assembly_workflow
+    app.state.draft_video_workflow = draft_video_workflow
+    app.state.intelligent_detail_workflow = intelligent_detail_workflow
     app.include_router(create_api_router())
     app.include_router(create_ai_router())
     app.include_router(create_attribute_workflow_router())
