@@ -23,9 +23,12 @@ from auto_listing.orchestration.attribute_ai_workflow import AttributeAiWorkflow
 from auto_listing.orchestration.ai_workflow import AiWorkflow
 from auto_listing.orchestration.directory_ai_workflow import DirectoryAiWorkflow
 from auto_listing.orchestration.draft_assembly_workflow import DraftAssemblyWorkflow
+from auto_listing.orchestration.draft_video_workflow import DraftVideoWorkflow
+from auto_listing.orchestration.intelligent_detail_workflow import IntelligentDetailWorkflow
 from auto_listing.orchestration.payload_workflow import PayloadWorkflow
 from auto_listing.orchestration.publish_workflow import PublishWorkflow
 from auto_listing.services.category_service import CategoryService
+from auto_listing.services.intelligent_detail_service import IntelligentDetailPageService
 from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.services.temporary_image_workspace import TemporaryImageWorkspace
 from auto_listing.storage.artifact_store import ArtifactStore
@@ -246,6 +249,34 @@ def build_payload_workflow(
         alibaba_client,
         http_client,
         settings.alibaba_album_name,
+        {"FHBZ": settings.alibaba_buyer_protection_fhbz_service_code},
+        settings.resolved_input_dir,
+    )
+
+
+def build_draft_video_workflow(
+    settings: Settings,
+    task_repository: SQLiteTaskRepository,
+) -> DraftVideoWorkflow:
+    """始终装配草稿视频来源写入服务，允许在准备发布参数前配置视频。"""
+    return DraftVideoWorkflow(
+        task_repository,
+        DraftStore(settings.resolved_output_dir),
+    )
+
+
+def build_intelligent_detail_workflow(
+    settings: Settings,
+    task_repository: SQLiteTaskRepository,
+    alibaba_client: Alibaba1688Client | None,
+) -> IntelligentDetailWorkflow | None:
+    """在 1688 客户端可用时装配智能详情页工作流。"""
+    if alibaba_client is None:
+        return None
+    return IntelligentDetailWorkflow(
+        task_repository,
+        DraftStore(settings.resolved_output_dir),
+        IntelligentDetailPageService(alibaba_client),
     )
 
 
@@ -314,6 +345,12 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
                 alibaba_client,
                 ai_workflow,
                 attribute_ai_workflow,
+            ),
+            draft_video_workflow=build_draft_video_workflow(settings, task_repository),
+            intelligent_detail_workflow=build_intelligent_detail_workflow(
+                settings,
+                task_repository,
+                alibaba_client,
             ),
             payload_workflow=build_payload_workflow(
                 settings,
