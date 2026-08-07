@@ -10,9 +10,11 @@ from collections.abc import Callable, Mapping
 
 import httpx
 
+from auto_listing.domain.buyer_protection import PtsTagQueryResult
 from auto_listing.domain.errors import AlibabaApiError, AlibabaResponseError
 from auto_listing.domain.marketplace import CategoryCandidate, CategoryInfo
 from auto_listing.domain.payload import PublishPayload
+from auto_listing.domain.video import VideoCenterGetResult
 
 
 def generate_signature(
@@ -142,7 +144,11 @@ class Alibaba1688Client:
         )
         return self._decode_business_data(payload, "getSubSchema")
 
-    def query_async_info(self, opt_type: str, data_json: Mapping[str, object]) -> dict[str, object]:
+    def query_async_info(
+        self,
+        opt_type: str,
+        data_json: Mapping[str, object],
+    ) -> dict[str, object]:
         """按 Schema 中的异步选项类型查询品牌等动态值。"""
         payload = self._call(
             "product.asyncQueryInfo.getInfo",
@@ -191,6 +197,23 @@ class Alibaba1688Client:
         if not isinstance(addresses, list):
             raise AlibabaResponseError("发货地址响应缺少 result 数组")
         return [dict(item) for item in addresses if isinstance(item, Mapping)]
+
+    def query_pts_tags(
+        self, sub_category_id: int, offer_id: int | None = None
+    ) -> PtsTagQueryResult:
+        """按类目（及可选商品）查询账号已开通的买家保障服务。"""
+        params: dict[str, object] = {"subCategoryId": sub_category_id}
+        if offer_id is not None:
+            params["offerId"] = offer_id
+        payload = self._call("alibaba.product.ptsTag.query", params)
+        if not _is_success(payload.get("success")):
+            code = payload.get("code") or "UNKNOWN"
+            message = payload.get("message") or "未知错误"
+            raise AlibabaApiError(f"买家保障服务查询失败：{code} {message}")
+        result = payload.get("result")
+        if not isinstance(result, Mapping):
+            raise AlibabaResponseError("买家保障服务查询响应缺少 result")
+        return PtsTagQueryResult.model_validate(result)
 
     def list_my_freight_templates(
         self,
@@ -250,6 +273,54 @@ class Alibaba1688Client:
         if image_id in (None, "") or not isinstance(image_url, str) or not image_url:
             raise AlibabaResponseError("相册上传响应缺少图片 ID 或 URL")
         return str(image_id), image_url
+
+    def upload_video(
+        self,
+        file_name: str,
+        *,
+        file_url: str | None = None,
+        file_data: bytes | None = None,
+    ) -> int:
+        """上传视频到视频中心，返回视频 ID。"""
+        if not file_name.strip():
+            raise AlibabaResponseError("视频文件名不能为空")
+        if file_url is None and file_data is None:
+            raise AlibabaResponseError("必须提供 file_url 或 file_data")
+        if file_url is not None and file_data is not None:
+            raise AlibabaResponseError("file_url 和 file_data 不能同时提供")
+        params: dict[str, object] = {"fileName": file_name[:100]}
+        files = None
+        if file_url is not None:
+            params["fileUrl"] = file_url
+        else:
+            files = {"fileData": (file_name[:100], file_data, "application/octet-stream")}
+        payload = self._call(
+            "alibaba.video.videocenter.upload",
+            params,
+            files=files,
+            namespace="com.alibaba.multimedia",
+        )
+        self._raise_top_level_error(payload)
+        result = payload.get("result")
+        if not isinstance(result, Mapping):
+            raise AlibabaResponseError("视频上传响应缺少 result")
+        video_id = result.get("videoId")
+        if not isinstance(video_id, int) or video_id <= 0:
+            raise AlibabaResponseError("视频上传响应缺少有效 videoId")
+        return video_id
+
+    def get_video(self, video_id: int) -> VideoCenterGetResult:
+        """查询视频转码状态和播放地址。"""
+        payload = self._call(
+            "alibaba.video.videocenter.get",
+            {"videoId": video_id},
+            namespace="com.alibaba.multimedia",
+        )
+        self._raise_top_level_error(payload)
+        result = payload.get("result")
+        if not isinstance(result, Mapping):
+            raise AlibabaResponseError("视频查询响应缺少 result")
+        return VideoCenterGetResult.model_validate(result)
 
     def publish_product(self, payload: PublishPayload) -> dict[str, object]:
         """调用新版商品发布接口并解码 itemId 等发布结果。"""
@@ -390,3 +461,83 @@ class Alibaba1688Client:
         if not isinstance(decoded, dict):
             raise AlibabaResponseError(f"{operation_name} bizData 根节点必须是对象")
         return decoded
+
+    def generate_recognise_id(self, outer_biz_id: str) -> dict[str, str]:
+        """生成智能详情页唯一识别号。
+
+        Args:
+            outer_biz_id: 业务系统唯一ID（可使用job_id）
+
+        Returns:
+            {"recogniseId": "...", "outerBizId": "..."}
+        """
+        payload = self._call(
+            "ai.generate.recogniseId",
+            {"outerBizId": outer_biz_id},
+            namespace="com.alibaba.ai",
+        )
+        recognise_id = payload.get("recogniseId")
+        if not recognise_id:
+            raise AlibabaResponseError("生成识别号响应缺少 recogniseId")
+        return {
+            "recogniseId": str(recognise_id),
+            "outerBizId": str(payload.get("outerBizId", outer_biz_id)),
+        }
+
+    def get_product_detail_extendinfo(self, product_id: int) -> dict[str, str]:
+        """查询已发布商品的智能详情页绑定信息。
+
+        Args:
+            product_id: 1688商品ID
+
+        Returns:
+            {"pageId": "...", "recogniseId": "...", "productId": "..."}
+        """
+        payload = self._call(
+            "ai.decorate.product.extendinfo.get",
+            {"productId": product_id},
+            namespace="com.alibaba.ai",
+        )
+        if payload.get("success") != "success":
+            raise AlibabaApiError(
+                f"查询智能详情页绑定信息失败：{payload.get('message', '未知错误')}"
+            )
+        return {
+            "pageId": str(payload.get("pageId", "")),
+            "recogniseId": str(payload.get("recogniseId", "")),
+            "productId": str(payload.get("productId", product_id)),
+        }
+
+    def get_intelligent_editor_url(
+        self,
+        page_id: str | None = None,
+        recognise_id: str | None = None,
+    ) -> str:
+        """获取智能详情页编辑器URL。
+
+        Args:
+            page_id: 页面ID（修改已有详情页时传入）
+            recognise_id: 识别号（新建详情页时传入）
+
+        Returns:
+            编辑器URL字符串
+        """
+        params: dict[str, object] = {}
+        if page_id:
+            params["pageId"] = page_id
+        if recognise_id:
+            params["recogniseId"] = recognise_id
+
+        payload = self._call(
+            "ai.decorate.isv.editor",
+            params,
+            namespace="com.alibaba.ai",
+        )
+        if not _is_success(payload.get("success")):
+            raise AlibabaApiError(
+                f"获取编辑器URL失败：{payload.get('message', '未知错误')}"
+            )
+        decorate_url = payload.get("decorateUrl")
+        if not decorate_url:
+            raise AlibabaResponseError("编辑器响应缺少 decorateUrl")
+        return str(decorate_url)
