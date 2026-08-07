@@ -26,7 +26,7 @@ from auto_listing.domain.errors import (
     SchemaStructureError,
     WorkflowInputError,
 )
-from auto_listing.domain.draft import ProductDraft
+from auto_listing.domain.draft import IntelligentDetailPage, ProductDraft
 from auto_listing.domain.payload import PayloadValidationIssue, PublishPayload
 from auto_listing.domain.task import ListingTask, TaskStateEvent
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
@@ -37,6 +37,69 @@ from auto_listing.services.task_cleanup_service import (
 )
 
 DELETE_CONFIRMATION = "DELETE_EXPIRED_TASKS"
+
+
+class SetTaskVideosRequest(BaseModel):
+    """声明设置主图视频和介绍视频来源所需的输入。"""
+
+    main_video_url: str | None = Field(default=None, min_length=1)
+    main_video_local_path: str | None = Field(default=None, min_length=1)
+    intro_video_url: str | None = Field(default=None, min_length=1)
+    intro_video_local_path: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def require_single_source(self) -> Self:
+        """拒绝每种视频同时提供两种来源。"""
+        if self.main_video_url and self.main_video_local_path:
+            raise ValueError("main_video_url 和 main_video_local_path 必须二选一")
+        if self.intro_video_url and self.intro_video_local_path:
+            raise ValueError("intro_video_url 和 intro_video_local_path 必须二选一")
+        if not any([self.main_video_url, self.main_video_local_path,
+                    self.intro_video_url, self.intro_video_local_path]):
+            raise ValueError("至少需要提供一个视频来源")
+        return self
+
+
+class SubmitIntelligentDetailRequest(BaseModel):
+    """声明接收智能详情页编辑器PostMessage所需的输入。"""
+
+    page_id: str = Field(min_length=1)
+    recognise_id: str = Field(min_length=1)
+    page_content: str = Field(min_length=1)
+
+
+class DraftVideoWorkflowProtocol(Protocol):
+    """声明 v2 路由需要的草稿视频来源写入能力。"""
+
+    def set_videos(
+        self,
+        job_id: str,
+        *,
+        main_video_url: str | None,
+        main_video_local_path: str | None,
+        intro_video_url: str | None,
+        intro_video_local_path: str | None,
+    ) -> ProductDraft:
+        """覆盖草稿视频来源并以乐观锁保存。"""
+        ...
+
+
+class IntelligentDetailProtocol(Protocol):
+    """声明 v2 路由需要的智能详情页能力。"""
+
+    def initialize_for_new_product(self, job_id: str) -> IntelligentDetailPage:
+        """为新商品初始化智能详情页（生成recogniseId和获取编辑器URL）。"""
+        ...
+
+    def submit_content(
+        self,
+        job_id: str,
+        page_id: str,
+        recognise_id: str,
+        page_content: str,
+    ) -> ProductDraft:
+        """接收编辑器PostMessage并更新草稿中的智能详情页内容。"""
+        ...
 
 
 class PayloadPreparationProtocol(Protocol):
@@ -146,6 +209,22 @@ def _payload_workflow(request: Request) -> PayloadPreparationProtocol:
     service = request.app.state.payload_workflow
     if service is None:
         raise HTTPException(status_code=503, detail="发布参数准备服务尚未配置")
+    return service
+
+
+def _draft_video_workflow(request: Request) -> DraftVideoWorkflowProtocol:
+    """取得草稿视频来源写入服务，未配置 1688 凭证时返回服务不可用。"""
+    service = request.app.state.draft_video_workflow
+    if service is None:
+        raise HTTPException(status_code=503, detail="草稿视频工作流尚未配置")
+    return service
+
+
+def _intelligent_detail_workflow(request: Request) -> IntelligentDetailProtocol:
+    """取得智能详情页服务，未配置 1688 凭证时返回服务不可用。"""
+    service = request.app.state.intelligent_detail_workflow
+    if service is None:
+        raise HTTPException(status_code=503, detail="智能详情页服务尚未配置")
     return service
 
 
@@ -287,6 +366,73 @@ def create_task_v2_router() -> APIRouter:
             SchemaStructureError,
         ) as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @router.post(
+        "/tasks/{task_id}/videos",
+        response_model=ProductDraft,
+    )
+    def set_task_videos(
+        task_id: str,
+        value: SetTaskVideosRequest,
+        request: Request,
+    ) -> ProductDraft:
+        """在草稿仍可编辑时设置主图视频和介绍视频来源（URL 或 inputs/ 相对路径二选一）。"""
+        try:
+            return _draft_video_workflow(request).set_videos(
+                task_id,
+                main_video_url=value.main_video_url,
+                main_video_local_path=value.main_video_local_path,
+                intro_video_url=value.intro_video_url,
+                intro_video_local_path=value.intro_video_local_path,
+            )
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except DraftNotFoundError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except InvalidStateTransitionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post(
+        "/tasks/{task_id}/intelligent-detail/init",
+        response_model=IntelligentDetailPage,
+    )
+    def init_intelligent_detail(
+        task_id: str,
+        request: Request,
+    ) -> IntelligentDetailPage:
+        """为新商品初始化智能详情页（生成recogniseId并获取编辑器URL）。"""
+        try:
+            return _intelligent_detail_workflow(request).initialize_for_new_product(task_id)
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except DraftNotFoundError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (AlibabaApiError, AlibabaResponseError) as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @router.post(
+        "/tasks/{task_id}/intelligent-detail/submit",
+        response_model=ProductDraft,
+    )
+    def submit_intelligent_detail(
+        task_id: str,
+        value: SubmitIntelligentDetailRequest,
+        request: Request,
+    ) -> ProductDraft:
+        """接收智能详情页编辑器PostMessage并更新草稿内容。"""
+        try:
+            return _intelligent_detail_workflow(request).submit_content(
+                task_id,
+                value.page_id,
+                value.recognise_id,
+                value.page_content,
+            )
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except DraftNotFoundError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except InvalidStateTransitionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.post(
         "/tasks/{task_id}/prepare-payload",
