@@ -280,6 +280,21 @@ def build_intelligent_detail_workflow(
     )
 
 
+def build_image_optimization_workflow(
+    settings: Settings,
+    task_repository: SQLiteTaskRepository,
+) -> object:
+    """装配图片审核优化工作流。"""
+    from auto_listing.orchestration.image_optimization_workflow import ImageOptimizationWorkflow
+    from auto_listing.services.image_optimization_service import ImageOptimizationService
+
+    return ImageOptimizationWorkflow(
+        task_repository,
+        DraftStore(settings.resolved_output_dir),
+        ImageOptimizationService(),
+    )
+
+
 def build_publish_workflow(
     settings: Settings,
     task_repository: SQLiteTaskRepository,
@@ -352,6 +367,10 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
                 task_repository,
                 alibaba_client,
             ),
+            image_optimization_workflow=build_image_optimization_workflow(
+                settings,
+                task_repository,
+            ),
             payload_workflow=build_payload_workflow(
                 settings,
                 task_repository,
@@ -370,6 +389,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
                 task_repository,
                 ArtifactStore(settings.resolved_output_dir),
             ),
+            settings=settings,
             api_key=api_key,
             max_request_body_bytes=settings.max_request_body_bytes,
         )

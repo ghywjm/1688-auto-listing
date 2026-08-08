@@ -49,7 +49,6 @@ def test_directory_image_input_accepts_product_name_alias() -> None:
     """图片目录请求继续接受既有 Coze 的 Product_Name 字段名。"""
     value = DirectoryImageWorkflowInput(
         input_ref="TEST-001-images",
-        category="文具",
         Product_Name="按动橡皮擦",
     )
 
@@ -63,7 +62,6 @@ def test_directory_image_input_rejects_remote_image_fields() -> None:
     with pytest.raises(ValidationError, match="extra_forbidden"):
         DirectoryImageWorkflowInput(
             input_ref="TEST-001-images",
-            category="文具",
             Product_Name="按动橡皮擦",
             filename="REAL-AI-001",
             main_image=["/tmp/main.jpg"],

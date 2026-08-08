@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from contextlib import ExitStack
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 
@@ -34,6 +35,10 @@ from auto_listing.services.asset_service import (
     build_upload_plan,
     upload_missing_images,
 )
+from auto_listing.services.buyer_protection_service import (
+    select_buyer_protection_service_codes,
+)
+from auto_listing.services.input_image_service import InputDirectoryResolver, read_local_video
 from auto_listing.services.payload_validation_service import validate_payload
 from auto_listing.services.schema_service import merge_sub_schema, parse_schema
 
@@ -53,6 +58,8 @@ class PayloadWorkflow:
         album_client: SchemaAlbumGateway,
         http_client: httpx.Client,
         album_name: str,
+        buyer_protection_required_group_service_codes: dict[str, str] | None = None,
+        input_root: Path | None = None,
     ) -> None:
         """保存任务、草稿、产物、相册和图片下载依赖。"""
         self.task_repository = task_repository
@@ -65,6 +72,10 @@ class PayloadWorkflow:
         self.album_client = album_client
         self.http_client = http_client
         self.album_name = album_name
+        self.buyer_protection_required_group_service_codes = (
+            buyer_protection_required_group_service_codes or {}
+        )
+        self.input_resolver = InputDirectoryResolver(input_root) if input_root else None
 
     def prepare(self, job_id: str) -> PublishPayload:
         """上传缺失图片、生成最终参数并在零错误时推进到可发布准备状态。"""
@@ -148,6 +159,7 @@ class PayloadWorkflow:
                     image_url=reference.image_url,
                 )
             self.upload_store.save_references(job_id, references)
+            main_video_id, intro_video_id = self._prepare_video(job_id, draft)
             normalized_path = (
                 "schema/preflight.normalized.json"
                 if self.artifact_store.exists(job_id, "schema/preflight.normalized.json")
@@ -179,12 +191,16 @@ class PayloadWorkflow:
                     "schema/final.normalized.json",
                     schema.model_dump(mode="json"),
                 )
+            buyer_protection_codes = self._select_buyer_protection_codes(job_id, draft)
             payload = self.listing_mapper.map_listing(
                 draft,
                 schema,
                 plan,
                 references,
                 raw_schema,
+                buyer_protection_codes,
+                main_video_id,
+                intro_video_id,
             )
             issues = validate_payload(payload, schema=schema, raw_schema=raw_schema)
             self.upload_store.save_validation(job_id, issues)
@@ -369,6 +385,125 @@ class PayloadWorkflow:
                 if item.get("id") not in (None, "")
             ]
         return raw_schema
+
+    def _select_buyer_protection_codes(
+        self,
+        job_id: str,
+        draft: ProductDraft,
+    ) -> list[str] | None:
+        """只读查询账号已开通的买家保障服务并选定要提交的服务码。"""
+        loader = getattr(self.album_client, "query_pts_tags", None)
+        if not callable(loader):
+            return None
+        query_result = loader(draft.category.category_id)
+        codes = select_buyer_protection_service_codes(
+            query_result,
+            required_group_service_codes=self.buyer_protection_required_group_service_codes,
+        )
+        self.artifact_store.write_json(
+            job_id,
+            "buyer_protection/query_result.json",
+            query_result.model_dump(mode="json", by_alias=True),
+        )
+        self.artifact_store.write_json(
+            job_id,
+            "buyer_protection/selected_service_codes.json",
+            {"service_codes": codes},
+        )
+        return codes
+
+    def _prepare_video(self, job_id: str, draft: ProductDraft) -> tuple[int | None, int | None]:
+        """按草稿视频来源上传主图视频和介绍视频，转码未完成前阻断并等待下次重试。"""
+        main_video_id = self._upload_single_video(
+            job_id,
+            draft.videos.main_video_url,
+            draft.videos.main_video_local_path,
+            "main_video.mp4",
+            "video/main_video_id.json"
+        )
+        intro_video_id = self._upload_single_video(
+            job_id,
+            draft.videos.intro_video_url,
+            draft.videos.intro_video_local_path,
+            "intro_video.mp4",
+            "video/intro_video_id.json"
+        )
+        return main_video_id, intro_video_id
+
+    def _upload_single_video(
+        self,
+        job_id: str,
+        video_url: str | None,
+        video_local_path: str | None,
+        filename: str,
+        cache_path: str
+    ) -> int | None:
+        """上传单个视频并检查转码状态，使用两阶段缓存避免重复上传。"""
+        if not video_url and not video_local_path:
+            return None
+
+        # 阶段1：检查缓存，如果已上传则复用video_id
+        cached_data = None
+        if self.artifact_store.exists(job_id, cache_path):
+            cached = self.artifact_store.read_json(job_id, cache_path)
+            if not isinstance(cached, dict) or "video_id" not in cached:
+                raise PayloadValidationError([f"{cache_path} 结构不合法"])
+            cached_data = cached
+            video_id = int(cached["video_id"])
+        else:
+            # 首次上传视频
+            upload_video = getattr(self.album_client, "upload_video", None)
+            if not callable(upload_video):
+                raise PayloadValidationError(["1688 客户端未配置视频上传能力"])
+            if video_url:
+                video_id = upload_video(filename, file_url=video_url)
+            else:
+                if self.input_resolver is None:
+                    raise PayloadValidationError(["本地视频输入根目录尚未配置"])
+                assert video_local_path is not None
+                path = self.input_resolver.resolve_file(video_local_path)
+                file_data, _ = read_local_video(path)
+                video_id = upload_video(path.name, file_data=file_data)
+
+            # 上传成功后立即缓存，状态为uploading
+            from datetime import datetime, UTC
+            cached_data = {
+                "video_id": video_id,
+                "status": "uploading",
+                "uploaded_at": datetime.now(UTC).isoformat()
+            }
+            self.artifact_store.write_json(job_id, cache_path, cached_data)
+
+        # 阶段2：查询转码状态
+        get_video = getattr(self.album_client, "get_video", None)
+        if not callable(get_video):
+            raise PayloadValidationError(["1688 客户端未配置视频查询能力"])
+
+        # 如果刚上传完，等待5秒让1688后台启动转码任务
+        import time
+        status = cached_data.get("status") if cached_data else None
+        if status == "uploading":
+            time.sleep(5)
+
+        try:
+            result = get_video(video_id)
+            if not result.is_ready:
+                # 更新状态为transcoding
+                if cached_data:
+                    cached_data["status"] = "transcoding"
+                    self.artifact_store.write_json(job_id, cache_path, cached_data)
+                raise PayloadValidationError([f"视频 {filename} 正在转码，请稍后重试 prepare-payload"])
+
+            # 转码完成，更新状态为ready
+            if cached_data:
+                cached_data["status"] = "ready"
+                self.artifact_store.write_json(job_id, cache_path, cached_data)
+            return video_id
+        except Exception as e:
+            # API查询失败，但video_id已缓存，提示用户稍后重试
+            if "1688 接口失败" in str(e) or "未知错误" in str(e):
+                raise PayloadValidationError([f"视频 {filename} 转码状态查询失败，请稍后重试 prepare-payload（video_id: {video_id}）"])
+            raise
 
     def get_payload(self, job_id: str) -> PublishPayload:
         """读取已经生成的最终发布参数，不触发上传或发布操作。"""

@@ -388,3 +388,182 @@ def test_query_async_info_decodes_string_result_json() -> None:
     result = client.query_async_info("cbuRender", {"data": {}})
 
     assert result == {"data": {"catProp": {"fields": {"dataSource": []}}}}
+
+
+def test_query_pts_tags_parses_groups_and_independent_services() -> None:
+    """买家保障查询必须解码分组与独立服务，并保留 subCategoryId/offerId 参数。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """校验产品命名空间路径与业务参数后返回一份完整响应。"""
+        assert request.url.path.endswith(
+            "/param2/1/com.alibaba.product/alibaba.product.ptsTag.query/123456"
+        )
+        form = parse_qs(request.content.decode("utf-8"))
+        assert form["subCategoryId"] == ["1829"]
+        assert form["offerId"] == ["592445920122"]
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "result": {
+                    "ptsTagModels": [
+                        {
+                            "serviceCode": "whbp",
+                            "serviceName": "无货必赔",
+                            "status": "CLOSE",
+                            "required": False,
+                        }
+                    ],
+                    "ptsTagGroups": [
+                        {
+                            "groupServiceCode": "FHBZ",
+                            "groupName": "发货服务",
+                            "required": True,
+                            "isMulti": False,
+                            "tagMode": "step",
+                            "tagModels": [
+                                {
+                                    "serviceCode": "ssbxsfh",
+                                    "serviceName": "48小时发货",
+                                    "status": "OPEN",
+                                }
+                            ],
+                        }
+                    ],
+                },
+            },
+        )
+
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
+    )
+
+    result = client.query_pts_tags(1829, 592445920122)
+
+    assert result.pts_tag_models[0].service_code == "whbp"
+    assert result.pts_tag_models[0].status == "CLOSE"
+    assert result.pts_tag_groups[0].group_service_code == "FHBZ"
+    assert result.pts_tag_groups[0].required is True
+    assert result.pts_tag_groups[0].tag_models[0].service_code == "ssbxsfh"
+
+
+def test_query_pts_tags_raises_on_business_failure() -> None:
+    """买家保障查询业务失败必须转换为领域异常，不能静默返回空结果。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """返回官方文档描述的业务失败信封。"""
+        return httpx.Response(
+            200,
+            json={"success": False, "code": "PARAM_INVALID", "message": "invalid aliId"},
+        )
+
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
+    )
+
+    with pytest.raises(AlibabaApiError):
+        client.query_pts_tags(1829)
+
+
+def test_upload_video_by_url_uses_multimedia_namespace() -> None:
+    """按 URL 上传视频必须调用视频中心命名空间并回传 videoId。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """校验视频中心上传接口路径与 fileUrl 参数。"""
+        assert request.url.path.endswith(
+            "/param2/1/com.alibaba.multimedia/alibaba.video.videocenter.upload/123456"
+        )
+        form = parse_qs(request.content.decode("utf-8"))
+        assert form["fileUrl"] == ["https://example.com/main.mp4"]
+        assert form["fileName"] == ["main.mp4"]
+        return httpx.Response(200, json={"result": {"videoId": 88888}})
+
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
+    )
+
+    video_id = client.upload_video("main.mp4", file_url="https://example.com/main.mp4")
+
+    assert video_id == 88888
+
+
+def test_upload_video_by_file_data_sends_multipart() -> None:
+    """按本地字节上传视频必须走 multipart 且不能同时提供 fileUrl。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """校验请求内容是 multipart 且包含视频字节。"""
+        assert b'name="fileData"' in request.content
+        assert b"video-bytes" in request.content
+        return httpx.Response(200, json={"result": {"videoId": 77}})
+
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
+    )
+
+    video_id = client.upload_video("main.mp4", file_data=b"video-bytes")
+
+    assert video_id == 77
+
+
+def test_upload_video_rejects_both_sources() -> None:
+    """同时提供 file_url 和 file_data 必须明确拒绝，避免歧义请求。"""
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={}))),
+    )
+
+    with pytest.raises(AlibabaResponseError):
+        client.upload_video("main.mp4", file_url="https://example.com/a.mp4", file_data=b"x")
+
+
+def test_get_video_parses_transcoding_result() -> None:
+    """视频查询必须解析地址、时长等字段，供就绪判断使用。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """校验请求路径并返回一个已转码完成的视频。"""
+        assert request.url.path.endswith(
+            "/param2/1/com.alibaba.multimedia/alibaba.video.videocenter.get/123456"
+        )
+        return httpx.Response(
+            200,
+            json={
+                "result": {
+                    "videoId": 88888,
+                    "address": "https://cdn.example.com/88888.mp4",
+                    "name": "main",
+                    "timeLength": 12,
+                    "videoType": "mp4",
+                }
+            },
+        )
+
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
+    )
+
+    result = client.get_video(88888)
+
+    assert result.is_ready is True
+    assert result.address == "https://cdn.example.com/88888.mp4"

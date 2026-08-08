@@ -201,5 +201,6 @@ class OperationsProfileResolver:
 
     @staticmethod
     def _text(row: dict[str, Any], key: str) -> str:
+        """读取行内字符串字段并去除首尾空白，非字符串返回空串。"""
         value = row.get(key)
         return value.strip() if isinstance(value, str) else ""

@@ -19,6 +19,7 @@ from auto_listing.web.security import ApiKeyMiddleware, SecurityHeadersMiddlewar
 from auto_listing.web.task_v2_routes import (
     DraftAssemblyProtocol,
     DraftVideoWorkflowProtocol,
+    ImageOptimizationProtocol,
     IntelligentDetailProtocol,
     PayloadPreparationProtocol,
     PublishWorkflowProtocol,
@@ -37,6 +38,7 @@ from auto_listing.web.logistics_routes import (
     WorkflowLogisticsServiceProtocol,
     create_logistics_workflow_router,
 )
+from auto_listing.web.operations_config_routes import create_operations_config_router
 
 
 def create_app(
@@ -55,6 +57,8 @@ def create_app(
     draft_assembly_workflow: DraftAssemblyProtocol | None = None,
     draft_video_workflow: DraftVideoWorkflowProtocol | None = None,
     intelligent_detail_workflow: IntelligentDetailProtocol | None = None,
+    image_optimization_workflow: ImageOptimizationProtocol | None = None,
+    settings: object | None = None,
     api_key: str | None = None,
     max_request_body_bytes: int = 2 * 1024 * 1024,
 ) -> FastAPI:
@@ -79,6 +83,8 @@ def create_app(
     app.state.draft_assembly_workflow = draft_assembly_workflow
     app.state.draft_video_workflow = draft_video_workflow
     app.state.intelligent_detail_workflow = intelligent_detail_workflow
+    app.state.image_optimization_workflow = image_optimization_workflow
+    app.state.settings = settings
     app.include_router(create_api_router())
     app.include_router(create_ai_router())
     app.include_router(create_attribute_workflow_router())
@@ -88,6 +94,7 @@ def create_app(
     app.include_router(create_logistics_workflow_router())
     app.include_router(create_task_compatibility_router())
     app.include_router(create_task_v2_router())
+    app.include_router(create_operations_config_router())
     app.add_middleware(SecurityHeadersMiddleware)
     if api_key:
         app.add_middleware(

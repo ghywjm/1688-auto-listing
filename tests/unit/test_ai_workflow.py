@@ -93,10 +93,7 @@ def _title_input(name: str = "保温杯") -> TitleWorkflowInput:
 def _image_input() -> ImageWorkflowInput:
     """创建最小合法图片输入。"""
     return ImageWorkflowInput(
-        category="杯子",
         main_image=["input/main.jpg"],
-        detail_image=["input/detail.jpg"],
-        comimage=["input/common.jpg"],
         Product_Name="保温杯",
         filename="cup-1",
         moban="input/template.jpg",
@@ -403,7 +400,6 @@ def test_deferred_image_retry_reuses_submission_before_reading_source(
     workflow, _, coze = _workflow(tmp_path)
     snapshot = DirectoryImageWorkflowInput(
         input_ref="product",
-        category="杯子",
         Product_Name="保温杯",
         filename="cup-1",
     )
@@ -436,16 +432,11 @@ def test_deferred_image_resume_uses_uploaded_parameters_without_source(
     workflow, _, coze = _workflow(tmp_path)
     snapshot = DirectoryImageWorkflowInput(
         input_ref="product",
-        category="杯子",
         Product_Name="保温杯",
         filename="cup-1",
     )
     uploaded = {
-        "category": "杯子",
         "main_image": [{"file_id": "main-1"}],
-        "detail_image": [{"file_id": "detail-1"}],
-        "comimage": [{"file_id": "common-1"}],
-        "sku_info": [{"file_id": "sku-1"}],
         "moban": {"file_id": "template-1"},
     }
     workflow.artifact_store.write_json(
@@ -482,7 +473,6 @@ def test_failed_deferred_image_prepare_does_not_lock_task_input(
     workflow, _, coze = _workflow(tmp_path)
     invalid_snapshot = DirectoryImageWorkflowInput(
         input_ref="missing",
-        category="杯子",
         Product_Name="保温杯",
         filename="cup-1",
     )
@@ -517,7 +507,6 @@ def test_submit_images_persists_explicit_directory_snapshot(tmp_path: Path) -> N
     workflow, _, _ = _workflow(tmp_path)
     snapshot = DirectoryImageWorkflowInput(
         input_ref="TEST-001-images",
-        category="杯子",
         Product_Name="保温杯",
         filename="cup-1",
     )

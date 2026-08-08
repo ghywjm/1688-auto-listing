@@ -83,6 +83,7 @@ def test_resolve_returns_none_pricing_for_empty_pricing_sheet(tmp_path: Path) ->
     path = tmp_path / "operations.xlsx"
 
     def clear_pricing(sheets: dict[str, Worksheet]) -> None:
+        """清空数量报价表的全部数据行。"""
         sheets["pricing_rules"].delete_rows(2, 10)
 
     _build_workbook(path, clear_pricing)
@@ -107,6 +108,7 @@ def test_rejects_multiple_logistics_profile_matches(tmp_path: Path) -> None:
     path = tmp_path / "operations.xlsx"
 
     def duplicate(sheets: dict[str, Worksheet]) -> None:
+        """为同一款式追加第二条物流配置行，制造重复匹配。"""
         sheets["logistics_profiles"].append(("按动橡皮擦", "其他模板"))
 
     _build_workbook(path, duplicate)
@@ -120,6 +122,7 @@ def test_rejects_unknown_freight_template_name(tmp_path: Path) -> None:
     path = tmp_path / "operations.xlsx"
 
     def bad_template(sheets: dict[str, Worksheet]) -> None:
+        """把物流配置的运费模板名称替换为账号中不存在的名称。"""
         sheets["logistics_profiles"]["B2"] = "不存在的模板"
 
     _build_workbook(path, bad_template)
@@ -133,6 +136,7 @@ def test_rejects_increasing_unit_price(tmp_path: Path) -> None:
     path = tmp_path / "operations.xlsx"
 
     def increase_price(sheets: dict[str, Worksheet]) -> None:
+        """把数量报价第三行单价改高，制造单价随数量上升的非法阶梯。"""
         sheets["pricing_rules"]["C3"] = 2.8
 
     _build_workbook(path, increase_price)
@@ -146,6 +150,7 @@ def test_rejects_duplicate_begin_amount(tmp_path: Path) -> None:
     path = tmp_path / "operations.xlsx"
 
     def duplicate_begin(sheets: dict[str, Worksheet]) -> None:
+        """把第三行起订量改成与第二行相同，制造重复起订量。"""
         sheets["pricing_rules"]["B3"] = 1
 
     _build_workbook(path, duplicate_begin)
@@ -168,6 +173,7 @@ def test_rejects_unknown_workbook_column(tmp_path: Path) -> None:
     path = tmp_path / "operations.xlsx"
 
     def add_unknown_column(sheets: dict[str, Worksheet]) -> None:
+        """在物流配置表追加一个未定义的额外列。"""
         sheets["logistics_profiles"]["C1"] = "extra_col"
         sheets["logistics_profiles"]["C2"] = "some_value"
 

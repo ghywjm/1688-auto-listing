@@ -24,6 +24,9 @@ class AlibabaListingMapper:
         upload_plan: UploadPlan,
         references: Mapping[str, UploadedImageReference],
         raw_schema: Mapping[str, object] | None = None,
+        buyer_protection_service_codes: list[str] | None = None,
+        main_video_id: int | None = None,
+        intro_video_id: int | None = None,
     ) -> PublishPayload:
         """生成不含认证信息的 1688 新版商品发布参数。"""
         return build_publish_payload(
@@ -32,4 +35,7 @@ class AlibabaListingMapper:
             upload_plan,
             references,
             raw_schema,
+            buyer_protection_service_codes,
+            main_video_id,
+            intro_video_id,
         )

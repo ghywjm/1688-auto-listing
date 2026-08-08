@@ -112,6 +112,23 @@ class DraftVideos(BaseModel):
     intro_video_local_path: str | None = None
 
 
+class ImageOptimizationTarget(BaseModel):
+    """表示一个需要重新生成的图片槽位及其优化依据。"""
+
+    slot: str = Field(min_length=1)
+    reason_tags: list[str] = Field(default_factory=list)
+    reason_text: str = ""
+    reference_images: list[str] = Field(default_factory=list)
+
+
+class DraftImageReview(BaseModel):
+    """保存图片人工审核状态和优化目标。"""
+
+    status: str = "pending"
+    optimization_targets: list[ImageOptimizationTarget] = Field(default_factory=list)
+    reviewed_at: datetime | None = None
+
+
 class IntelligentDetailPage(BaseModel):
     """保存智能详情页的元数据和编辑器返回的HTML内容。"""
 
@@ -136,6 +153,7 @@ class ProductDraft(BaseModel):
     images: DraftImages = Field(default_factory=DraftImages)
     videos: DraftVideos = Field(default_factory=DraftVideos)
     intelligent_detail: IntelligentDetailPage | None = None
+    image_review: DraftImageReview | None = None
     logistics: dict[str, JsonValue] = Field(default_factory=dict)
     trade: dict[str, JsonValue] = Field(default_factory=dict)
     pricing: DraftPricing = Field(default_factory=DraftPricing)

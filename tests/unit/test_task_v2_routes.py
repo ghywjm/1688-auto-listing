@@ -84,6 +84,28 @@ class FakePublishWorkflow:
         return {"task_id": task_id, "confirmation": confirmation, "item_id": "123"}
 
 
+class FakeDraftVideoWorkflow:
+    """记录视频来源写入请求并返回固定草稿。"""
+
+    def __init__(self, draft: ProductDraft) -> None:
+        """保存固定草稿并初始化调用记录。"""
+        self.draft = draft
+        self.calls: list[tuple[str, str | None, str | None, str | None, str | None]] = []
+
+    def set_videos(
+        self,
+        job_id: str,
+        *,
+        main_video_url: str | None,
+        main_video_local_path: str | None,
+        intro_video_url: str | None,
+        intro_video_local_path: str | None,
+    ) -> ProductDraft:
+        """记录本次写入请求并返回固定草稿。"""
+        self.calls.append((job_id, main_video_url, main_video_local_path, intro_video_url, intro_video_local_path))
+        return self.draft
+
+
 class FakeDraftAssemblyWorkflow:
     """记录 V2 草稿汇合请求。"""
 
@@ -173,6 +195,142 @@ def test_v2_assemble_draft_route_delegates_profile_request(tmp_path: Path) -> No
     assert response.status_code == 200
     assert response.json()["pricing"]["mode"] == "quantity"
     assert workflow.calls == [("TASK-1", "ERASER-ZJ")]
+
+
+def test_v2_set_task_videos_route_delegates_url_source(tmp_path: Path) -> None:
+    """设置主图视频来源接口应把 URL 输入原样转发给写入工作流。"""
+    from tests.unit.test_attribute_result_v2_assembler import _assemble
+
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    repository.create("TASK-1")
+    workflow = FakeDraftVideoWorkflow(_assemble())
+    client = TestClient(
+        create_app(
+            task_repository=repository,
+            draft_video_workflow=workflow,
+        )
+    )
+
+    response = client.post(
+        "/api/v2/tasks/TASK-1/videos",
+        json={"main_video_url": "https://example.com/main.mp4"},
+    )
+
+    assert response.status_code == 200
+    assert workflow.calls == [("TASK-1", "https://example.com/main.mp4", None, None, None)]
+
+
+def test_v2_set_task_videos_route_rejects_both_sources(tmp_path: Path) -> None:
+    """同时提供 URL 和本地路径必须在请求校验阶段被拒绝。"""
+    client = _client(tmp_path)
+    client.post("/api/v2/tasks", json={"task_id": "TASK-1"})
+
+    response = client.post(
+        "/api/v2/tasks/TASK-1/videos",
+        json={
+            "main_video_url": "https://example.com/main.mp4",
+            "main_video_local_path": "videos/main.mp4",
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_v2_set_task_videos_route_reports_missing_configuration(tmp_path: Path) -> None:
+    """未装配草稿视频工作流时必须明确返回 503，而不是内部错误。"""
+    client = _client(tmp_path)
+    client.post("/api/v2/tasks", json={"task_id": "TASK-1"})
+
+    response = client.post(
+        "/api/v2/tasks/TASK-1/videos",
+        json={"main_video_local_path": "videos/main.mp4"},
+    )
+
+    assert response.status_code == 503
+
+
+def test_v2_set_task_videos_route_accepts_intro_video_url(tmp_path: Path) -> None:
+    """设置介绍视频来源接口应把 URL 输入原样转发给写入工作流。"""
+    from tests.unit.test_attribute_result_v2_assembler import _assemble
+
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    repository.create("TASK-1")
+    workflow = FakeDraftVideoWorkflow(_assemble())
+    client = TestClient(
+        create_app(
+            task_repository=repository,
+            draft_video_workflow=workflow,
+        )
+    )
+
+    response = client.post(
+        "/api/v2/tasks/TASK-1/videos",
+        json={"intro_video_url": "https://example.com/intro.mp4"},
+    )
+
+    assert response.status_code == 200
+    assert workflow.calls == [("TASK-1", None, None, "https://example.com/intro.mp4", None)]
+
+
+def test_v2_set_task_videos_route_accepts_both_main_and_intro(tmp_path: Path) -> None:
+    """可以同时设置主图视频和介绍视频。"""
+    from tests.unit.test_attribute_result_v2_assembler import _assemble
+
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    repository.create("TASK-1")
+    workflow = FakeDraftVideoWorkflow(_assemble())
+    client = TestClient(
+        create_app(
+            task_repository=repository,
+            draft_video_workflow=workflow,
+        )
+    )
+
+    response = client.post(
+        "/api/v2/tasks/TASK-1/videos",
+        json={
+            "main_video_url": "https://example.com/main.mp4",
+            "intro_video_url": "https://example.com/intro.mp4",
+        },
+    )
+
+    assert response.status_code == 200
+    assert workflow.calls == [(
+        "TASK-1",
+        "https://example.com/main.mp4",
+        None,
+        "https://example.com/intro.mp4",
+        None
+    )]
+
+
+def test_v2_set_task_videos_route_rejects_intro_both_sources(tmp_path: Path) -> None:
+    """介绍视频同时提供 URL 和本地路径必须在请求校验阶段被拒绝。"""
+    client = _client(tmp_path)
+    client.post("/api/v2/tasks", json={"task_id": "TASK-1"})
+
+    response = client.post(
+        "/api/v2/tasks/TASK-1/videos",
+        json={
+            "intro_video_url": "https://example.com/intro.mp4",
+            "intro_video_local_path": "videos/intro.mp4",
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_v2_set_task_videos_route_rejects_no_video_source(tmp_path: Path) -> None:
+    """未提供任何视频来源必须在请求校验阶段被拒绝。"""
+    client = _client(tmp_path)
+    client.post("/api/v2/tasks", json={"task_id": "TASK-1"})
+
+    response = client.post(
+        "/api/v2/tasks/TASK-1/videos",
+        json={},
+    )
+
+    assert response.status_code == 422
 
 
 def test_v2_cleanup_requires_explicit_confirmation_for_deletion(tmp_path: Path) -> None:

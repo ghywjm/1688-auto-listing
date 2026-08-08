@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>图片人工审核 — 1688 自动上架控制台</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Fira+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="vendor/element-plus.css">
+<link rel="stylesheet" href="vendor/shared.css">
+<style>
+.slot-chip { font-family: var(--font-mono) !important; font-size: 11px !important; }
+.photo-thumb { aspect-ratio: 1; background: var(--surface-2); position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: var(--radius) var(--radius) 0 0; }
+.photo-thumb .ph-icon { color: var(--fg-subtle); }
+.reason-preview { font-size: 11.5px; color: var(--fg-muted); margin-top: 8px; padding: 8px 9px; background: #FFF7ED; border-radius: var(--radius); border: 1px solid #FED7AA; }
+.group-title-row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.group-title-row .name { font-size: 13.5px; font-weight: 600; }
+.group-title-row .hint { font-size: 11.5px; color: var(--fg-subtle); font-family: var(--font-mono); }
+.ref-drop-text { font-size: 12.5px; color: var(--fg-muted); }
+.ref-drop-text b { color: var(--accent); font-weight: 500; }
+.task-pick-hint { font-size: 12px; color: var(--fg-subtle); }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script src="vendor/vue.global.prod.js"></script>
+<script src="vendor/element-plus.js"></script>
+<script src="vendor/element-plus-icons.js"></script>
+<script src="sidebar.js"></script>
+<script src="image-review.app.js"></script>
+</body>
+</html>

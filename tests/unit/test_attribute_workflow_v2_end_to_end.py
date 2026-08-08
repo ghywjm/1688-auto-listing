@@ -53,6 +53,14 @@ class EndToEnd1688Gateway:
         self.sub_requests.append(data_body)
         return {"data": {}}
 
+    def get_freight_templates(
+        self,
+        category_id: int,
+        address_id: int | None = None,
+    ) -> list[dict[str, object]]:
+        """返回与运营工作簿匹配的固定运费模板列表。"""
+        return [{"id": 11864709, "name": "义乌小件模板"}]
+
     def upload_photo(
         self,
         album_name: str,
@@ -100,11 +108,7 @@ def _complete_images(workflow: AiWorkflow, client: FakeCozeClient) -> None:
     workflow.submit_images(
         "JOB-1",
         ImageWorkflowInput(
-            category="橡皮擦",
-            main_image=["input/main.jpg"],
-            detail_image=["input/detail.jpg"],
-            comimage=["input/common.jpg"],
-            sku_info=["input/sku.jpg"],
+            main_image=["input/sku.jpg"],
             Product_Name="按动橡皮擦",
             filename="ADXPC",
             moban="input/template.jpg",

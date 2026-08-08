@@ -23,6 +23,12 @@ _BAILIAN_IMAGE_MIME_TYPES = {
     "WEBP": "image/webp",
 }
 _BAILIAN_IMAGE_MAX_BYTES = 20 * 1024 * 1024
+_VIDEO_MIME_TYPES = {
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".avi": "video/x-msvideo",
+}
+_VIDEO_MAX_BYTES = 50 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +84,61 @@ class InputDirectoryResolver:
         if not resolved.is_dir():
             raise WorkflowInputError(f"工作流输入目录不存在：{input_ref}")
         return resolved
+
+    def resolve_file(self, input_ref: str) -> Path:
+        """验证相对引用不会逃逸，并返回输入根目录内存在的普通文件。"""
+        value = input_ref.strip()
+        relative = Path(value)
+        windows = PureWindowsPath(value)
+        if (
+            not value
+            or relative.is_absolute()
+            or windows.is_absolute()
+            or bool(windows.drive)
+            or ".." in relative.parts
+            or ".." in windows.parts
+        ):
+            raise WorkflowInputError("输入文件引用必须是输入根目录内的安全相对路径")
+
+        candidate = self.root / relative
+        _ensure_no_symlink_components(candidate, self.root)
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(self.root):
+            raise WorkflowInputError("输入文件引用解析后逃逸输入根目录")
+        if not resolved.is_file():
+            raise WorkflowInputError(f"工作流输入文件不存在：{input_ref}")
+        return resolved
+
+
+def read_local_video(path: Path) -> tuple[bytes, str]:
+    """一次性读取并校验本地视频文件，返回原始字节和可信 MIME。"""
+    suffix = path.suffix.lower()
+    mime_type = _VIDEO_MIME_TYPES.get(suffix)
+    if mime_type is None:
+        raise WorkflowInputError(f"视频文件格式不受支持：{path.name}")
+    descriptor: int | None = None
+    try:
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        descriptor = os.open(path, flags)
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError("输入视频不是普通文件")
+        with os.fdopen(descriptor, "rb") as stream:
+            descriptor = None
+            content = stream.read()
+    except OSError as exc:
+        raise WorkflowInputError(f"视频文件不可读取：{path}") from exc
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+    if not content:
+        raise WorkflowInputError(f"视频文件为空：{path.name}")
+    if len(content) > _VIDEO_MAX_BYTES:
+        raise WorkflowInputError(f"视频文件超过 50 MiB：{path.name}")
+    return content, mime_type
 
 
 def discover_coze_input_images(root: Path) -> dict[str, object]:

@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from auto_listing.adapters.alibaba1688_client import Alibaba1688Client
+from auto_listing.application.ports import IntelligentDetailGateway
 from auto_listing.domain.draft import IntelligentDetailPage, ProductDraft
 
 
 class IntelligentDetailPageService:
     """智能详情页服务：处理识别号、编辑器URL和内容管理。"""
 
-    def __init__(self, alibaba_client: Alibaba1688Client) -> None:
-        """注入1688 API客户端依赖。"""
-        self._client = alibaba_client
+    def __init__(self, client: IntelligentDetailGateway) -> None:
+        """注入智能详情页网关依赖。"""
+        self._client = client
 
     def initialize_for_new_product(self, draft: ProductDraft) -> IntelligentDetailPage:
         """为新商品初始化智能详情页。

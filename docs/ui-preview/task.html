@@ -3,193 +3,29 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>JOB-2026-0801-004 — 任务详情</title>
+<title>任务详情 — 1688 自动上架控制台</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Fira+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="vendor/element-plus.css">
+<link rel="stylesheet" href="vendor/shared.css">
 <style>
-:root {
-  --bg: #F8FAFC; --surface: #FFFFFF; --surface-2: #F1F5F9;
-  --fg: #020617; --fg-muted: #64748B; --fg-subtle: #94A3B8;
-  --primary: #0F172A; --accent: #0369A1; --accent-hover: #0284C7;
-  --border: #E2E8F0; --border-strong: #CBD5E1;
-  --s-gray: #64748B; --s-blue: #2563EB; --s-cyan: #0891B2;
-  --s-amber: #D97706; --s-green: #16A34A; --s-red: #DC2626; --s-orange: #EA580C;
-  --radius: 6px; --radius-lg: 10px;
-  --font: 'Fira Sans', system-ui, sans-serif; --font-mono: 'Fira Code', monospace;
-}
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-body { font-family: var(--font); font-size: 14px; background: var(--bg); color: var(--fg); line-height: 1.5; padding-bottom: 88px; }
-a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
-button { font-family: var(--font); }
-
-.topbar { background: var(--primary); color: #fff; height: 52px; display: flex; align-items: center; padding: 0 24px; gap: 12px; position: sticky; top: 0; z-index: 100; }
-.topbar-logo { font-size: 15px; font-weight: 600; letter-spacing: -0.3px; cursor: pointer; }
-.topbar-badge { background: rgba(255,255,255,.12); font-size: 11px; padding: 2px 8px; border-radius: 20px; font-family: var(--font-mono); }
-.topbar-spacer { flex: 1; }
-.container { max-width: 1280px; margin: 0 auto; padding: 24px 24px 0; }
-
-.breadcrumb { font-size: 12.5px; color: var(--fg-subtle); margin-bottom: 14px; }
-.breadcrumb a { color: var(--fg-muted); }
-
-/* Header card */
-.head-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 18px 20px; margin-bottom: 18px; display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
-.head-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .head-id { font-family: var(--font-mono); font-size: 17px; font-weight: 600; }
 .head-meta { display: flex; gap: 18px; margin-top: 6px; font-size: 12.5px; color: var(--fg-muted); }
-.head-meta span b { color: var(--fg); font-family: var(--font-mono); font-weight: 500; }
-.head-right { display: flex; gap: 8px; }
-
-.badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 20px; white-space: nowrap; }
-.dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
-.badge-gray { background: #F1F5F9; color: #475569; } .badge-gray .dot { background: var(--s-gray); }
-.badge-blue { background: #EFF6FF; color: #1D4ED8; } .badge-blue .dot { background: var(--s-blue); animation: pulse 1.4s infinite; }
-.badge-cyan { background: #ECFEFF; color: #0E7490; } .badge-cyan .dot { background: var(--s-cyan); }
-.badge-amber { background: #FFFBEB; color: #B45309; } .badge-amber .dot { background: var(--s-amber); animation: pulse 1.4s infinite; }
-.badge-green { background: #F0FDF4; color: #15803D; } .badge-green .dot { background: var(--s-green); }
-.badge-red { background: #FEF2F2; color: #B91C1C; } .badge-red .dot { background: var(--s-red); }
-.badge-orange { background: #FFF7ED; color: #C2410C; } .badge-orange .dot { background: var(--s-orange); }
-@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .dot { animation: none !important; } }
-
-.btn { font-size: 13px; font-weight: 500; border: 1px solid var(--border-strong); background: var(--surface); color: var(--fg); padding: 8px 14px; border-radius: var(--radius); cursor: pointer; transition: all .15s; display: inline-flex; align-items: center; gap: 6px; }
-.btn:hover { background: var(--surface-2); border-color: var(--fg-subtle); }
-.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-.btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-.btn:disabled { opacity: .45; cursor: not-allowed; background: var(--surface-2); border-color: var(--border); color: var(--fg-subtle); }
-
-/* Error banner */
-.error-banner { background: #FEF2F2; border: 1px solid #FECACA; border-radius: var(--radius-lg); padding: 12px 16px; margin-bottom: 18px; display: flex; gap: 10px; align-items: flex-start; color: #991B1B; font-size: 13px; }
-.error-banner svg { flex-shrink: 0; margin-top: 1px; }
-.error-banner b { display: block; margin-bottom: 2px; font-size: 13px; }
-.error-banner .hint { color: #B91C1C; font-size: 12.5px; margin-top: 4px; }
-
-/* Stepper */
-.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 20px; margin-bottom: 18px; }
-.card-title { font-size: 13px; font-weight: 600; color: var(--fg-muted); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 16px; }
-.stepper { display: flex; align-items: flex-start; overflow-x: auto; padding-bottom: 4px; }
-.step { display: flex; flex-direction: column; align-items: center; min-width: 100px; position: relative; flex-shrink: 0; }
-.step-line { position: absolute; top: 13px; left: -50%; width: 100%; height: 2px; background: var(--border); z-index: 0; }
-.step:first-child .step-line { display: none; }
-.step.done .step-line, .step.done ~ .step .step-line { background: var(--s-green); }
-.step-circle { width: 26px; height: 26px; border-radius: 50%; background: var(--surface); border: 2px solid var(--border-strong); display: flex; align-items: center; justify-content: center; z-index: 1; font-size: 11px; font-weight: 600; color: var(--fg-subtle); }
-.step.done .step-circle { background: var(--s-green); border-color: var(--s-green); color: #fff; }
-.step.current .step-circle { background: var(--s-blue); border-color: var(--s-blue); color: #fff; box-shadow: 0 0 0 4px #EFF6FF; }
-.step.pending .step-circle { background: var(--surface); }
-.step-label { font-size: 11.5px; color: var(--fg-muted); margin-top: 8px; text-align: center; line-height: 1.3; max-width: 92px; }
-.step.current .step-label { color: var(--fg); font-weight: 600; }
-.step.done .step-label { color: var(--fg-muted); }
-
-/* Workflow cards */
-.wf-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 18px; }
-.wf-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px; }
-.wf-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-.wf-name { font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
-.wf-icon { width: 18px; height: 18px; color: var(--accent); flex-shrink: 0; }
+.head-meta b { color: var(--fg); font-family: var(--font-mono); font-weight: 500; }
+.wf-card-title { font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .wf-row { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--fg-muted); padding: 4px 0; }
 .wf-row b { color: var(--fg); font-family: var(--font-mono); font-weight: 500; font-size: 12px; }
-.wf-foot { margin-top: 10px; display: flex; justify-content: flex-end; }
-.spinner { width: 12px; height: 12px; border: 2px solid #BFDBFE; border-top-color: var(--s-blue); border-radius: 50%; animation: spin .7s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 1.4s; } }
-
-/* Tabs */
-.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: -20px -20px 18px; padding: 0 20px; }
-.tab { font-size: 13px; font-weight: 500; color: var(--fg-muted); padding: 12px 6px; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; transition: color .15s; }
-.tab:hover { color: var(--fg); }
-.tab.active { color: var(--accent); border-bottom-color: var(--accent); }
-.tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-/* Draft tab content */
-.subhead { font-size: 12.5px; font-weight: 600; color: var(--fg-muted); text-transform: uppercase; letter-spacing: .04em; margin: 18px 0 10px; }
-.subhead:first-child { margin-top: 0; }
-mini-table, .mini-table { width: 100%; border-collapse: collapse; margin-bottom: 4px; }
-.mini-table th { text-align: left; font-size: 11.5px; color: var(--fg-subtle); font-weight: 600; padding: 6px 10px; border-bottom: 1px solid var(--border); }
-.mini-table td { font-size: 12.5px; padding: 7px 10px; border-bottom: 1px solid var(--border); }
-.mini-table td.mono { font-family: var(--font-mono); }
-.img-grid { display: flex; gap: 8px; flex-wrap: wrap; }
-.img-ph { width: 64px; height: 64px; border-radius: var(--radius); background: var(--surface-2); border: 1px dashed var(--border-strong); display: flex; align-items: center; justify-content: center; color: var(--fg-subtle); }
-
-/* Validation list */
-.issue { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
-.issue:last-child { border-bottom: none; }
-.issue svg { flex-shrink: 0; margin-top: 2px; }
-.issue.error svg { color: var(--s-red); }
-.issue.warning svg { color: var(--s-amber); }
-.issue-field { font-family: var(--font-mono); font-size: 11.5px; color: var(--fg-subtle); }
-.hash-row { display: flex; justify-content: space-between; font-size: 12.5px; padding: 6px 0; border-bottom: 1px solid var(--border); }
-.hash-row:last-child { border-bottom: none; }
-.hash-row b { font-family: var(--font-mono); font-weight: 500; }
-
-/* Event timeline */
-.timeline { position: relative; padding-left: 22px; }
-.tl-item { position: relative; padding-bottom: 18px; }
-.tl-item:last-child { padding-bottom: 0; }
-.tl-item::before { content: ''; position: absolute; left: -22px; top: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-.tl-item::after { content: ''; position: absolute; left: -18.5px; top: 12px; width: 1px; height: calc(100% - 4px); background: var(--border); }
-.tl-item:last-child::after { display: none; }
-.tl-title { font-size: 13px; font-weight: 500; }
-.tl-title b { font-family: var(--font-mono); font-weight: 600; }
-.tl-time { font-size: 11.5px; color: var(--fg-subtle); margin-top: 2px; }
-
-/* Action bar */
-.action-bar { position: fixed; bottom: 0; left: 0; right: 0; background: var(--surface); border-top: 1px solid var(--border); box-shadow: 0 -4px 12px rgba(0,0,0,.04); z-index: 90; }
-.action-bar-inner { max-width: 1280px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.action-bar-hint { font-size: 12.5px; color: var(--fg-muted); }
-.action-bar-btns { display: flex; gap: 10px; flex-shrink: 0; }
+.img-slot-tag { font-family: var(--font-mono) !important; }
+.timeline-arrow { color: var(--fg-subtle); margin: 0 6px; }
 </style>
 </head>
 <body>
-<div class="topbar">
-  <span class="topbar-logo" onclick="location.href='index.html'">1688 自动上架控制台</span>
-  <span class="topbar-badge">静态预览 · 非真实数据</span>
-  <div class="topbar-spacer"></div>
-</div>
-<div class="container">
-  <div class="breadcrumb"><a href="index.html">任务列表</a> / <span id="bc-id"></span></div>
-  <div id="error-slot"></div>
-  <div class="head-card">
-    <div class="head-left">
-      <div>
-        <div class="head-id" id="head-id"></div>
-        <div class="head-meta">
-          <span>revision <b id="m-rev"></b></span>
-          <span>创建 <b id="m-created"></b></span>
-          <span>更新 <b id="m-updated"></b></span>
-        </div>
-      </div>
-      <div id="head-badge"></div>
-    </div>
-    <div class="head-right">
-      <button class="btn">刷新状态</button>
-    </div>
-  </div>
+<div id="app"></div>
 
-  <div class="card">
-    <div class="card-title">流水线进度</div>
-    <div class="stepper" id="stepper"></div>
-  </div>
-
-  <div class="wf-grid" id="wf-grid"></div>
-
-  <div class="card">
-    <div class="tabs" id="tabs"></div>
-    <div id="tab-panel"></div>
-  </div>
-</div>
-
-<div class="action-bar">
-  <div class="action-bar-inner">
-    <div class="action-bar-hint" id="action-hint"></div>
-    <div class="action-bar-btns">
-      <button class="btn" id="btn-assemble">组装草稿</button>
-      <button class="btn" id="btn-prepare">生成发布参数</button>
-      <button class="btn btn-primary" id="btn-publish">发布</button>
-    </div>
-  </div>
-</div>
-
-<script src="task.js"></script>
+<script src="vendor/vue.global.prod.js"></script>
+<script src="vendor/element-plus.js"></script>
+<script src="vendor/element-plus-icons.js"></script>
+<script src="sidebar.js"></script>
+<script src="task.app.js"></script>
 </body>
 </html>

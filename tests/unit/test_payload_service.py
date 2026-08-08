@@ -146,6 +146,405 @@ def test_build_payload_maps_uploaded_main_detail_and_sku_images() -> None:
     assert payload.data_body["global"]["systemParam"]["catId"] == 1001
 
 
+def test_build_payload_merges_multiple_detail_images_into_single_canvas() -> None:
+    """验证多张详情图合并进同一个 detailList 条目，而非各占一个 tab。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="JOB-1B",
+        category=DraftCategory(
+            category_id=1001, name="杯子", scene="popular", schema_hash="a" * 64
+        ),
+        selected_title="不锈钢保温杯",
+        images=DraftImages(
+            image_urls_id=["1", "1", "1"],
+            main_images=["https://source/main.jpg"],
+            detail_images=["https://source/detail1.jpg", "https://source/detail2.jpg"],
+            sku_images=[],
+        ),
+        confirmed=True,
+        created_at=now,
+        updated_at=now,
+    )
+    schema = NormalizedSchema(
+        category_id=1001,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=[],
+        components=[],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="a" * 64,
+    )
+    plan = UploadPlan(
+        job_id="JOB-1B",
+        entries=[
+            UploadPlanEntry(
+                role=ImageRole.MAIN,
+                position=0,
+                source_url="https://source/main.jpg",
+                sha256="a" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            ),
+            UploadPlanEntry(
+                role=ImageRole.DETAIL,
+                position=0,
+                source_url="https://source/detail1.jpg",
+                sha256="b" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            ),
+            UploadPlanEntry(
+                role=ImageRole.DETAIL,
+                position=1,
+                source_url="https://source/detail2.jpg",
+                sha256="c" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            ),
+        ],
+    )
+    references = {
+        "a" * 64: UploadedImageReference(
+            sha256="a" * 64, image_id="1", image_url="img/ibank/main.jpg"
+        ),
+        "b" * 64: UploadedImageReference(
+            sha256="b" * 64, image_id="2", image_url="img/ibank/detail1.jpg"
+        ),
+        "c" * 64: UploadedImageReference(
+            sha256="c" * 64, image_id="3", image_url="img/ibank/detail2.jpg"
+        ),
+    }
+
+    payload = build_publish_payload(draft, schema, plan, references)
+
+    detail_list = payload.data_body["formValues"]["description"]["detailList"]
+    assert len(detail_list) == 1
+    assert detail_list[0]["content"] == (
+        '<p><img src="https://cbu01.alicdn.com/img/ibank/detail1.jpg" /></p>'
+        '<p><img src="https://cbu01.alicdn.com/img/ibank/detail2.jpg" /></p>'
+    )
+
+
+def test_build_payload_submits_buyer_protection_service_codes_as_sps_code() -> None:
+    """买家保障服务码必须以 spsCode 数组形式写入 formValues.buyerProtection。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="JOB-1C",
+        category=DraftCategory(
+            category_id=1001, name="杯子", scene="popular", schema_hash="a" * 64
+        ),
+        selected_title="不锈钢保温杯",
+        images=DraftImages(
+            image_urls_id=["1", "0", "0"],
+            main_images=["https://source/main.jpg"],
+        ),
+        confirmed=True,
+        created_at=now,
+        updated_at=now,
+    )
+    schema = NormalizedSchema(
+        category_id=1001,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=[],
+        components=[],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="a" * 64,
+    )
+    plan = UploadPlan(
+        job_id="JOB-1C",
+        entries=[
+            UploadPlanEntry(
+                role=ImageRole.MAIN,
+                position=0,
+                source_url="https://source/main.jpg",
+                sha256="a" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            ),
+        ],
+    )
+    references = {
+        "a" * 64: UploadedImageReference(
+            sha256="a" * 64, image_id="1", image_url="img/ibank/main.jpg"
+        ),
+    }
+
+    payload = build_publish_payload(
+        draft, schema, plan, references, buyer_protection_service_codes=["czbz", "psbj"]
+    )
+
+    assert payload.data_body["formValues"]["buyerProtection"] == {"spsCode": ["czbz", "psbj"]}
+
+
+def test_build_payload_omits_buyer_protection_when_no_codes_selected() -> None:
+    """未选定任何买家保障服务时，不能提交空 buyerProtection 字段。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="JOB-1D",
+        category=DraftCategory(
+            category_id=1001, name="杯子", scene="popular", schema_hash="a" * 64
+        ),
+        selected_title="不锈钢保温杯",
+        images=DraftImages(
+            image_urls_id=["1", "0", "0"],
+            main_images=["https://source/main.jpg"],
+        ),
+        confirmed=True,
+        created_at=now,
+        updated_at=now,
+    )
+    schema = NormalizedSchema(
+        category_id=1001,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=[],
+        components=[],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="a" * 64,
+    )
+    plan = UploadPlan(
+        job_id="JOB-1D",
+        entries=[
+            UploadPlanEntry(
+                role=ImageRole.MAIN,
+                position=0,
+                source_url="https://source/main.jpg",
+                sha256="a" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            ),
+        ],
+    )
+    references = {
+        "a" * 64: UploadedImageReference(
+            sha256="a" * 64, image_id="1", image_url="img/ibank/main.jpg"
+        ),
+    }
+
+    payload = build_publish_payload(draft, schema, plan, references)
+
+    assert "buyerProtection" not in payload.data_body["formValues"]
+
+
+def test_build_payload_submits_primary_video_when_main_video_id_provided() -> None:
+    """主图视频 ID 就位时必须写入 formValues.primaryVideo。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="JOB-1E",
+        category=DraftCategory(
+            category_id=1001, name="杯子", scene="popular", schema_hash="a" * 64
+        ),
+        selected_title="不锈钢保温杯",
+        images=DraftImages(
+            image_urls_id=["1", "0", "0"],
+            main_images=["https://source/main.jpg"],
+        ),
+        confirmed=True,
+        created_at=now,
+        updated_at=now,
+    )
+    schema = NormalizedSchema(
+        category_id=1001,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=[],
+        components=[],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="a" * 64,
+    )
+    plan = UploadPlan(
+        job_id="JOB-1E",
+        entries=[
+            UploadPlanEntry(
+                role=ImageRole.MAIN,
+                position=0,
+                source_url="https://source/main.jpg",
+                sha256="a" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            ),
+        ],
+    )
+    references = {
+        "a" * 64: UploadedImageReference(
+            sha256="a" * 64, image_id="1", image_url="img/ibank/main.jpg"
+        ),
+    }
+
+    payload = build_publish_payload(draft, schema, plan, references, main_video_id=88888)
+
+    assert payload.data_body["formValues"]["primaryVideo"] == {
+        "mainVideoId": "88888",
+        "introVideoId": "",
+    }
+
+
+def test_build_payload_omits_primary_video_when_main_video_id_absent() -> None:
+    """未提供视频 ID 时不能提交空的 primaryVideo 字段。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="JOB-1F",
+        category=DraftCategory(
+            category_id=1001, name="杯子", scene="popular", schema_hash="a" * 64
+        ),
+        selected_title="不锈钢保温杯",
+        images=DraftImages(
+            image_urls_id=["1", "0", "0"],
+            main_images=["https://source/main.jpg"],
+        ),
+        confirmed=True,
+        created_at=now,
+        updated_at=now,
+    )
+    schema = NormalizedSchema(
+        category_id=1001,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=[],
+        components=[],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="a" * 64,
+    )
+    plan = UploadPlan(
+        job_id="JOB-1F",
+        entries=[
+            UploadPlanEntry(
+                role=ImageRole.MAIN,
+                position=0,
+                source_url="https://source/main.jpg",
+                sha256="a" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            ),
+        ],
+    )
+    references = {
+        "a" * 64: UploadedImageReference(
+            sha256="a" * 64, image_id="1", image_url="img/ibank/main.jpg"
+        ),
+    }
+
+    payload = build_publish_payload(draft, schema, plan, references)
+
+    assert "primaryVideo" not in payload.data_body["formValues"]
+
+
+def test_build_payload_submits_intro_video_when_intro_video_id_provided() -> None:
+    """介绍视频 ID 就位时必须写入 formValues.primaryVideo.introVideoId。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="JOB-1G",
+        category=DraftCategory(
+            category_id=1001, name="杯子", scene="popular", schema_hash="a" * 64
+        ),
+        selected_title="不锈钢保温杯",
+        images=DraftImages(
+            image_urls_id=["1", "0", "0"],
+            main_images=["https://source/main.jpg"],
+        ),
+        confirmed=True,
+        created_at=now,
+        updated_at=now,
+    )
+    schema = NormalizedSchema(
+        category_id=1001,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=[],
+        components=[],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="a" * 64,
+    )
+    plan = UploadPlan(
+        job_id="JOB-1G",
+        entries=[
+            UploadPlanEntry(
+                role=ImageRole.MAIN,
+                position=0,
+                source_url="https://source/main.jpg",
+                sha256="a" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            ),
+        ],
+    )
+    references = {
+        "a" * 64: UploadedImageReference(
+            sha256="a" * 64, image_id="1", image_url="img/ibank/main.jpg"
+        ),
+    }
+
+    payload = build_publish_payload(draft, schema, plan, references, intro_video_id=99999)
+
+    assert payload.data_body["formValues"]["primaryVideo"] == {
+        "mainVideoId": "",
+        "introVideoId": "99999",
+    }
+
+
+def test_build_payload_submits_both_main_and_intro_video_ids() -> None:
+    """主图视频和介绍视频 ID 都提供时必须同时写入 primaryVideo。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="JOB-1H",
+        category=DraftCategory(
+            category_id=1001, name="杯子", scene="popular", schema_hash="a" * 64
+        ),
+        selected_title="不锈钢保温杯",
+        images=DraftImages(
+            image_urls_id=["1", "0", "0"],
+            main_images=["https://source/main.jpg"],
+        ),
+        confirmed=True,
+        created_at=now,
+        updated_at=now,
+    )
+    schema = NormalizedSchema(
+        category_id=1001,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=[],
+        components=[],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="a" * 64,
+    )
+    plan = UploadPlan(
+        job_id="JOB-1H",
+        entries=[
+            UploadPlanEntry(
+                role=ImageRole.MAIN,
+                position=0,
+                source_url="https://source/main.jpg",
+                sha256="a" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            ),
+        ],
+    )
+    references = {
+        "a" * 64: UploadedImageReference(
+            sha256="a" * 64, image_id="1", image_url="img/ibank/main.jpg"
+        ),
+    }
+
+    payload = build_publish_payload(
+        draft, schema, plan, references, main_video_id=88888, intro_video_id=99999
+    )
+
+    assert payload.data_body["formValues"]["primaryVideo"] == {
+        "mainVideoId": "88888",
+        "introVideoId": "99999",
+    }
+
+
 def test_build_payload_maps_live_schema_terms_and_checkbox_values() -> None:
     """验证交易/物流中文填写项按实时 Schema 转成发布接口字段。"""
     now = datetime.now(UTC)

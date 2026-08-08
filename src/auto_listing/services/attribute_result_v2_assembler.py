@@ -48,7 +48,7 @@ def assemble_attribute_result_v2(
         for sku in attribute_result.sku_table
     ]
     skus, sale_properties = _bind_sku_images(skus, sale_properties, image_groups)
-    trade, logistics = _build_dynamic_values(attribute_result, operations_profile, schema)
+    trade, logistics = _build_dynamic_values(attribute_result, operations_profile)
     return create_product_draft(
         job_id,
         DraftCategory(
@@ -282,6 +282,7 @@ def _build_pricing(
 
 
 def _find_sale_value(prop: DraftSaleProperty, text: str) -> DraftSaleValue | None:
+    """按文本匹配销售属性的可选值，找不到时返回空。"""
     return next((item for item in prop.values if item.text == text), None)
 
 
@@ -371,9 +372,8 @@ def _specification_price(
 def _build_dynamic_values(
     result: AttributeWorkflowOutputV2,
     operations: EffectiveOperationsProfile,
-    schema: NormalizedSchema,
 ) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
-    """物流组件从属性输出读取，仅注入运费模板 ID/名称。账号级服务从 schema 读取。"""
+    """物流组件从属性输出读取，仅注入运费模板 ID/名称。"""
     trade = dict(result.component_values)
     send_address: JsonValue = result.component_values.get("cbuSendAddress", {})
     freight_base = dict(result.component_values.get("freight") or {})  # type: ignore[arg-type]
@@ -385,28 +385,7 @@ def _build_dynamic_values(
     for key in logistics:
         trade.pop(key, None)
 
-    # 从 schema 提取账号级服务标志（买家保障等）
-    _add_account_services(trade, schema)
-
     return trade, logistics
-
-
-def _add_account_services(
-    trade: dict[str, JsonValue],
-    schema: NormalizedSchema,
-) -> None:
-    """从 schema 提取账号级服务标志并添加到 trade。仅在 AI 未输出时补充。"""
-    if "buyerProtection" in trade:
-        return
-    buyer_protection = next((c for c in schema.components if c.component_id == "buyerProtection"), None)
-    if buyer_protection is None or buyer_protection.rules.get("hasProtect") is not True:
-        return
-    value: dict[str, object] = {"hasProtect": True}
-    if buyer_protection.rules.get("stockOffer") is True:
-        value["stockOffer"] = True
-    if buyer_protection.rules.get("processOffer") is True:
-        value["processOffer"] = True
-    trade["buyerProtection"] = value
 
 
 def _bind_sku_images(

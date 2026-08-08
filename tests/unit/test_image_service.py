@@ -12,12 +12,8 @@ from auto_listing.services.image_service import build_coze_parameters, parse_ima
 def _image_input() -> ImageWorkflowInput:
     """创建覆盖 Coze 正式字段的图片输入。"""
     return ImageWorkflowInput(
-        category="保温杯",
         main_image=["input/main-1.jpg"],
-        detail_image=["input/detail-1.jpg"],
         parameters="容量500ml，银色",
-        comimage=["input/product-1.jpg"],
-        sku_info=["input/sku-1.jpg"],
         platform="1688",
         Product_Name="不锈钢保温杯",
         filename="cup-001",
@@ -28,12 +24,8 @@ def _image_input() -> ImageWorkflowInput:
 def test_build_coze_parameters_keeps_formal_field_names() -> None:
     """Coze 开始节点字段名必须保持完全兼容。"""
     assert build_coze_parameters(_image_input()) == {
-        "category": "保温杯",
         "main_image": ["input/main-1.jpg"],
-        "detail_image": ["input/detail-1.jpg"],
         "parameters": "容量500ml，银色",
-        "comimage": ["input/product-1.jpg"],
-        "sku_info": ["input/sku-1.jpg"],
         "platform": "1688",
         "Product_Name": "不锈钢保温杯",
         "filename": "cup-001",

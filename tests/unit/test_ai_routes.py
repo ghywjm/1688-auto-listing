@@ -76,10 +76,7 @@ def test_legacy_ai_workflow_paths_remain_callable(tmp_path: Path) -> None:
         "task_type": "generate",
     }
     image_body = {
-        "category": "杯子",
         "main_image": ["input/main.jpg"],
-        "detail_image": ["input/detail.jpg"],
-        "comimage": ["input/common.jpg"],
         "Product_Name": "保温杯",
         "filename": "cup-1",
         "moban": "input/template.jpg",

@@ -13,6 +13,7 @@ from auto_listing.application.contracts import (
     AttributeWorkflowOutputV1,
 )
 from auto_listing.domain.ai_workflows import ImageGroups, RemoteRunResult, TitleResult
+from auto_listing.domain.buyer_protection import PtsTagQueryResult
 from auto_listing.domain.draft import DraftImages, ProductDraft
 from auto_listing.domain.marketplace import NormalizedSchema
 from auto_listing.domain.payload import (
@@ -23,6 +24,7 @@ from auto_listing.domain.payload import (
     UploadedImageReference,
 )
 from auto_listing.domain.task import ListingTask, TaskStateEvent
+from auto_listing.domain.video import VideoCenterGetResult
 
 
 class DraftReaderRepository(Protocol):
@@ -172,6 +174,28 @@ class SchemaAlbumGateway(Protocol):
         """获取运费模板。"""
         ...
 
+    def query_pts_tags(
+        self,
+        sub_category_id: int,
+        offer_id: int | None = None,
+    ) -> PtsTagQueryResult:
+        """查询账号在该类目下已开通的买家保障服务。"""
+        ...
+
+    def upload_video(
+        self,
+        file_name: str,
+        *,
+        file_url: str | None = None,
+        file_data: bytes | None = None,
+    ) -> int:
+        """上传主图视频并返回视频 ID。"""
+        ...
+
+    def get_video(self, video_id: int) -> VideoCenterGetResult:
+        """查询视频转码状态和播放地址。"""
+        ...
+
 
 class PublisherGateway(Protocol):
     """声明正式发布商品所需的唯一远程写能力。"""
@@ -316,8 +340,11 @@ class ListingMapper(Protocol):
         upload_plan: UploadPlan,
         references: Mapping[str, UploadedImageReference],
         raw_schema: Mapping[str, object] | None = None,
+        buyer_protection_service_codes: list[str] | None = None,
+        main_video_id: int | None = None,
+        intro_video_id: int | None = None,
     ) -> PublishPayload:
-        """把已验证草稿和相册引用映射为发布参数。"""
+        """把已验证草稿、相册引用、买家保障服务码、主图视频和介绍视频 ID 映射为发布参数。"""
         ...
 
 
@@ -348,3 +375,25 @@ class ImageWorkspace(Protocol):
 
 
 ImageWorkspaceFactory = Callable[[], ImageWorkspace]
+
+
+class IntelligentDetailGateway(Protocol):
+    """声明智能详情页相关的1688 API端口。"""
+
+    def generate_recognise_id(self, outer_biz_id: str) -> dict[str, str]:
+        """生成智能详情页唯一识别号。
+
+        Returns:
+            {"recogniseId": "...", "outerBizId": "..."}
+        """
+        ...
+
+    def get_intelligent_editor_url(
+        self, recognise_id: str, page_id: str | None = None
+    ) -> str:
+        """获取智能详情页编辑器URL。
+
+        Returns:
+            编辑器URL字符串
+        """
+        ...

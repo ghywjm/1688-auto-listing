@@ -63,8 +63,8 @@ def test_attribute_task_input_is_versioned_and_rejects_unknown_fields() -> None:
             "sku_code",
         ),
         (
-            lambda raw: raw["sku_table"][0].__setitem__("weight", 0),
-            "greater_than",
+            lambda raw: raw["sku_table"][0].__setitem__("weight", -1),
+            "greater_than_equal",
         ),
         (
             lambda raw: raw.__setitem__("unexpected", True),

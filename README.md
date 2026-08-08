@@ -4,6 +4,7 @@
 cd /Users/bln/自动上架/1688-auto-listing
   auto-listing serve
 
+pkill -f "auto_listing.app serve"
 
 
 本项目并行调用百炼标题应用、Coze 图片工作流和百炼属性应用，在三路结果全部完成后读取

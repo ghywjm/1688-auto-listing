@@ -86,9 +86,6 @@ class FakeAiWorkflow:
         value, manifest = prepare()
         paths = [
             *(Path(item) for item in value.main_image),
-            *(Path(item) for item in value.detail_image),
-            *(Path(item) for item in value.comimage),
-            *(Path(item) for item in value.sku_info),
             Path(value.moban),
         ]
         self.image_content_hashes.append(
@@ -140,7 +137,6 @@ def _write_workflow_file(root: Path) -> None:
                 },
                 "images": {
                     "Product_Name": "保温杯",
-                    "category": "杯子",
                 },
                 "shuxing": {
                     "product_name": "按动橡皮擦",
@@ -221,21 +217,14 @@ def test_submit_images_discovers_directories_and_uses_request_snapshot(
     assert task_id == "JOB-1"
     remote_paths = [
         *(Path(item) for item in remote.main_image),
-        *(Path(item) for item in remote.detail_image),
-        *(Path(item) for item in remote.comimage),
-        *(Path(item) for item in remote.sku_info),
         Path(remote.moban),
     ]
     assert all(not path.is_relative_to(product_root) for path in remote_paths)
     assert all(not path.exists() for path in remote_paths)
     assert snapshot.input_ref == request.input_ref
     assert snapshot.product_name == "保温杯"
-    assert snapshot.category == "杯子"
     assert snapshot.filename == ""
     assert [item.relative_path for item in manifest.files] == [
-        "main/main.png",
-        "detail_image/detail.png",
-        "comimage/common.png",
         "sku/sku.png",
         "moban/template.png",
     ]
@@ -302,9 +291,6 @@ def test_submit_images_releases_private_copies_when_upload_fails(
     remote = target.image_calls[0][1]
     remote_paths = [
         *(Path(item) for item in remote.main_image),
-        *(Path(item) for item in remote.detail_image),
-        *(Path(item) for item in remote.comimage),
-        *(Path(item) for item in remote.sku_info),
         Path(remote.moban),
     ]
     assert all(not path.exists() for path in remote_paths)

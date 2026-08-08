@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from auto_listing.adapters.alibaba_listing_mapper import AlibabaListingMapper
+from auto_listing.domain.buyer_protection import PtsTagQueryResult
 from auto_listing.domain.draft import DraftCategory, DraftImages, DraftSku, ProductDraft
 from auto_listing.domain.errors import PayloadValidationError
 from auto_listing.domain.payload import (
@@ -77,6 +78,31 @@ class FakeAlbumClient:
     def upload_photo(self, album_name: str, file_name: str, image_bytes: bytes) -> tuple[str, str]:
         """返回固定相册图片 ID 和发布可用 URL。"""
         return "1", "img/ibank/main.jpg"
+
+
+class BuyerProtectionAlbumClient(FakeAlbumClient):
+    """在相册能力之外附带买家保障服务查询。"""
+
+    def query_pts_tags(self, sub_category_id: int, offer_id: int | None = None) -> PtsTagQueryResult:
+        """返回一个多选分组账号已开通两项服务的查询结果。"""
+        return PtsTagQueryResult.model_validate(
+            {
+                "ptsTagModels": [],
+                "ptsTagGroups": [
+                    {
+                        "groupServiceCode": "ZLBZ",
+                        "groupName": "品质服务",
+                        "required": False,
+                        "isMulti": True,
+                        "tagMode": "multi",
+                        "tagModels": [
+                            {"serviceCode": "czbz", "serviceName": "材质保障", "status": "OPEN"},
+                            {"serviceCode": "psbj", "serviceName": "破损包赔", "status": "CLOSE"},
+                        ],
+                    }
+                ],
+            }
+        )
 
 
 class DynamicSchemaClient(FakeAlbumClient):
@@ -166,6 +192,52 @@ def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path:
     assert manifest.schema_hash == "a" * 64
     assert manifest.payload_sha256 == compute_payload_sha256(payload)
     assert list(tmp_path.glob("auto-listing-images-*")) == []
+
+
+def test_prepare_submits_buyer_protection_codes_when_gateway_supports_query(
+    tmp_path: Path,
+) -> None:
+    """网关支持买家保障查询时，必须选定服务码并写入发布参数和产物。"""
+    tasks = _draft_ready_repository(tmp_path)
+    artifacts = ArtifactStore(tmp_path)
+    artifacts.write_json(
+        "JOB-1",
+        "schema.normalized.json",
+        {
+            "category_id": 1001,
+            "scene": "popular",
+            "context_path": "/popular",
+            "active_component_ids": [],
+            "components": [],
+            "item_properties": [],
+            "sale_properties": [],
+            "schema_hash": "a" * 64,
+        },
+    )
+    http_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, content=b"image", headers={"content-type": "image/jpeg"})
+        )
+    )
+    workflow = PayloadWorkflow(
+        tasks,
+        FakeDraftReader(),
+        artifacts,
+        UploadStore(tmp_path),
+        UploadEventStore(tmp_path),
+        AlibabaListingMapper(),
+        lambda: TemporaryImageWorkspace(http_client, base_directory=tmp_path),
+        BuyerProtectionAlbumClient(),
+        http_client,
+        "自动上架",
+    )
+
+    payload = workflow.prepare("JOB-1")
+
+    assert payload.data_body["formValues"]["buyerProtection"] == {"spsCode": ["czbz"]}
+    selected = artifacts.read_json("JOB-1", "buyer_protection/selected_service_codes.json")
+    assert selected == {"service_codes": ["czbz"]}
+    assert artifacts.exists("JOB-1", "buyer_protection/query_result.json")
 
 
 def test_prepare_uses_current_values_to_refresh_sub_schema(tmp_path: Path) -> None:
@@ -350,3 +422,224 @@ def test_quantity_prepare_uses_asset_bound_schema_and_manifest(tmp_path: Path) -
     final_schema = artifacts.read_json("JOB-1", "schema/final.normalized.json")
     assert manifest.schema_hash == final_schema["schema_hash"]
     assert payload.data_body["formValues"]["quotationType"] == {"value": 2}
+
+
+class VideoDraftReader(FakeDraftReader):
+    """在既有最小草稿基础上附带主图视频来源。"""
+
+    def __init__(
+        self,
+        *,
+        main_video_url: str | None = None,
+        main_video_local_path: str | None = None,
+    ) -> None:
+        """保存草稿要使用的视频来源配置。"""
+        self._main_video_url = main_video_url
+        self._main_video_local_path = main_video_local_path
+
+    def load(self, job_id: str) -> ProductDraft:
+        """返回附带视频来源的内部草稿。"""
+        from auto_listing.domain.draft import DraftVideos
+
+        draft = super().load(job_id)
+        return draft.model_copy(
+            update={
+                "videos": DraftVideos(
+                    main_video_url=self._main_video_url,
+                    main_video_local_path=self._main_video_local_path,
+                )
+            }
+        )
+
+
+class VideoAlbumClient(FakeAlbumClient):
+    """在相册能力之外附带可配置的视频上传与查询结果。"""
+
+    def __init__(self, *, video_id: int = 88888, ready: bool = True) -> None:
+        """保存固定 videoId 和是否已完成转码。"""
+        self.video_id = video_id
+        self.ready = ready
+        self.upload_calls: list[dict[str, object]] = []
+        self.get_calls: list[int] = []
+
+    def upload_video(
+        self,
+        file_name: str,
+        *,
+        file_url: str | None = None,
+        file_data: bytes | None = None,
+    ) -> int:
+        """记录上传参数并返回固定 videoId。"""
+        self.upload_calls.append(
+            {"file_name": file_name, "file_url": file_url, "file_data": file_data}
+        )
+        return self.video_id
+
+    def get_video(self, video_id: int) -> object:
+        """记录查询请求并返回配置好的转码状态。"""
+        from auto_listing.domain.video import VideoCenterGetResult
+
+        self.get_calls.append(video_id)
+        return VideoCenterGetResult.model_validate(
+            {
+                "videoId": video_id,
+                "address": "https://cdn.example.com/main.mp4" if self.ready else "",
+            }
+        )
+
+
+def _minimal_normalized_schema(artifacts: ArtifactStore, job_id: str) -> None:
+    """写入视频测试共用的最小规范化 Schema 产物。"""
+    artifacts.write_json(
+        job_id,
+        "schema.normalized.json",
+        {
+            "category_id": 1001,
+            "scene": "popular",
+            "context_path": "/popular",
+            "active_component_ids": [],
+            "components": [],
+            "item_properties": [],
+            "sale_properties": [],
+            "schema_hash": "a" * 64,
+        },
+    )
+
+
+def test_prepare_uploads_video_by_url_and_submits_video_id(tmp_path: Path) -> None:
+    """草稿配置了视频 URL 时必须上传、等待转码并把 videoId 写入 formValues。"""
+    tasks = _draft_ready_repository(tmp_path)
+    artifacts = ArtifactStore(tmp_path)
+    _minimal_normalized_schema(artifacts, "JOB-1")
+    http_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, content=b"image", headers={"content-type": "image/jpeg"})
+        )
+    )
+    client = VideoAlbumClient()
+    workflow = PayloadWorkflow(
+        tasks,
+        VideoDraftReader(main_video_url="https://example.com/main.mp4"),
+        artifacts,
+        UploadStore(tmp_path),
+        UploadEventStore(tmp_path),
+        AlibabaListingMapper(),
+        lambda: TemporaryImageWorkspace(http_client, base_directory=tmp_path),
+        client,
+        http_client,
+        "自动上架",
+    )
+
+    payload = workflow.prepare("JOB-1")
+
+    assert client.upload_calls == [
+        {"file_name": "main_video.mp4", "file_url": "https://example.com/main.mp4", "file_data": None}
+    ]
+    assert payload.data_body["formValues"]["primaryVideo"] == {
+        "mainVideoId": "88888",
+        "introVideoId": "",
+    }
+    cached = artifacts.read_json("JOB-1", "video/main_video_id.json")
+    assert cached["video_id"] == 88888
+    assert cached["status"] == "ready"
+    assert "uploaded_at" in cached
+
+
+def test_prepare_reuses_cached_video_id_on_retry(tmp_path: Path) -> None:
+    """已缓存的 videoId 在重试时不能触发重复上传。"""
+    tasks = _draft_ready_repository(tmp_path)
+    artifacts = ArtifactStore(tmp_path)
+    _minimal_normalized_schema(artifacts, "JOB-1")
+    artifacts.write_json("JOB-1", "video/main_video_id.json", {"video_id": 555})
+    http_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, content=b"image", headers={"content-type": "image/jpeg"})
+        )
+    )
+    client = VideoAlbumClient(video_id=555)
+    workflow = PayloadWorkflow(
+        tasks,
+        VideoDraftReader(main_video_url="https://example.com/main.mp4"),
+        artifacts,
+        UploadStore(tmp_path),
+        UploadEventStore(tmp_path),
+        AlibabaListingMapper(),
+        lambda: TemporaryImageWorkspace(http_client, base_directory=tmp_path),
+        client,
+        http_client,
+        "自动上架",
+    )
+
+    workflow.prepare("JOB-1")
+
+    assert client.upload_calls == []
+    assert client.get_calls == [555]
+
+
+def test_prepare_raises_when_video_not_ready_and_stays_asset_preparing(tmp_path: Path) -> None:
+    """转码未完成必须阻断发布参数生成并保留 ASSET_PREPARING 供重试。"""
+    tasks = _draft_ready_repository(tmp_path)
+    artifacts = ArtifactStore(tmp_path)
+    _minimal_normalized_schema(artifacts, "JOB-1")
+    http_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, content=b"image", headers={"content-type": "image/jpeg"})
+        )
+    )
+    client = VideoAlbumClient(ready=False)
+    workflow = PayloadWorkflow(
+        tasks,
+        VideoDraftReader(main_video_url="https://example.com/main.mp4"),
+        artifacts,
+        UploadStore(tmp_path),
+        UploadEventStore(tmp_path),
+        AlibabaListingMapper(),
+        lambda: TemporaryImageWorkspace(http_client, base_directory=tmp_path),
+        client,
+        http_client,
+        "自动上架",
+    )
+
+    with pytest.raises(PayloadValidationError, match="转码"):
+        workflow.prepare("JOB-1")
+
+    assert tasks.load("JOB-1").state is TaskState.ASSET_PREPARING
+    assert tasks.load("JOB-1").last_error is not None
+
+
+def test_prepare_uploads_local_video_using_input_resolver(tmp_path: Path) -> None:
+    """草稿配置本地相对路径时必须经 InputDirectoryResolver 校验后再上传。"""
+    input_root = tmp_path / "inputs"
+    video_path = input_root / "videos" / "main.mp4"
+    video_path.parent.mkdir(parents=True)
+    video_path.write_bytes(b"video-bytes")
+
+    tasks = _draft_ready_repository(tmp_path)
+    artifacts = ArtifactStore(tmp_path)
+    _minimal_normalized_schema(artifacts, "JOB-1")
+    http_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, content=b"image", headers={"content-type": "image/jpeg"})
+        )
+    )
+    client = VideoAlbumClient()
+    workflow = PayloadWorkflow(
+        tasks,
+        VideoDraftReader(main_video_local_path="videos/main.mp4"),
+        artifacts,
+        UploadStore(tmp_path),
+        UploadEventStore(tmp_path),
+        AlibabaListingMapper(),
+        lambda: TemporaryImageWorkspace(http_client, base_directory=tmp_path),
+        client,
+        http_client,
+        "自动上架",
+        input_root=input_root,
+    )
+
+    workflow.prepare("JOB-1")
+
+    assert len(client.upload_calls) == 1
+    assert client.upload_calls[0]["file_name"] == "main.mp4"
+    assert client.upload_calls[0]["file_data"] == b"video-bytes"
+    assert client.upload_calls[0]["file_url"] is None
