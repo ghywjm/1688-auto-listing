@@ -49,7 +49,7 @@ const AppSidebar = {
           <el-icon><Picture /></el-icon> 图片优化
           <span v-if="PENDING_IMAGE_REVIEW_COUNT" class="sidebar-nav-badge">{{ PENDING_IMAGE_REVIEW_COUNT }}</span>
         </div>
-        <div class="sidebar-nav-item" style="opacity:.45;cursor:not-allowed">
+        <div class="sidebar-nav-item" :class="{active: active==='operations-config'}" @click="go('operations-config.html')">
           <el-icon><Setting /></el-icon> 运营配置
         </div>
       </div>

@@ -283,15 +283,20 @@ def build_intelligent_detail_workflow(
 def build_image_optimization_workflow(
     settings: Settings,
     task_repository: SQLiteTaskRepository,
+    coze_client: CozeAsyncClient | None = None,
 ) -> object:
     """装配图片审核优化工作流。"""
     from auto_listing.orchestration.image_optimization_workflow import ImageOptimizationWorkflow
     from auto_listing.services.image_optimization_service import ImageOptimizationService
+    from pathlib import Path
 
     return ImageOptimizationWorkflow(
         task_repository,
         DraftStore(settings.resolved_output_dir),
         ImageOptimizationService(),
+        coze_client=coze_client,
+        coze_workflow_id=_secret_value(settings.coze_image_workflow_id) if hasattr(settings, 'coze_image_workflow_id') else "",
+        output_dir=Path(settings.resolved_output_dir),
     )
 
 
@@ -344,6 +349,10 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             task_repository,
             http_client,
         )
+
+        # 提取 Coze 客户端用于图片优化工作流
+        coze_client = ai_workflow.coze_client if ai_workflow else None
+
         category_service = CategoryService(alibaba_client) if alibaba_client else None
         app = create_app(
             task_repository=task_repository,
@@ -370,6 +379,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             image_optimization_workflow=build_image_optimization_workflow(
                 settings,
                 task_repository,
+                coze_client,
             ),
             payload_workflow=build_payload_workflow(
                 settings,

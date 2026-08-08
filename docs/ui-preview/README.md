@@ -14,6 +14,8 @@ docs/ui-preview/
 ├── task.app.js
 ├── image-review.html       # 图片审核页
 ├── image-review.app.js
+├── operations-config.html  # 运营配置管理页
+├── operations-config.app.js
 ├── sidebar.js              # 共享侧边栏组件
 ├── vendor/                 # 本地依赖
 │   ├── vue.global.prod.js
@@ -113,6 +115,39 @@ open index.html
 - 生成 JSON payload，包含所有标记的槽位
 - 后端会重新运行图片工作流，只生成标记的槽位
 - 自动重新组装草稿
+
+### 4. 运营配置管理页 (operations-config.html)
+
+**功能概述：**
+在线管理物流模板和数量报价配置，支持表格编辑和Excel批量导入导出。
+
+**物流配置表格：**
+- 款式编码
+- 运费模板名称
+- 支持新增、删除行
+
+**数量报价表格：**
+- 款式编码
+- 起订量
+- 单价（元）
+- 支持新增、删除行
+- 自动校验：同款式起订量增加时单价应递减
+
+**操作功能：**
+- 💾 保存配置：校验后写入 `config/operations.xlsx`
+- 📥 下载Excel：下载当前配置文件模板
+- 📤 上传Excel：批量导入运营配置
+
+**数据校验：**
+- 款式编码、模板名称不能为空
+- 起订量、单价必须大于0
+- 同款式的报价阶梯必须单价递减
+
+**后端API对接：**
+- `GET /api/v2/operations-config` - 读取配置
+- `PUT /api/v2/operations-config` - 保存配置
+- `POST /api/v2/operations-config/upload` - 上传Excel
+- `GET /api/v2/operations-config/download` - 下载Excel
 
 ## 🔄 完整的后端流程
 
@@ -218,10 +253,11 @@ CREATED
 
 ## ✅ 已完成的功能
 
-- [x] 4 个页面完整实现
+- [x] 5 个页面完整实现
 - [x] 表单字段对齐后端真实结构
 - [x] 6 步流程动画演示
 - [x] 图片按槽位审核与标记
+- [x] 运营配置在线编辑和Excel上传下载
 - [x] 状态机正确流转
 - [x] 侧边栏导航
 - [x] 发布确认对话框

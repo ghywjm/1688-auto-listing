@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Protocol, Self
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel, Field, model_validator
 
 from auto_listing.application.ports import TaskRepository
@@ -520,6 +520,49 @@ def create_task_v2_router() -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except DraftNotFoundError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post(
+        "/tasks/{task_id}/images/upload-reference",
+        response_model=dict[str, str],
+    )
+    async def upload_reference_image(
+        task_id: str,
+        file: UploadFile,
+        request: Request,
+    ) -> dict[str, str]:
+        """上传图片优化的参考图到临时目录。"""
+        from pathlib import Path
+        import uuid
+
+        try:
+            # 验证任务存在
+            _task_repository(request).load(task_id)
+
+            # 创建临时目录
+            settings = request.app.state.settings
+            if settings is None:
+                raise HTTPException(status_code=503, detail="服务配置未初始化")
+
+            temp_dir = Path(settings.resolved_output_dir) / task_id / "temp_references"
+            temp_dir.mkdir(parents=True, exist_ok=True)
+
+            # 生成唯一文件名
+            file_ext = Path(file.filename or "image.jpg").suffix
+            unique_filename = f"{uuid.uuid4().hex}{file_ext}"
+            file_path = temp_dir / unique_filename
+
+            # 保存文件
+            content = await file.read()
+            with file_path.open("wb") as f:
+                f.write(content)
+
+            # 返回相对路径（可以被后续流程访问）
+            relative_path = f"{task_id}/temp_references/{unique_filename}"
+            return {"url": relative_path, "filename": unique_filename}
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"文件上传失败: {str(exc)}") from exc
 
     @router.post(
         "/tasks/{task_id}/prepare-payload",
