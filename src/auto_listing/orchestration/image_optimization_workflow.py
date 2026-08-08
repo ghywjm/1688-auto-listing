@@ -1,10 +1,13 @@
 """编排图片人工审核和优化的工作流。"""
 
+import time
 from pathlib import Path
 
 from auto_listing.adapters.coze_client import CozeAsyncClient
 from auto_listing.application.ports import DraftRepository, TaskRepository
+from auto_listing.domain.ai_workflows import RemoteRunStatus
 from auto_listing.domain.draft import ImageOptimizationTarget, ProductDraft
+from auto_listing.domain.errors import ExternalWorkflowError
 from auto_listing.services.image_optimization_service import ImageOptimizationService
 
 
@@ -19,6 +22,8 @@ class ImageOptimizationWorkflow:
         coze_client: CozeAsyncClient | None = None,
         coze_workflow_id: str = "",
         output_dir: Path | None = None,
+        poll_interval: int = 15,
+        max_poll_time: int = 600,
     ) -> None:
         """保存任务、草稿仓储和优化服务。"""
         self._task_repository = task_repository
@@ -27,6 +32,8 @@ class ImageOptimizationWorkflow:
         self._coze_client = coze_client
         self._coze_workflow_id = coze_workflow_id
         self._output_dir = output_dir
+        self._poll_interval = poll_interval
+        self._max_poll_time = max_poll_time
 
     def submit_optimization(
         self,
@@ -96,12 +103,8 @@ class ImageOptimizationWorkflow:
             })
 
         # 调用 Coze 图片工作流（优化模式）
-        # 注意：这里需要等待工作流完成，可能需要轮询
-        # 暂时先提交，后续需要实现轮询逻辑
         parameters = {
-            "job_id": draft.job_id,
             "optimization_items": optimization_items,
-            # TODO: 可能还需要传递其他上下文参数
         }
 
         # 上传本地图片文件（如果有）
@@ -110,8 +113,65 @@ class ImageOptimizationWorkflow:
         # 提交工作流
         run_result = self._coze_client.submit(self._coze_workflow_id, parameters)
 
-        # TODO: 实现轮询等待工作流完成
-        # TODO: 解析返回结果，按槽位名回填新图片
-        # 这里暂时返回未修改的草稿，后续完善
+        # 轮询等待工作流完成
+        elapsed_time = 0
+        while elapsed_time < self._max_poll_time:
+            time.sleep(self._poll_interval)
+            elapsed_time += self._poll_interval
 
-        return draft
+            status_result = self._coze_client.retrieve(
+                self._coze_workflow_id,
+                run_result.remote_id,
+            )
+
+            if status_result.status == RemoteRunStatus.COMPLETED:
+                # 解析返回结果
+                new_image_urls = self._parse_optimization_result(status_result.raw_response)
+
+                # 按顺序回填新图片
+                updated = draft
+                for target, new_url in zip(targets, new_image_urls):
+                    updated = self._service.update_image_by_slot(updated, target.slot, new_url)
+
+                return updated
+
+            elif status_result.status == RemoteRunStatus.FAILED:
+                raise ExternalWorkflowError(
+                    f"Coze 图片优化工作流执行失败: {status_result.raw_response.get('error', '未知错误')}"
+                )
+
+            # 继续轮询
+
+        # 超时
+        raise ExternalWorkflowError(
+            f"Coze 图片优化工作流超时（{self._max_poll_time}秒），execute_id: {run_result.remote_id}"
+        )
+
+    def _parse_optimization_result(self, raw_response: dict[str, object]) -> list[str]:
+        """解析 Coze 工作流返回结果，提取优化后的图片 URL 列表。"""
+        # 根据截图，返回格式是：
+        # {
+        #   "data": {
+        #     "image_urls1": ["url1", "url2", ...]
+        #   }
+        # }
+        if "data" not in raw_response:
+            raise ExternalWorkflowError("Coze 返回格式错误：缺少 data 字段")
+
+        data = raw_response.get("data")
+        if not isinstance(data, dict):
+            raise ExternalWorkflowError(f"Coze 返回格式错误：data 不是字典，实际类型: {type(data)}")
+
+        if "image_urls1" not in data:
+            raise ExternalWorkflowError("Coze 返回格式错误：data 中缺少 image_urls1 字段")
+
+        image_urls = data.get("image_urls1")
+        if not isinstance(image_urls, list):
+            raise ExternalWorkflowError(
+                f"Coze 返回格式错误：image_urls1 不是列表，实际类型: {type(image_urls)}"
+            )
+
+        if not image_urls:
+            raise ExternalWorkflowError("Coze 返回的 image_urls1 为空")
+
+        return [str(url) for url in image_urls]

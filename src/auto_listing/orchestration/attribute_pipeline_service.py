@@ -22,10 +22,16 @@ from auto_listing.domain.errors import (
 )
 from auto_listing.domain.task import ListingTask, TaskState, transition_task_state
 from auto_listing.services.attribute_result_assembler import assemble_attribute_result
+from auto_listing.services.retry_service import (
+    RetryConfig,
+    RetryState,
+    retry_with_backoff,
+)
 
 ATTRIBUTE_INPUT_PATH = "pipeline/attribute_input.v1.json"
 ATTRIBUTE_EFFECTIVE_INPUT_PATH = "pipeline/attribute_effective_input.v1.json"
 ATTRIBUTE_OUTPUT_PATH = "pipeline/attribute_output.v1.json"
+ATTRIBUTE_RETRY_STATE_PATH = "pipeline/attribute_retry_state.json"
 
 
 class AttributePipelineService:
@@ -39,6 +45,7 @@ class AttributePipelineService:
         attribute_gateway: AttributeWorkflowGateway,
         *,
         ai_result_reader: AiWorkflowResultReader | None = None,
+        retry_config: RetryConfig | None = None,
     ) -> None:
         """保存状态、草稿、审计快照和外部工作流端口。"""
         self.task_repository = task_repository
@@ -46,6 +53,11 @@ class AttributePipelineService:
         self.artifact_repository = artifact_repository
         self.attribute_gateway = attribute_gateway
         self.ai_result_reader = ai_result_reader
+        self.retry_config = retry_config or RetryConfig(
+            max_attempts=3,
+            initial_delay=2.0,
+            max_delay=60.0,
+        )
 
     def run(
         self,
@@ -179,20 +191,42 @@ class AttributePipelineService:
         task: ListingTask,
         workflow_input: AttributeWorkflowInputV1,
     ) -> AttributeWorkflowOutputV1:
-        """复用已落盘结果；否则调用外部工作流并保存严格结果。"""
+        """复用已落盘结果；否则调用外部工作流并保存严格结果。支持重试。"""
         if self.artifact_repository.exists(task.task_id, ATTRIBUTE_OUTPUT_PATH):
             return self._load_output(task.task_id)
+
+        # 加载现有重试状态（如果存在）
+        retry_state = self._load_retry_state(task.task_id)
+
         try:
-            result = self.attribute_gateway.execute(workflow_input)
+            # 使用重试机制执行工作流
+            result, final_state = retry_with_backoff(
+                func=lambda: self.attribute_gateway.execute(workflow_input),
+                config=self.retry_config,
+                retry_state=retry_state,
+            )
+
+            # 成功后保存结果
+            self.artifact_repository.write_json(
+                task.task_id,
+                ATTRIBUTE_OUTPUT_PATH,
+                result.model_dump(mode="json"),
+            )
+
+            # 清除重试状态
+            if self.artifact_repository.exists(task.task_id, ATTRIBUTE_RETRY_STATE_PATH):
+                self.artifact_repository.delete(task.task_id, ATTRIBUTE_RETRY_STATE_PATH)
+
+            return result
+
         except Exception as exc:
-            self._save_error(task, str(exc))
+            # 保存重试状态以便下次恢复
+            self._save_retry_state(task.task_id, retry_state)
+
+            # 保存错误信息
+            error_msg = f"属性工作流失败（尝试 {retry_state.attempt + 1}/{self.retry_config.max_attempts}）: {exc}"
+            self._save_error(task, error_msg)
             raise
-        self.artifact_repository.write_json(
-            task.task_id,
-            ATTRIBUTE_OUTPUT_PATH,
-            result.model_dump(mode="json"),
-        )
-        return result
 
     def _load_output(self, task_id: str) -> AttributeWorkflowOutputV1:
         """读取并重新验证已保存的属性工作流结果。"""
@@ -226,4 +260,27 @@ class AttributePipelineService:
         return self.task_repository.save(
             task.model_copy(update={"last_error": message}),
             expected_revision=task.revision,
+        )
+
+    def _load_retry_state(self, task_id: str) -> RetryState | None:
+        """加载属性工作流的重试状态。"""
+        if not self.artifact_repository.exists(task_id, ATTRIBUTE_RETRY_STATE_PATH):
+            return None
+        data = self.artifact_repository.read_json(task_id, ATTRIBUTE_RETRY_STATE_PATH)
+        return RetryState(
+            attempt=data.get("attempt", 0),
+            last_error=data.get("last_error"),
+            last_attempt_at=data.get("last_attempt_at"),
+        )
+
+    def _save_retry_state(self, task_id: str, state: RetryState) -> None:
+        """保存属性工作流的重试状态。"""
+        self.artifact_repository.write_json(
+            task_id,
+            ATTRIBUTE_RETRY_STATE_PATH,
+            {
+                "attempt": state.attempt,
+                "last_error": state.last_error,
+                "last_attempt_at": state.last_attempt_at,
+            },
         )

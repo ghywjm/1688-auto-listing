@@ -295,8 +295,10 @@ def build_image_optimization_workflow(
         DraftStore(settings.resolved_output_dir),
         ImageOptimizationService(),
         coze_client=coze_client,
-        coze_workflow_id=_secret_value(settings.coze_image_workflow_id) if hasattr(settings, 'coze_image_workflow_id') else "",
+        coze_workflow_id=_secret_value(settings.coze_workflow_id) if coze_client else "",
         output_dir=Path(settings.resolved_output_dir),
+        poll_interval=15,  # 每15秒轮询一次
+        max_poll_time=600,  # 最多等待10分钟（4-5分钟的优化时间 + 缓冲）
     )
 
 

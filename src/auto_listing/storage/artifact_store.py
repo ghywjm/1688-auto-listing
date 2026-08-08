@@ -63,6 +63,14 @@ class ArtifactStore:
         if resolved.is_dir():
             shutil.rmtree(resolved)
 
+    def delete(self, job_id: str, relative_path: str) -> None:
+        """安全删除任务目录内的单个文件；文件不存在时保持幂等。"""
+        path = self._resolve_path(job_id, relative_path)
+        if path.is_file():
+            path.unlink()
+        elif path.is_symlink():
+            raise ArtifactPathError("不能删除符号链接")
+
     def _resolve_path(self, job_id: str, relative_path: str) -> Path:
         """校验任务和相对路径后返回不会逃逸任务目录的绝对路径。"""
         validate_task_id(job_id)
