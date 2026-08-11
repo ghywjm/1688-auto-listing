@@ -149,7 +149,7 @@ const API = {
 
   // 生成发布参数
   preparePayload(taskId) {
-    return apiRequest('POST', `/api/v2/tasks/${taskId}/prepare-payload`);
+    return apiRequest('POST', `/api/v2/tasks/${taskId}/payload/prepare`);
   },
 
   // 获取发布参数
@@ -159,7 +159,7 @@ const API = {
 
   // 获取校验结果
   getValidation(taskId) {
-    return apiRequest('GET', `/api/v2/tasks/${taskId}/validation`);
+    return apiRequest('GET', `/api/v2/tasks/${taskId}/payload/validation`);
   },
 
   // 正式发布
@@ -173,9 +173,80 @@ const API = {
 
   // 清理过期任务
   cleanupTasks(dryRun = true, limit = 100, confirmation = null) {
-    return apiRequest('POST', '/api/v2/maintenance/cleanup', {
+    return apiRequest('POST', '/api/maintenance/cleanup', {
       body: { dry_run: dryRun, limit, confirmation },
     });
+  },
+
+  // ========== 运营配置 ==========
+
+  // 获取运营配置
+  getOperationsConfig() {
+    return apiRequest('GET', '/api/v2/operations-config');
+  },
+
+  // 更新运营配置
+  updateOperationsConfig(config) {
+    return apiRequest('PUT', '/api/v2/operations-config', {
+      body: config,
+    });
+  },
+
+  // 上传运营配置 Excel
+  async uploadOperationsConfig(file) {
+    const formData = new FormData();
+    formData.append('file', file);
+
+    const response = await fetch(
+      `${API_CONFIG.baseURL}/api/v2/operations-config/upload`,
+      {
+        method: 'POST',
+        headers: {
+          'X-API-Key': API_CONFIG.apiKey,
+        },
+        body: formData,
+      }
+    );
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData.detail || `上传失败: ${response.statusText}`);
+    }
+
+    return await response.json();
+  },
+
+  // 下载运营配置 Excel
+  async downloadOperationsConfig() {
+    const response = await fetch(
+      `${API_CONFIG.baseURL}/api/v2/operations-config/download`,
+      {
+        method: 'GET',
+        headers: {
+          'X-API-Key': API_CONFIG.apiKey,
+        },
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(`下载失败: ${response.statusText}`);
+    }
+
+    return response.blob();
+  },
+
+  // ========== 全流程接口 ==========
+
+  // 一键提交三路工作流
+  submitFullPipeline(input) {
+    return apiRequest('POST', '/api/v2/full-pipeline/submit', {
+      body: input,
+    });
+  },
+
+  // 查询三路工作流状态
+  getFullPipelineStatus(taskId) {
+    return apiRequest('GET', `/api/v2/full-pipeline/${taskId}/status`);
   },
 };
 
