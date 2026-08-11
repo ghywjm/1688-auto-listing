@@ -24,6 +24,7 @@ from auto_listing.domain.task import ListingTask, TaskState, transition_task_sta
 from auto_listing.services.attribute_result_assembler import assemble_attribute_result
 from auto_listing.services.retry_service import (
     RetryConfig,
+    RetryExhaustedError,
     RetryState,
     retry_with_backoff,
 )
@@ -219,12 +220,17 @@ class AttributePipelineService:
 
             return result
 
-        except Exception as exc:
-            # 保存重试状态以便下次恢复
-            self._save_retry_state(task.task_id, retry_state)
+        except RetryExhaustedError as exc:
+            # 重试耗尽，保存最终状态
+            self._save_retry_state(task.task_id, exc.state)
+            error_msg = f"属性工作流失败（尝试 {exc.state.attempt}/{self.retry_config.max_attempts}）: {exc.original_error}"
+            self._save_error(task, error_msg)
+            # 抛出原始异常
+            raise exc.original_error from exc
 
-            # 保存错误信息
-            error_msg = f"属性工作流失败（尝试 {retry_state.attempt + 1}/{self.retry_config.max_attempts}）: {exc}"
+        except Exception as exc:
+            # 不可重试的错误，直接记录并抛出
+            error_msg = f"属性工作流失败（不可重试）: {exc}"
             self._save_error(task, error_msg)
             raise
 

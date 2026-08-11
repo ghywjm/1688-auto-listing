@@ -76,6 +76,10 @@ class ArtifactRepository(TaskArtifactCleaner, Protocol):
         """判断产物是否存在。"""
         ...
 
+    def delete(self, job_id: str, relative_path: str) -> None:
+        """删除任务目录内的单个文件；文件不存在时保持幂等。"""
+        ...
+
 
 class UploadRepository(Protocol):
     """声明图片上传和发布参数结构化产物的持久化能力。"""

@@ -172,7 +172,9 @@ class DirectoryAiWorkflow:
             remote_input = ImageWorkflowInput.model_validate(
                 {
                     **prepared.parameters,
-                    **input_snapshot.model_dump(exclude={"input_ref"}, by_alias=True),
+                    **input_snapshot.model_dump(
+                        exclude={"input_ref", "product_name", "filename"}, by_alias=True
+                    ),
                 }
             )
             manifest = DirectoryInputManifest(

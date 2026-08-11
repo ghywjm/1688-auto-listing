@@ -10,6 +10,15 @@ from typing import TypeVar, Callable
 from auto_listing.domain.errors import ExternalWorkflowError
 
 
+class RetryExhaustedError(Exception):
+    """重试次数耗尽的异常，携带最终状态和原始异常。"""
+
+    def __init__(self, message: str, state: RetryState, original_error: Exception):
+        super().__init__(message)
+        self.state = state
+        self.original_error = original_error
+
+
 class RetryStrategy(str, Enum):
     """重试策略类型。"""
 
@@ -131,7 +140,8 @@ def retry_with_backoff(
         (函数返回值, 最终重试状态)
 
     Raises:
-        最后一次执行的异常
+        RetryExhaustedError: 达到最大重试次数，携带状态和原始异常
+        其他异常: 不可重试的错误直接抛出
     """
     state = retry_state or RetryState()
     last_exception: Exception | None = None
@@ -164,14 +174,22 @@ def retry_with_backoff(
             # 增加尝试次数
             state.attempt += 1
 
-            # 如果已达最大尝试次数，抛出异常
+            # 如果已达最大尝试次数，抛出携带状态的异常
             if state.attempt >= config.max_attempts:
-                raise
+                raise RetryExhaustedError(
+                    f"重试次数已耗尽（{state.attempt}/{config.max_attempts}）",
+                    state,
+                    exc,
+                )
 
             # 否则继续重试循环
             continue
 
     # 理论上不会到这里，但为了类型安全
     if last_exception:
-        raise last_exception
+        raise RetryExhaustedError(
+            f"重试循环异常终止",
+            state,
+            last_exception,
+        )
     raise RuntimeError("重试循环异常终止")

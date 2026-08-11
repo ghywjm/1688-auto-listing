@@ -1,11 +1,44 @@
 # 1688 商品自动上架服务
 
+## 快速测试
 
-cd /Users/bln/自动上架/1688-auto-listing
-  auto-listing serve
+./test_full_pipeline.sh
 
-pkill -f "auto_listing.app serve"
+### 服务管理
 
+```bash
+# 启动服务
+./manage_service.sh start
+
+# 查看状态
+./manage_service.sh status
+
+# 停止服务
+./manage_service.sh stop
+
+# 重启服务
+./manage_service.sh restart
+
+# 清理所有相关进程
+./manage_service.sh clean
+
+
+
+pkill -f "auto-listing serve"
+```
+
+### 运行测试
+
+```bash
+# 完整测试流程（新终端）
+./test_full_pipeline.sh
+```
+
+详细说明见 [测试流程说明.md](./测试流程说明.md)。
+
+## 项目简介
+
+## 项目简介
 
 本项目并行调用百炼标题应用、Coze 图片工作流和百炼属性应用，在三路结果全部完成后读取
 运营 Excel，使用最新 1688 Schema 合并商品草稿。图片上传到 1688 相册后，系统会携带正式

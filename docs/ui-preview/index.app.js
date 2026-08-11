@@ -1,26 +1,36 @@
-// 静态预览专用：Vue 3 + Element Plus（CDN），所有数据为示例，不发起网络请求。
+// 任务列表页 - 对接真实后端 API
 
-const { createApp, ref, computed } = Vue;
+const { createApp, ref, computed, onMounted } = Vue;
 const _iconsLib = window.ElementPlusIconsVue;
 
-const ALL_TASKS = [
-  { id: 'JOB-2026-0801-001', state: 'PUBLISHED',         item: '968812345678', created: '08-01 09:12', updated: '08-01 09:47' },
-  { id: 'JOB-2026-0801-002', state: 'WORKFLOWS_RUNNING',  item: '—',            created: '08-01 10:03', updated: '08-01 10:05' },
-  { id: 'JOB-2026-0801-003', state: 'READY_FOR_PUBLISH',  item: '—',            created: '08-01 10:20', updated: '08-01 10:41' },
-  { id: 'JOB-2026-0801-004', state: 'PUBLISH_UNKNOWN',    item: '—',            created: '07-31 16:55', updated: '07-31 17:02' },
-  { id: 'JOB-2026-0801-005', state: 'DRAFT_READY',        item: '—',            created: '08-01 11:02', updated: '08-01 11:15' },
-  { id: 'JOB-2026-0801-006', state: 'PUBLISHING',         item: '—',            created: '08-01 11:30', updated: '08-01 11:32' },
-  { id: 'JOB-2026-0801-007', state: 'PUBLISHED',          item: '968812349911', created: '07-31 09:00', updated: '07-31 09:38' },
-  { id: 'JOB-2026-0801-008', state: 'CONTEXT_READY',      item: '—',            created: '08-01 12:00', updated: '08-01 12:00' },
-  { id: 'JOB-2026-0801-009', state: 'PUBLISH_REJECTED',   item: '—',            created: '07-30 14:20', updated: '07-30 14:44' },
-  { id: 'JOB-2026-0801-010', state: 'PUBLISHED',          item: '968812350102', created: '07-30 08:10', updated: '07-30 08:50' },
-];
+// 本地存储管理任务列表（localStorage）
+const TaskStorage = {
+  KEY: '1688_task_list',
+
+  getAll() {
+    const data = localStorage.getItem(this.KEY);
+    return data ? JSON.parse(data) : [];
+  },
+
+  add(taskId) {
+    const tasks = this.getAll();
+    if (!tasks.includes(taskId)) {
+      tasks.unshift(taskId); // 新任务放前面
+      localStorage.setItem(this.KEY, JSON.stringify(tasks));
+    }
+  },
+
+  remove(taskId) {
+    const tasks = this.getAll().filter(id => id !== taskId);
+    localStorage.setItem(this.KEY, JSON.stringify(tasks));
+  },
+};
 
 const App = {
   components: { AppSidebar },
   setup() {
-    const currentTaskId = ref(null);
-    const tasks = ref(ALL_TASKS);
+    const loading = ref(false);
+    const tasks = ref([]);
 
     const counts = computed(() => ({
       total: tasks.value.length,
@@ -29,9 +39,75 @@ const App = {
       needsAttention: tasks.value.filter(t => t.state === 'PUBLISH_UNKNOWN').length,
     }));
 
-    function openTask(id) { location.href = `task.html?id=${id}`; }
+    // 加载任务列表
+    async function loadTasks() {
+      loading.value = true;
+      try {
+        const taskIds = TaskStorage.getAll();
 
-    return { STATE_META, currentTaskId, tasks, counts, openTask };
+        // 并发获取所有任务详情
+        const results = await Promise.allSettled(
+          taskIds.map(id => window.API.getTask(id))
+        );
+
+        // 过滤成功的任务，失败的从存储中移除
+        const validTasks = [];
+        results.forEach((result, index) => {
+          if (result.status === 'fulfilled') {
+            const task = result.value;
+            validTasks.push({
+              id: task.job_id,
+              state: task.state,
+              item: task.published_offer_id || '—',
+              created: formatTime(task.created_at),
+              updated: formatTime(task.updated_at),
+              revision: task.revision,
+            });
+          } else {
+            // 任务不存在或出错，从存储中移除
+            console.warn(`任务 ${taskIds[index]} 加载失败:`, result.reason);
+            TaskStorage.remove(taskIds[index]);
+          }
+        });
+
+        tasks.value = validTasks;
+      } catch (error) {
+        ElementPlus.ElMessage.error(`加载任务列表失败: ${error.message}`);
+      } finally {
+        loading.value = false;
+      }
+    }
+
+    // 格式化时间戳为友好格式
+    function formatTime(timestamp) {
+      if (!timestamp) return '—';
+      const date = new Date(timestamp);
+      const now = new Date();
+      const isToday = date.toDateString() === now.toDateString();
+
+      if (isToday) {
+        return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+      } else {
+        return date.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' }) + ' ' +
+               date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+      }
+    }
+
+    function openTask(id) {
+      location.href = `task.html?id=${id}`;
+    }
+
+    // 刷新任务列表
+    function refresh() {
+      loadTasks();
+    }
+
+    // 组件挂载时加载
+    onMounted(() => {
+      loadTasks();
+    });
+
+    return { STATE_META, loading, tasks, counts, openTask, refresh };
   },
   template: `
     <div class="app-shell">

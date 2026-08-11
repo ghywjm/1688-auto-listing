@@ -1,9 +1,16 @@
-// 静态预览专用：Vue 3 + Element Plus（CDN），所有数据为示例，不发起网络请求。
+// 真实 API 调用专用：Vue 3 + Element Plus（CDN）
 // 图片槽位命名严格遵循后端 image_urls_id 契约（主图N / 详情图N / SKU图N），
 // 精准替换的关键 —— 优化请求和回填都按槽位名匹配，不依赖数组下标或URL。
 
 const { createApp, ref, reactive, computed } = Vue;
 const _iconsLib = window.ElementPlusIconsVue;
+
+// API 配置
+const API_BASE = 'http://127.0.0.1:4060/api/v2';
+const API_KEY = '147258';
+// 从 URL 获取任务 ID
+const urlParams = new URLSearchParams(window.location.search);
+const TASK_ID = urlParams.get('id') || 'TEST-ATTR-01';
 
 const REASON_TAGS = ['模特/姿势不自然', '背景杂乱', '色差/偏色', '构图裁切问题', '风格与其他图不统一', '细节模糊', '文字水印遮挡', '其它'];
 
@@ -20,7 +27,8 @@ const GROUPS = [
 const App = {
   components: { AppSidebar },
   setup() {
-    const flags = reactive({}); // { [slot]: { tags: [], text: '', refCount: 0 } }
+    const flags = reactive({}); // { [slot]: { tags: [], text: '', referenceUrls: [] } }
+    const uploading = ref(false);
 
     const dialogVisible = ref(false);
     const activeSlot = ref('');
@@ -49,18 +57,49 @@ const App = {
       dialogVisible.value = false;
     }
 
-    function saveFlag() {
+    async function saveFlag() {
       if (dialogTags.value.length === 0) {
         ElementPlus.ElMessage.warning('请至少选择一个不合格原因');
         return;
       }
-      flags[activeSlot.value] = {
-        tags: [...dialogTags.value],
-        text: dialogText.value.trim(),
-        refCount: dialogFileList.value.length,
-      };
-      dialogVisible.value = false;
-      ElementPlus.ElMessage.success(`已标记 ${activeSlot.value} 待优化`);
+
+      // 上传参考图到服务器
+      uploading.value = true;
+      const referenceUrls = [];
+
+      try {
+        for (const file of dialogFileList.value) {
+          const formData = new FormData();
+          formData.append('file', file.raw);
+
+          const response = await fetch(`${API_BASE}/tasks/${TASK_ID}/images/upload-reference`, {
+            method: 'POST',
+            headers: { 'X-API-Key': API_KEY },
+            body: formData
+          });
+
+          if (!response.ok) {
+            throw new Error('上传失败');
+          }
+
+          const data = await response.json();
+          referenceUrls.push(data.url);
+        }
+
+        // 保存标记（包含实际的URL）
+        flags[activeSlot.value] = {
+          tags: [...dialogTags.value],
+          text: dialogText.value.trim(),
+          referenceUrls: referenceUrls,
+        };
+
+        dialogVisible.value = false;
+        ElementPlus.ElMessage.success(`已标记 ${activeSlot.value} 待优化（${referenceUrls.length} 张参考图）`);
+      } catch (error) {
+        ElementPlus.ElMessage.error(`参考图上传失败: ${error.message}`);
+      } finally {
+        uploading.value = false;
+      }
     }
 
     function unflag() {
@@ -73,30 +112,93 @@ const App = {
       dialogFileList.value = fileList.slice(0, 3);
     }
 
-    function approve() {
-      ElementPlus.ElMessageBox.alert(
-        '任务将按当前图片直接推进到「资产准备」阶段（上传相册 → 视频转码检查 → 生成发布参数）。',
-        '审核通过（预览）',
-        { confirmButtonText: '知道了' }
-      );
+    async function approve() {
+      try {
+        const response = await fetch(`${API_BASE}/tasks/${TASK_ID}/images/approve`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-API-Key': API_KEY
+          }
+        });
+
+        if (response.ok) {
+          ElementPlus.ElMessageBox.alert(
+            '审核通过！任务将按当前图片直接推进到「资产准备」阶段。',
+            '审核通过',
+            {
+              confirmButtonText: '返回任务详情',
+              callback: () => {
+                window.location.href = `task.html?id=${TASK_ID}`;
+              }
+            }
+          );
+        } else {
+          const error = await response.json();
+          ElementPlus.ElMessage.error(`审核通过失败: ${error.detail || '未知错误'}`);
+        }
+      } catch (error) {
+        ElementPlus.ElMessage.error(`网络错误: ${error.message}`);
+      }
     }
 
-    function submitOptimize() {
+    async function submitOptimize() {
+      if (flaggedCount.value === 0) {
+        ElementPlus.ElMessage.warning('请先标记至少一个需要优化的图片');
+        return;
+      }
+
       const targets = Object.entries(flags).map(([slot, f]) => ({
-        slot, reason_tags: f.tags, reason_text: f.text, reference_image_count: f.refCount,
+        slot,
+        reason_tags: f.tags,
+        reason_text: f.text,
+        reference_images: f.referenceUrls,
       }));
-      const payload = { job_id: 'JOB-2026-0801-005', targets };
-      ElementPlus.ElMessageBox.alert(
-        `<div style="font-family:var(--font-mono);font-size:12px;white-space:pre-wrap;background:#F1F5F9;padding:12px;border-radius:6px;max-height:320px;overflow:auto">${
-          JSON.stringify(payload, null, 2).replace(/</g, '&lt;')
-        }</div><div style="margin-top:12px;font-size:13px;color:#64748B">融合工作流仅重新生成以上槽位，其余图片保持不变；返回结果按槽位名回填草稿，其它槽位不受影响。</div>`,
-        `提交优化请求（预览） — 共 ${targets.length} 项`,
-        { confirmButtonText: '知道了', dangerouslyUseHTMLString: true }
-      );
+
+      try {
+        const response = await fetch(`${API_BASE}/tasks/${TASK_ID}/images/optimize`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-API-Key': API_KEY
+          },
+          body: JSON.stringify({ targets })
+        });
+
+        if (response.ok) {
+          ElementPlus.ElMessageBox.alert(
+            `已提交 ${targets.length} 个图片的优化请求。<br><br>
+            <b>预计时间：4-5 分钟</b><br><br>
+            Coze 工作流仅重新生成被标记的槽位，其余图片保持不变。
+            完成后刷新页面查看优化结果。`,
+            '优化请求已提交',
+            {
+              confirmButtonText: '知道了',
+              dangerouslyUseHTMLString: true,
+              callback: () => {
+                // 可选：5分钟后提示用户刷新
+                setTimeout(() => {
+                  ElementPlus.ElNotification({
+                    title: '优化可能已完成',
+                    message: '请刷新页面查看优化后的图片',
+                    type: 'info',
+                    duration: 0
+                  });
+                }, 5 * 60 * 1000);
+              }
+            }
+          );
+        } else {
+          const error = await response.json();
+          ElementPlus.ElMessage.error(`提交失败: ${error.detail || '未知错误'}`);
+        }
+      } catch (error) {
+        ElementPlus.ElMessage.error(`网络错误: ${error.message}`);
+      }
     }
 
     return {
-      GROUPS, REASON_TAGS, flags,
+      GROUPS, REASON_TAGS, flags, uploading,
       dialogVisible, activeSlot, dialogTags, dialogText, dialogFileList,
       totalSlots, flaggedCount, okCount,
       isFlagged, openDialog, closeDialog, saveFlag, unflag, handleFileChange,
@@ -109,22 +211,22 @@ const App = {
       <div class="main-area">
     <div class="container">
       <div class="breadcrumb">
-        <a href="index.html">任务列表</a> / <a href="task.html?id=JOB-2026-0801-005">JOB-2026-0801-005</a> / 图片人工审核
+        <a href="index.html">任务列表</a> / <a href="task.html?id=${TASK_ID}">${TASK_ID}</a> / 图片人工审核
       </div>
 
       <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:18px">
         <div>
           <div class="page-title">图片人工审核</div>
-          <div class="page-sub">按槽位标注需要重做的图片，附带原因和参考图，融合工作流将只重新生成这些槽位</div>
+          <div class="page-sub">按槽位标注需要重做的图片，附带原因和参考图，Coze 工作流将只重新生成这些槽位</div>
         </div>
-        <el-button @click="location.href='task.html?id=JOB-2026-0801-005'">返回任务详情</el-button>
+        <el-button @click="location.href='task.html?id=${TASK_ID}'">返回任务详情</el-button>
       </div>
 
       <el-alert type="info" :closable="false" show-icon style="margin-bottom:20px" class="ap-alert">
         <template #title>
           <b>这批图片来自首轮 Coze 生图工作流，当前处于「人工审核」停留点</b>
         </template>
-        标记不合格的图片并提交后，任务转入「图片优化」链路：融合工作流只重新生成被标记的槽位，其余图片原样保留。
+        标记不合格的图片并提交后，任务转入「图片优化」链路：Coze 工作流只重新生成被标记的槽位，其余图片原样保留。
         系统按<b>槽位名</b>（如「主图2」「详情图7」）精准匹配替换，不依赖图片顺序或 URL。
       </el-alert>
 

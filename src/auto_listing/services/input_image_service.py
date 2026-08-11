@@ -148,13 +148,18 @@ def discover_coze_input_images(root: Path) -> dict[str, object]:
         raise WorkflowInputError(f"Coze 图片输入目录不存在：{root}")
 
     result: dict[str, object] = {}
-    main_image_paths = _discover_images(root / "sku", trusted_root=root)
+
+    # main_image: 主图 + SKU 图
+    main_paths = _discover_images(root / "main", trusted_root=root)
+    sku_paths = _discover_images(root / "sku", trusted_root=root)
+    main_image_paths = main_paths + sku_paths
     if not main_image_paths:
         raise WorkflowInputError(
             f"Coze 图片字段 main_image 至少需要一张图片：{root / 'main'} 或 {root / 'sku'}"
         )
     result["main_image"] = [str(path) for path in main_image_paths]
 
+    # moban: 模板图
     templates = _discover_images(root / "moban", trusted_root=root)
     if len(templates) != 1:
         raise WorkflowInputError(
@@ -162,6 +167,12 @@ def discover_coze_input_images(root: Path) -> dict[str, object]:
             f"{len(templates)} 张：{root / 'moban'}"
         )
     result["moban"] = str(templates[0])
+
+    # detail_image: 详情图
+    detail_paths = _discover_images(root / "detail_image", trusted_root=root)
+    if detail_paths:
+        result["detail_image"] = [str(path) for path in detail_paths]
+
     return result
 
 

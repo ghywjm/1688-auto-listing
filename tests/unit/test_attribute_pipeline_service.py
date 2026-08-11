@@ -131,7 +131,10 @@ def test_attribute_pipeline_keeps_retryable_state_and_error_on_gateway_failure(
 
     task = repository.load("TASK-1")
     assert task.state is TaskState.WORKFLOWS_RUNNING
-    assert task.last_error == "属性工作流暂时不可用"
+    # 错误消息现在包含重试信息
+    assert "属性工作流失败" in task.last_error
+    assert "属性工作流暂时不可用" in task.last_error
+    assert "3/3" in task.last_error  # 验证显示了重试次数
 
 
 def test_attribute_pipeline_returns_existing_draft_without_recalling_gateway(

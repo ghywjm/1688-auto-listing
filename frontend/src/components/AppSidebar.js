@@ -65,3 +65,6 @@ const AppSidebar = {
     </div>
   `,
 };
+
+// 导出到全局
+window.AppSidebar = AppSidebar;

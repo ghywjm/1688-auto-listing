@@ -54,11 +54,10 @@ class ImageWorkflowInput(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     main_image: list[str] = Field(default_factory=list)
-    parameters: str = ""
-    platform: str = "1688"
-    product_name: str = Field(alias="Product_Name", min_length=1)
-    filename: str = ""
     moban: str = Field(min_length=1)
+    detail_image: list[str] = Field(default_factory=list)
+    platform: str = "1688"
+    parameters: str = ""
 
 
 class ImageGroups(BaseModel):

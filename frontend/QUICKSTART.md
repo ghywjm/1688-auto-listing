@@ -10,22 +10,34 @@ python -m uvicorn auto_listing.web.server:app --host 0.0.0.0 --port 4060
 ```
 
 ### 2. 打开前端页面
+
+**Mac / Linux:**
 ```bash
-# 方式一：使用启动脚本（推荐）
 cd frontend
 ./start.sh
-# 然后浏览器访问 http://localhost:8080/public/
-
-# 方式二：手动启动服务器
-cd frontend
-python3 -m http.server 8080
-# 然后浏览器访问 http://localhost:8080/public/index.html
 ```
+
+**Windows:**
+```cmd
+cd frontend
+start.bat
+```
+
+然后浏览器访问：**`http://localhost:8080/public/index.html`**
 
 ### 3. 开始使用
 - 首页会自动加载所有任务（如果有的话）
 - 点击左侧菜单切换不同功能页面
 - 所有数据都是实时从后端 API 获取
+
+---
+
+## 📦 环境要求
+
+- **Python 3.x**（系统自带或已安装）
+- **后端服务**运行在 `http://localhost:4060`（API Key: `147258`）
+
+---
 
 ## 📋 功能页面
 

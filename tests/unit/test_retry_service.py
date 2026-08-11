@@ -1,0 +1,203 @@
+"""测试工作流重试机制。"""
+
+from __future__ import annotations
+
+import pytest
+
+from auto_listing.domain.errors import ExternalWorkflowError
+from auto_listing.services.retry_service import (
+    RetryConfig,
+    RetryExhaustedError,
+    RetryState,
+    RetryStrategy,
+    is_retryable_error,
+    retry_with_backoff,
+)
+
+
+def test_retry_config_immediate():
+    """测试立即重试策略。"""
+    config = RetryConfig(strategy=RetryStrategy.IMMEDIATE)
+    assert config.calculate_delay(0) == 0.0
+    assert config.calculate_delay(1) == 0.0
+    assert config.calculate_delay(5) == 0.0
+
+
+def test_retry_config_fixed_delay():
+    """测试固定延迟策略。"""
+    config = RetryConfig(strategy=RetryStrategy.FIXED_DELAY, initial_delay=2.0)
+    assert config.calculate_delay(0) == 2.0
+    assert config.calculate_delay(1) == 2.0
+    assert config.calculate_delay(5) == 2.0
+
+
+def test_retry_config_exponential_backoff():
+    """测试指数退避策略。"""
+    config = RetryConfig(
+        strategy=RetryStrategy.EXPONENTIAL_BACKOFF,
+        initial_delay=1.0,
+        max_delay=10.0,
+        backoff_multiplier=2.0,
+    )
+    assert config.calculate_delay(0) == 1.0  # 1.0 * 2^0
+    assert config.calculate_delay(1) == 2.0  # 1.0 * 2^1
+    assert config.calculate_delay(2) == 4.0  # 1.0 * 2^2
+    assert config.calculate_delay(3) == 8.0  # 1.0 * 2^3
+    assert config.calculate_delay(4) == 10.0  # min(16.0, 10.0)
+
+
+def test_is_retryable_error_network_errors():
+    """测试网络相关错误可重试。"""
+    assert is_retryable_error(ExternalWorkflowError("Connection timeout"))
+    assert is_retryable_error(ExternalWorkflowError("Network unavailable"))
+    assert is_retryable_error(ExternalWorkflowError("Rate limit exceeded"))
+    assert is_retryable_error(ExternalWorkflowError("503 Service Unavailable"))
+    assert is_retryable_error(ExternalWorkflowError("连接超时"))
+
+
+def test_is_retryable_error_non_retryable():
+    """测试输入错误不可重试。"""
+    assert not is_retryable_error(ValueError("Invalid input"))
+    assert not is_retryable_error(ExternalWorkflowError("Unauthorized"))
+    assert not is_retryable_error(ExternalWorkflowError("Bad request"))
+    assert not is_retryable_error(ExternalWorkflowError("Not found"))
+    assert not is_retryable_error(ExternalWorkflowError("参数错误"))
+
+
+def test_retry_with_backoff_success_first_attempt():
+    """测试首次尝试成功。"""
+    call_count = 0
+
+    def func():
+        nonlocal call_count
+        call_count += 1
+        return "success"
+
+    config = RetryConfig(max_attempts=3, strategy=RetryStrategy.IMMEDIATE)
+    result, state = retry_with_backoff(func, config)
+
+    assert result == "success"
+    assert call_count == 1
+    assert state.attempt == 0
+    assert state.last_error is None
+
+
+def test_retry_with_backoff_success_after_retries():
+    """测试重试后成功。"""
+    call_count = 0
+
+    def func():
+        nonlocal call_count
+        call_count += 1
+        if call_count < 3:
+            raise ExternalWorkflowError("Network timeout")
+        return "success"
+
+    config = RetryConfig(max_attempts=5, strategy=RetryStrategy.IMMEDIATE)
+    result, state = retry_with_backoff(func, config)
+
+    assert result == "success"
+    assert call_count == 3
+    assert state.attempt == 2  # 0-based, 第3次尝试成功
+    assert state.last_error is not None
+
+
+def test_retry_with_backoff_max_attempts_exceeded():
+    """测试达到最大重试次数后失败。"""
+    call_count = 0
+
+    def func():
+        nonlocal call_count
+        call_count += 1
+        raise ExternalWorkflowError("Network timeout")
+
+    config = RetryConfig(max_attempts=3, strategy=RetryStrategy.IMMEDIATE)
+
+    with pytest.raises(RetryExhaustedError) as exc_info:
+        retry_with_backoff(func, config)
+
+    assert call_count == 3
+    assert exc_info.value.state.attempt == 3
+    assert isinstance(exc_info.value.original_error, ExternalWorkflowError)
+
+
+def test_retry_with_backoff_non_retryable_error():
+    """测试不可重试错误立即失败。"""
+    call_count = 0
+
+    def func():
+        nonlocal call_count
+        call_count += 1
+        raise ValueError("Invalid input")
+
+    config = RetryConfig(max_attempts=3, strategy=RetryStrategy.IMMEDIATE)
+
+    with pytest.raises(ValueError, match="Invalid input"):
+        retry_with_backoff(func, config)
+
+    assert call_count == 1  # 不重试
+
+
+def test_retry_with_backoff_resume_from_state():
+    """测试从现有状态恢复重试。"""
+    call_count = 0
+
+    def func():
+        nonlocal call_count
+        call_count += 1
+        if call_count < 2:
+            raise ExternalWorkflowError("Network timeout")
+        return "success"
+
+    # 模拟已经尝试过1次的状态（attempt=1意味着已经执行了2次：首次+1次重试）
+    existing_state = RetryState(attempt=1, last_error="Previous error")
+
+    config = RetryConfig(max_attempts=3, strategy=RetryStrategy.IMMEDIATE)
+    result, state = retry_with_backoff(func, config, existing_state)
+
+    assert result == "success"
+    assert call_count == 2  # 从attempt=1继续，会执行attempt=1和attempt=2两次
+    assert state.attempt == 2  # 最终停在attempt=2
+
+
+def test_retry_state_tracking():
+    """测试重试状态跟踪。"""
+    call_count = 0
+
+    def func():
+        nonlocal call_count
+        call_count += 1
+        if call_count < 3:
+            raise ExternalWorkflowError(f"Error {call_count}")
+        return "success"
+
+    config = RetryConfig(max_attempts=5, strategy=RetryStrategy.IMMEDIATE)
+    result, state = retry_with_backoff(func, config)
+
+    assert result == "success"
+    assert state.attempt == 2  # 成功时的attempt（0-based）
+    assert "Error 2" in state.last_error
+    assert state.last_attempt_at is not None
+
+
+def test_exponential_backoff_delays():
+    """测试指数退避实际延迟（不真正sleep，只验证逻辑）。"""
+    attempts = []
+
+    def func():
+        attempts.append(len(attempts))
+        if len(attempts) < 3:
+            raise ExternalWorkflowError("Network timeout")
+        return "success"
+
+    config = RetryConfig(
+        max_attempts=5,
+        strategy=RetryStrategy.EXPONENTIAL_BACKOFF,
+        initial_delay=0.001,  # 使用很小的延迟以加快测试
+        backoff_multiplier=2.0,
+    )
+
+    result, state = retry_with_backoff(func, config)
+
+    assert result == "success"
+    assert len(attempts) == 3

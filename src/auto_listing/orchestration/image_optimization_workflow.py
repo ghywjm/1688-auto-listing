@@ -110,6 +110,11 @@ class ImageOptimizationWorkflow:
         # 上传本地图片文件（如果有）
         parameters = self._coze_client.upload_parameters(parameters)
 
+        # 调试：打印上传后的参数
+        import json
+        print("=== 上传后的 parameters ===")
+        print(json.dumps(parameters, indent=2, ensure_ascii=False))
+
         # 提交工作流
         run_result = self._coze_client.submit(self._coze_workflow_id, parameters)
 
@@ -136,8 +141,9 @@ class ImageOptimizationWorkflow:
                 return updated
 
             elif status_result.status == RemoteRunStatus.FAILED:
+                error_detail = status_result.raw_response.get('error', status_result.raw_response)
                 raise ExternalWorkflowError(
-                    f"Coze 图片优化工作流执行失败: {status_result.raw_response.get('error', '未知错误')}"
+                    f"Coze 图片优化工作流执行失败: {error_detail}"
                 )
 
             # 继续轮询

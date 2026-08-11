@@ -38,6 +38,12 @@ from auto_listing.services.title_service import (
     extract_bailian_output_text,
     parse_title_candidates,
 )
+from auto_listing.services.retry_service import (
+    RetryConfig,
+    RetryExhaustedError,
+    RetryState,
+    retry_with_backoff,
+)
 
 
 class AiWorkflow:
@@ -53,6 +59,7 @@ class AiWorkflow:
         bailian_prompt: str = "根据我输入参数生成标题",
         coze_workflow_id: str = "",
         http_client: httpx.Client | None = None,
+        retry_config: RetryConfig | None = None,
     ) -> None:
         """保存任务、产物、平台客户端和正式工作流配置。"""
         self.task_repository = task_repository
@@ -62,6 +69,11 @@ class AiWorkflow:
         self.bailian_prompt = bailian_prompt
         self.coze_workflow_id = coze_workflow_id.strip()
         self.http_client = http_client
+        self.retry_config = retry_config or RetryConfig(
+            max_attempts=3,
+            initial_delay=2.0,
+            max_delay=60.0,
+        )
 
     @property
     def title_enabled(self) -> bool:
@@ -151,7 +163,7 @@ class AiWorkflow:
         return result
 
     def refresh_title(self, job_id: str) -> RemoteRunResult:
-        """查询一次百炼任务，完成时保存标题候选。"""
+        """查询一次百炼任务，完成时保存标题候选。支持网络重试。"""
         self._ensure_task(job_id)
         completed = self._load_completed_result(
             job_id,
@@ -163,18 +175,40 @@ class AiWorkflow:
         submission = self._require_submission(job_id, "title/submission.json", "百炼标题")
         if self.bailian_client is None:
             raise ExternalConfigurationError("百炼标题工作流尚未配置")
-        result = self.bailian_client.retrieve(submission.remote_id)
-        self._verify_remote_id(submission, result, "百炼")
-        self._persist_refresh(job_id, "title", result)
-        if result.status is RemoteRunStatus.COMPLETED:
-            raw_text = extract_bailian_output_text(result.raw_response)
-            normalized = parse_title_candidates(raw_text)
-            self._write_artifact(
-                job_id,
-                "title/normalized.json",
-                normalized.model_dump(mode="json"),
+
+        # 加载重试状态
+        retry_state = self._load_retry_state(job_id, "title/retry_state.json")
+
+        try:
+            # 使用重试机制查询远程状态
+            result, final_state = retry_with_backoff(
+                func=lambda: self.bailian_client.retrieve(submission.remote_id),
+                config=self.retry_config,
+                retry_state=retry_state,
             )
-        return result
+
+            # 验证远程ID一致性
+            self._verify_remote_id(submission, result, "百炼")
+            self._persist_refresh(job_id, "title", result)
+
+            # 成功后清除重试状态
+            self._clear_retry_state(job_id, "title/retry_state.json")
+
+            if result.status is RemoteRunStatus.COMPLETED:
+                raw_text = extract_bailian_output_text(result.raw_response)
+                normalized = parse_title_candidates(raw_text)
+                self._write_artifact(
+                    job_id,
+                    "title/normalized.json",
+                    normalized.model_dump(mode="json"),
+                )
+            return result
+
+        except RetryExhaustedError as exc:
+            # 重试耗尽，保存状态
+            self._save_retry_state(job_id, "title/retry_state.json", exc.state)
+            # 抛出原始异常
+            raise exc.original_error from exc
 
     def submit_images(
         self,
@@ -255,7 +289,7 @@ class AiWorkflow:
         return result
 
     def refresh_images(self, job_id: str) -> RemoteRunResult:
-        """查询一次 Coze 任务，完成时保存主图、详情图和 SKU 图。"""
+        """查询一次 Coze 任务，完成时保存主图、详情图和 SKU 图。支持网络重试。"""
         self._ensure_task(job_id)
         completed = self._load_completed_result(
             job_id,
@@ -267,19 +301,41 @@ class AiWorkflow:
         submission = self._require_submission(job_id, "images/submission.json", "Coze 图片")
         if self.coze_client is None or not self.coze_workflow_id:
             raise ExternalConfigurationError("Coze 图片工作流尚未配置")
-        result = self.coze_client.retrieve(self.coze_workflow_id, submission.remote_id)
-        self._verify_remote_id(submission, result, "Coze")
-        self._persist_refresh(job_id, "images", result)
-        if result.status is RemoteRunStatus.COMPLETED:
-            output = result.raw_response.get("output", result.raw_response)
-            groups = parse_image_groups(output)
-            self._write_artifact(
-                job_id,
-                "images/groups.json",
-                groups.model_dump(mode="json"),
+
+        # 加载重试状态
+        retry_state = self._load_retry_state(job_id, "images/retry_state.json")
+
+        try:
+            # 使用重试机制查询远程状态
+            result, final_state = retry_with_backoff(
+                func=lambda: self.coze_client.retrieve(self.coze_workflow_id, submission.remote_id),
+                config=self.retry_config,
+                retry_state=retry_state,
             )
-            self._localize_image_groups(job_id, groups)
-        return result
+
+            # 验证远程ID一致性
+            self._verify_remote_id(submission, result, "Coze")
+            self._persist_refresh(job_id, "images", result)
+
+            # 成功后清除重试状态
+            self._clear_retry_state(job_id, "images/retry_state.json")
+
+            if result.status is RemoteRunStatus.COMPLETED:
+                output = result.raw_response.get("output", result.raw_response)
+                groups = parse_image_groups(output)
+                self._write_artifact(
+                    job_id,
+                    "images/groups.json",
+                    groups.model_dump(mode="json"),
+                )
+                self._localize_image_groups(job_id, groups)
+            return result
+
+        except RetryExhaustedError as exc:
+            # 重试耗尽，保存状态
+            self._save_retry_state(job_id, "images/retry_state.json", exc.state)
+            # 抛出原始异常
+            raise exc.original_error from exc
 
     def load_title_result(self, job_id: str) -> TitleResult:
         """读取已经完成并规范化的标题候选。"""
@@ -476,3 +532,33 @@ class AiWorkflow:
         """确保查询结果属于最初提交的同一远程任务。"""
         if submission.remote_id != refreshed.remote_id:
             raise WorkflowOutputError(f"{label}查询结果的远程任务 ID 不一致")
+
+    def _load_retry_state(self, job_id: str, path: str) -> RetryState | None:
+        """加载工作流的重试状态。"""
+        if not self.artifact_store.exists(job_id, path):
+            return None
+        data = self.artifact_store.read_json(job_id, path)
+        if not isinstance(data, dict):
+            return None
+        return RetryState(
+            attempt=data.get("attempt", 0),
+            last_error=data.get("last_error"),
+            last_attempt_at=data.get("last_attempt_at"),
+        )
+
+    def _save_retry_state(self, job_id: str, path: str, state: RetryState) -> None:
+        """保存工作流的重试状态。"""
+        self._write_artifact(
+            job_id,
+            path,
+            {
+                "attempt": state.attempt,
+                "last_error": state.last_error,
+                "last_attempt_at": state.last_attempt_at,
+            },
+        )
+
+    def _clear_retry_state(self, job_id: str, path: str) -> None:
+        """清除工作流的重试状态。"""
+        if self.artifact_store.exists(job_id, path):
+            self.artifact_store.delete(job_id, path)

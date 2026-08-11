@@ -74,7 +74,7 @@ class ImageOptimizationTargetRequest(BaseModel):
     slot: str = Field(min_length=1)
     reason_tags: list[str] = Field(default_factory=list)
     reason_text: str = ""
-    reference_image_count: int = Field(default=0, ge=0)
+    reference_images: list[str] = Field(default_factory=list)
 
 
 class SubmitImageOptimizationRequest(BaseModel):
@@ -490,7 +490,7 @@ def create_task_v2_router() -> APIRouter:
                     slot=t.slot,
                     reason_tags=t.reason_tags,
                     reason_text=t.reason_text,
-                    reference_images=[],
+                    reference_images=t.reference_images,
                 )
                 for t in value.targets
             ]
