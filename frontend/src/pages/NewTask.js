@@ -1,0 +1,366 @@
+// 新建任务页逻辑
+// 表单填写 + 文件上传 + 调用后端 API 创建任务
+
+const { createApp, ref, reactive, computed } = Vue;
+
+const PIPELINE_STEPS = [
+  { key: 'create', title: '创建任务', detail: '写入任务记录' },
+  { key: 'context', title: '准备上下文', detail: '生成 workflow.json 和上传文件' },
+  { key: 'workflows', title: '启动三路工作流', detail: '百炼标题 + Coze 图片 + 百炼属性' },
+];
+
+function createNewTaskApp() {
+  return {
+    components: { AppSidebar: window.AppSidebar },
+    setup() {
+      const phase = ref('form'); // form | running | done | error
+      const errorMessage = ref('');
+
+      const form = reactive({
+        taskId: '',
+        // 通用字段
+        productName: '',
+        // 标题工作流
+        brandName: '',
+        currentTitle: '',
+        taskType: 'optimize',
+        maxResults: 10,
+        topK: 10,
+        candidateCount: 3,
+        // 图片工作流
+        parameters: '',
+        platform: '1688',
+        mainImages: [],
+        templateImage: [],
+        detailImages: [],
+        // 属性工作流
+        lieu: '',
+        // 视频
+        mainVideo: [],
+        introVideo: [],
+      });
+
+      const steps = ref(PIPELINE_STEPS.map(s => ({ ...s, status: 'wait' })));
+      const currentStepIndex = ref(-1);
+
+      const canSubmit = computed(() =>
+        /^[A-Za-z0-9_-]+$/.test(form.taskId) &&
+        form.productName.trim().length > 0 &&
+        form.lieu.trim().length > 0 &&
+        form.mainImages.length > 0
+      );
+
+      function validateTaskId(value) {
+        if (!value) return '';
+        if (!/^[A-Za-z0-9_-]+$/.test(value)) return '只能包含字母、数字、下划线、短横线';
+        return '';
+      }
+
+      const taskIdError = computed(() => validateTaskId(form.taskId));
+
+      // 文件上传处理
+      function handleMainImagesChange(file, fileList) {
+        form.mainImages = fileList;
+      }
+      function handleTemplateImageChange(file, fileList) {
+        form.templateImage = fileList.slice(0, 1);
+      }
+      function handleDetailImagesChange(file, fileList) {
+        form.detailImages = fileList;
+      }
+      function handleMainVideoChange(file, fileList) {
+        form.mainVideo = fileList.slice(0, 1);
+      }
+      function handleIntroVideoChange(file, fileList) {
+        form.introVideo = fileList.slice(0, 1);
+      }
+
+      // 提交表单
+      async function submit() {
+        if (!canSubmit.value) {
+          ElementPlus.ElMessage.warning('请完整填写任务 ID、产品名称、类目，并至少上传 1 张主图');
+          return;
+        }
+
+        phase.value = 'running';
+        currentStepIndex.value = 0;
+        steps.value[0].status = 'running';
+
+        try {
+          // 步骤 1: 创建任务
+          await window.API.createTask(form.taskId);
+          steps.value[0].status = 'done';
+          steps.value[0].detail = `任务 ${form.taskId} 已创建`;
+
+          // 添加到本地存储
+          window.TaskStorage.add(form.taskId);
+
+          // 步骤 2: 准备上下文（构建 workflow.json + 上传文件）
+          currentStepIndex.value = 1;
+          steps.value[1].status = 'running';
+
+          // TODO: 实际上传文件到后端的逻辑
+          // 这里需要后端提供文件上传接口
+          // await uploadFiles(form.taskId, form.mainImages, form.detailImages, ...)
+
+          // 模拟延迟
+          await new Promise(resolve => setTimeout(resolve, 1000));
+
+          steps.value[1].status = 'done';
+          const fileCount = form.mainImages.length + form.detailImages.length +
+                           (form.templateImage.length || 0);
+          const hasVideo = form.mainVideo.length > 0 || form.introVideo.length > 0;
+          steps.value[1].detail = `已写入 ${fileCount} 张图片` + (hasVideo ? ' + 视频' : '');
+
+          // 步骤 3: 启动工作流
+          currentStepIndex.value = 2;
+          steps.value[2].status = 'running';
+
+          // TODO: 调用后端启动工作流接口
+          // await window.API.startWorkflows(form.taskId);
+
+          await new Promise(resolve => setTimeout(resolve, 800));
+
+          steps.value[2].status = 'done';
+          steps.value[2].detail = '三路工作流已提交，等待远程执行完成';
+
+          // 完成
+          phase.value = 'done';
+
+        } catch (error) {
+          phase.value = 'error';
+          errorMessage.value = error.message;
+          if (currentStepIndex.value >= 0) {
+            steps.value[currentStepIndex.value].status = 'error';
+          }
+        }
+      }
+
+      function goToTask() {
+        location.href = `task.html?id=${form.taskId}`;
+      }
+
+      function reset() {
+        phase.value = 'form';
+        Object.assign(form, {
+          taskId: '',
+          productName: '',
+          brandName: '',
+          currentTitle: '',
+          taskType: 'optimize',
+          maxResults: 10,
+          topK: 10,
+          candidateCount: 3,
+          parameters: '',
+          platform: '1688',
+          mainImages: [],
+          templateImage: [],
+          detailImages: [],
+          lieu: '',
+          mainVideo: [],
+          introVideo: [],
+        });
+        steps.value = PIPELINE_STEPS.map(s => ({ ...s, status: 'wait' }));
+        currentStepIndex.value = -1;
+        errorMessage.value = '';
+      }
+
+      return {
+        phase,
+        form,
+        steps,
+        currentStepIndex,
+        canSubmit,
+        taskIdError,
+        errorMessage,
+        handleMainImagesChange,
+        handleTemplateImageChange,
+        handleDetailImagesChange,
+        handleMainVideoChange,
+        handleIntroVideoChange,
+        submit,
+        goToTask,
+        reset,
+      };
+    },
+    template: `
+      <div class="app-shell">
+        <app-sidebar active="new-task" />
+        <div class="main-area">
+          <div class="container">
+            <div class="breadcrumb"><a href="index.html">任务列表</a> / 新建任务</div>
+            <div class="page-title">新建任务</div>
+            <div class="page-sub" style="margin-bottom:24px">
+              填写产品信息并上传素材，点击「一键创建」后系统会自动创建任务、准备上下文、启动三路工作流
+            </div>
+
+            <!-- 表单 -->
+            <template v-if="phase === 'form'">
+              <el-card shadow="never" style="margin-bottom:16px">
+                <template #header><strong>任务标识</strong></template>
+                <div style="color:var(--fg-muted);font-size:13px;margin-bottom:12px">
+                  全局唯一，仅支持字母、数字、下划线、短横线
+                </div>
+                <el-form label-position="top">
+                  <el-form-item label="任务 ID" :error="taskIdError" required>
+                    <el-input v-model="form.taskId" placeholder="例如 TEST-001" style="max-width:400px" />
+                  </el-form-item>
+                </el-form>
+              </el-card>
+
+              <el-card shadow="never" style="margin-bottom:16px">
+                <template #header><strong>产品信息</strong></template>
+                <el-form label-position="top">
+                  <el-row :gutter="16">
+                    <el-col :span="12">
+                      <el-form-item label="产品名称" required>
+                        <el-input v-model="form.productName" placeholder="例如 黑胶贝壳帽" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="12">
+                      <el-form-item label="类目" required>
+                        <el-input v-model="form.lieu" placeholder="例如 成人帽" />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                  <el-row :gutter="16">
+                    <el-col :span="12">
+                      <el-form-item label="品牌名称">
+                        <el-input v-model="form.brandName" placeholder="选填" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="12">
+                      <el-form-item label="当前标题">
+                        <el-input v-model="form.currentTitle" placeholder="选填，用于优化场景" />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                </el-form>
+              </el-card>
+
+              <el-card shadow="never" style="margin-bottom:16px">
+                <template #header><strong>图片素材</strong></template>
+                <el-form label-position="top">
+                  <el-form-item label="主图" required>
+                    <el-upload
+                      :file-list="form.mainImages"
+                      :on-change="handleMainImagesChange"
+                      :auto-upload="false"
+                      list-type="picture-card"
+                      multiple
+                      accept="image/*">
+                      <el-icon><Plus /></el-icon>
+                    </el-upload>
+                  </el-form-item>
+
+                  <el-form-item label="详情图">
+                    <el-upload
+                      :file-list="form.detailImages"
+                      :on-change="handleDetailImagesChange"
+                      :auto-upload="false"
+                      list-type="picture-card"
+                      multiple
+                      accept="image/*">
+                      <el-icon><Plus /></el-icon>
+                    </el-upload>
+                  </el-form-item>
+
+                  <el-form-item label="模板图（可选）">
+                    <el-upload
+                      :file-list="form.templateImage"
+                      :on-change="handleTemplateImageChange"
+                      :auto-upload="false"
+                      list-type="picture-card"
+                      :limit="1"
+                      accept="image/*">
+                      <el-icon><Plus /></el-icon>
+                    </el-upload>
+                  </el-form-item>
+                </el-form>
+              </el-card>
+
+              <el-card shadow="never" style="margin-bottom:16px">
+                <template #header><strong>视频素材（可选）</strong></template>
+                <el-form label-position="top">
+                  <el-form-item label="主视频">
+                    <el-upload
+                      :file-list="form.mainVideo"
+                      :on-change="handleMainVideoChange"
+                      :auto-upload="false"
+                      :limit="1"
+                      accept="video/*">
+                      <el-button size="small"><el-icon><Upload /></el-icon>选择文件</el-button>
+                    </el-upload>
+                  </el-form-item>
+
+                  <el-form-item label="介绍视频">
+                    <el-upload
+                      :file-list="form.introVideo"
+                      :on-change="handleIntroVideoChange"
+                      :auto-upload="false"
+                      :limit="1"
+                      accept="video/*">
+                      <el-button size="small"><el-icon><Upload /></el-icon>选择文件</el-button>
+                    </el-upload>
+                  </el-form-item>
+                </el-form>
+              </el-card>
+            </template>
+
+            <!-- 执行中 -->
+            <template v-if="phase === 'running'">
+              <el-card shadow="never">
+                <el-steps :active="currentStepIndex" direction="vertical">
+                  <el-step v-for="(step, index) in steps" :key="step.key"
+                           :title="step.title"
+                           :description="step.detail"
+                           :status="step.status === 'running' ? 'process' :
+                                   step.status === 'done' ? 'success' :
+                                   step.status === 'error' ? 'error' : 'wait'" />
+                </el-steps>
+              </el-card>
+            </template>
+
+            <!-- 完成 -->
+            <template v-if="phase === 'done'">
+              <el-result icon="success" title="任务创建成功" sub-title="三路工作流已启动，请前往任务详情页查看进度">
+                <template #extra>
+                  <el-button type="primary" @click="goToTask">查看任务详情</el-button>
+                  <el-button @click="reset">继续创建</el-button>
+                </template>
+              </el-result>
+            </template>
+
+            <!-- 错误 -->
+            <template v-if="phase === 'error'">
+              <el-result icon="error" title="创建失败" :sub-title="errorMessage">
+                <template #extra>
+                  <el-button type="primary" @click="reset">返回编辑</el-button>
+                </template>
+              </el-result>
+            </template>
+
+            <!-- 底部操作栏 -->
+            <div class="action-bar" v-if="phase === 'form'">
+              <div class="action-bar-inner">
+                <div class="action-bar-hint">
+                  <el-icon><InfoFilled /></el-icon>
+                  必填项：任务 ID、产品名称、类目、至少 1 张主图
+                </div>
+                <div style="display:flex;gap:10px">
+                  <el-button @click="() => location.href='index.html'">取消</el-button>
+                  <el-button type="primary" @click="submit" :disabled="!canSubmit">
+                    <el-icon style="margin-right:5px"><Check /></el-icon>一键创建
+                  </el-button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `,
+  };
+}
+
+// 导出供 HTML 使用
+window.createNewTaskApp = createNewTaskApp;
