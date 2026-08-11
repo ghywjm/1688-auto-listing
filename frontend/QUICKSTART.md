@@ -11,13 +11,15 @@ python -m uvicorn auto_listing.web.server:app --host 0.0.0.0 --port 4060
 
 ### 2. 打开前端页面
 ```bash
-# 方式一：直接用浏览器打开
-open frontend/public/index.html
+# 方式一：使用启动脚本（推荐）
+cd frontend
+./start.sh
+# 然后浏览器访问 http://localhost:8080/public/
 
-# 方式二：启动本地服务器（推荐，避免某些浏览器的文件协议限制）
-cd frontend/public
+# 方式二：手动启动服务器
+cd frontend
 python3 -m http.server 8080
-# 然后浏览器访问 http://localhost:8080
+# 然后浏览器访问 http://localhost:8080/public/index.html
 ```
 
 ### 3. 开始使用
@@ -28,17 +30,17 @@ python3 -m http.server 8080
 ## 📋 功能页面
 
 ### 任务列表 (`index.html`)
-- **URL**: `http://localhost:8080/index.html`
+- **URL**: `http://localhost:8080/public/index.html`
 - **功能**: 查看所有任务，按状态分组
 - **特点**: 每 5 秒自动刷新
 
 ### 任务详情 (`task.html`)
-- **URL**: `http://localhost:8080/task.html?id=TEST-001`
+- **URL**: `http://localhost:8080/public/task.html?id=TEST-001`
 - **功能**: 查看任务详情，三路工作流进度追踪
 - **特点**: 每 3 秒自动更新状态
 
 ### 新建任务 (`new-task.html`)
-- **URL**: `http://localhost:8080/new-task.html`
+- **URL**: `http://localhost:8080/public/new-task.html`
 - **功能**: 创建新任务，一键提交全流程
 - **工作流**:
   1. 填写任务 ID（如 `TEST-002`）
@@ -49,7 +51,7 @@ python3 -m http.server 8080
   6. 自动跳转到任务详情页
 
 ### 图片审核 (`image-review.html`)
-- **URL**: `http://localhost:8080/image-review.html?taskId=TEST-001`
+- **URL**: `http://localhost:8080/public/image-review.html?taskId=TEST-001`
 - **功能**: 审核图片，标记问题，提交优化请求
 - **工作流**:
   1. 页面加载所有图片槽位
@@ -58,7 +60,7 @@ python3 -m http.server 8080
   4. 选择"提交优化请求"或"全部通过"
 
 ### 运营配置 (`operations-config.html`)
-- **URL**: `http://localhost:8080/operations-config.html`
+- **URL**: `http://localhost:8080/public/operations-config.html`
 - **功能**: 管理物流配置和数量报价表
 - **操作**:
   - 在线编辑表格数据
@@ -67,7 +69,7 @@ python3 -m http.server 8080
   - 下载当前配置为 Excel
 
 ### API 测试 (`test-api.html`)
-- **URL**: `http://localhost:8080/test-api.html`
+- **URL**: `http://localhost:8080/public/test-api.html`
 - **功能**: 快速测试后端接口
 - **用途**: 调试、验证接口功能
 
