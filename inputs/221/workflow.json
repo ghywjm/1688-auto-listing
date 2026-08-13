@@ -1,0 +1,20 @@
+{
+  "title": {
+    "product_info": "黑胶贝壳帽",
+    "current_title": "",
+    "task_type": "optimize",
+    "max_results": 10,
+    "top_k": 10,
+    "candidate_count": 6,
+    "brand_name": ""
+  },
+  "images": {
+    "parameters": "卡其色,黑色,粉色,藏青色,米色",
+    "platform": "1688",
+    "Product_Name": "黑胶贝壳帽"
+  },
+  "shuxing": {
+    "lieu": "成人帽",
+    "product_name": "黑胶贝壳帽"
+  }
+}

@@ -194,6 +194,27 @@ class AiWorkflow:
             # 成功后清除重试状态
             self._clear_retry_state(job_id, "title/retry_state.json")
 
+            # 百炼平台侧失败（如模型调度异常），清除旧提交并重新提交
+            if result.status is RemoteRunStatus.FAILED or result.status is RemoteRunStatus.CANCELLED:
+                for path in ("title/submission.json", "title/submission_intent.json", "title/status.json"):
+                    if self.artifact_store.exists(job_id, path):
+                        self.artifact_store.delete(job_id, path)
+                input_data = self.artifact_store.read_json(job_id, "title/input.json")
+                if not isinstance(input_data, dict):
+                    raise WorkflowOutputError("百炼标题输入快照必须是 JSON 对象")
+                self._write_submission_intent(job_id, "title/submission_intent.json")
+                new_result = self.bailian_client.submit(
+                    self.bailian_prompt,
+                    build_bailian_biz_params(input_data),
+                )
+                self._persist_submission(
+                    job_id,
+                    "title/submission.json",
+                    "title/submission_intent.json",
+                    new_result,
+                )
+                return new_result
+
             if result.status is RemoteRunStatus.COMPLETED:
                 raw_text = extract_bailian_output_text(result.raw_response)
                 normalized = parse_title_candidates(raw_text)
