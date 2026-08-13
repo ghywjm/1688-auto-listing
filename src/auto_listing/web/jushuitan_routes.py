@@ -27,7 +27,7 @@ class WorkflowJushuitanSkuQueryRequest(BaseModel):
     """表示外部工作流提交的聚水潭商品名称查询条件。"""
 
     name: str = Field(min_length=1, max_length=200)
-    match_mode: Literal["fuzzy", "exact"] = "fuzzy"
+    match_mode: Literal["fuzzy", "exact"] = "exact"
     page_index: int = Field(default=1, ge=1)
     page_size: int = Field(default=100, ge=1, le=100)
 

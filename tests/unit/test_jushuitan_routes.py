@@ -76,15 +76,15 @@ def test_workflow_jushuitan_sku_query_is_api_key_protected(tmp_path: Path) -> No
         "SKU-001",
         "SKU-002",
     ]
-    assert service.calls == [("厨房盐罐", False, 1, 100)]
+    assert service.calls == [("厨房盐罐", True, 1, 100)]
 
-    exact = client.post(
+    fuzzy = client.post(
         "/workflow/jushuitan/sku/query",
         headers={"Authorization": "Bearer 147258"},
-        json={"name": "厨房盐罐", "match_mode": "exact"},
+        json={"name": "厨房盐罐", "match_mode": "fuzzy"},
     )
-    assert exact.status_code == 200
-    assert service.calls[-1] == ("厨房盐罐", True, 1, 100)
+    assert fuzzy.status_code == 200
+    assert service.calls[-1] == ("厨房盐罐", False, 1, 100)
 
     unauthorized = client.post(
         "/workflow/jushuitan/sku/query",

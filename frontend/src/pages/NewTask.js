@@ -91,42 +91,53 @@ function createNewTaskApp() {
         steps.value[0].status = 'running';
 
         try {
-          // 步骤 1: 创建任务
-          await window.API.createTask(form.taskId);
+          // 构建三路工作流输入
+          const titleInput = {
+            image_url: form.mainImages.map(f => URL.createObjectURL(f.raw)),
+            product_info: form.productName,
+            current_title: '',
+            task_type: form.taskType,
+            max_results: form.maxResults,
+            top_k: form.topK,
+            candidate_count: form.candidateCount,
+            brand_name: ''
+          };
+
+          const imageInput = {
+            main_image: form.skuImages.map(f => URL.createObjectURL(f.raw)),
+            moban: form.templateImage.length > 0 ? URL.createObjectURL(form.templateImage[0].raw) : '',
+            detail_image: form.detailImages.map(f => URL.createObjectURL(f.raw)),
+            platform: form.platform,
+            parameters: form.parameters
+          };
+
+          const attributeInput = {
+            lieu: form.lieu,
+            product_name: form.productName
+          };
+
+          // 调用全流程接口
+          const response = await window.API.submitFullPipeline({
+            task_id: form.taskId,
+            title_input: titleInput,
+            image_input: imageInput,
+            attribute_input: attributeInput
+          });
+
           steps.value[0].status = 'done';
           steps.value[0].detail = `任务 ${form.taskId} 已创建`;
 
           // 添加到本地存储
           window.TaskStorage.add(form.taskId);
 
-          // 步骤 2: 准备上下文（构建 workflow.json + 上传文件）
-          currentStepIndex.value = 1;
-          steps.value[1].status = 'running';
-
-          // TODO: 实际上传文件到后端的逻辑
-          // 这里需要后端提供文件上传接口
-          // await uploadFiles(form.taskId, form.mainImages, form.detailImages, ...)
-
-          // 模拟延迟
-          await new Promise(resolve => setTimeout(resolve, 1000));
-
           steps.value[1].status = 'done';
           const fileCount = form.skuImages.length + form.mainImages.length +
                            form.detailImages.length + (form.templateImage.length || 0);
           const hasVideo = form.mainVideo.length > 0 || form.introVideo.length > 0;
-          steps.value[1].detail = `已写入 ${fileCount} 张图片` + (hasVideo ? ' + 视频' : '');
-
-          // 步骤 3: 启动工作流
-          currentStepIndex.value = 2;
-          steps.value[2].status = 'running';
-
-          // TODO: 调用后端启动工作流接口
-          // await window.API.startWorkflows(form.taskId);
-
-          await new Promise(resolve => setTimeout(resolve, 800));
+          steps.value[1].detail = `已提交 ${fileCount} 张图片` + (hasVideo ? ' + 视频' : '');
 
           steps.value[2].status = 'done';
-          steps.value[2].detail = '三路工作流已提交，等待远程执行完成';
+          steps.value[2].detail = response.message || '三路工作流已提交';
 
           // 完成
           phase.value = 'done';
@@ -144,7 +155,16 @@ function createNewTaskApp() {
         location.href = `task.html?id=${form.taskId}`;
       }
 
+      function resetToForm() {
+        // 只重置状态，保留表单数据
+        phase.value = 'form';
+        steps.value = PIPELINE_STEPS.map(s => ({ ...s, status: 'wait' }));
+        currentStepIndex.value = -1;
+        errorMessage.value = '';
+      }
+
       function reset() {
+        // 清空所有数据
         phase.value = 'form';
         Object.assign(form, {
           taskId: '',
@@ -185,6 +205,7 @@ function createNewTaskApp() {
         submit,
         goToTask,
         reset,
+        resetToForm,
       };
     },
     template: `
@@ -374,7 +395,7 @@ function createNewTaskApp() {
             <template v-if="phase === 'error'">
               <el-result icon="error" title="创建失败" :sub-title="errorMessage">
                 <template #extra>
-                  <el-button type="primary" @click="reset">返回编辑</el-button>
+                  <el-button type="primary" @click="resetToForm">返回编辑</el-button>
                 </template>
               </el-result>
             </template>
