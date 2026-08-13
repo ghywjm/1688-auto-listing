@@ -69,9 +69,9 @@ class InputUploadService:
             counts[slot] += 1
         if counts["sku"] < 1:
             raise WorkflowInputError("SKU 图至少需要一张")
-        if counts["moban"] != 1:
+        if counts["moban"] > 1:
             raise WorkflowInputError(
-                f"模板图必须恰好一张，当前为 {counts['moban']} 张"
+                f"模板图最多一张，当前为 {counts['moban']} 张"
             )
         if counts["main"] < 1:
             raise WorkflowInputError("百炼标题主图至少需要一张")
