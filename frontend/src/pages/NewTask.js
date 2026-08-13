@@ -28,9 +28,11 @@ function createNewTaskApp() {
         // 图片工作流
         parameters: '',
         platform: '1688',
-        mainImages: [],
+        skuImages: [],
         templateImage: [],
         detailImages: [],
+        // 其他工作流
+        mainImages: [],
         // 属性工作流
         lieu: '',
         // 视频
@@ -46,7 +48,7 @@ function createNewTaskApp() {
         form.productName.trim().length > 0 &&
         form.lieu.trim().length > 0 &&
         form.parameters.trim().length > 0 &&
-        form.mainImages.length > 0
+        form.skuImages.length > 0
       );
 
       function validateTaskId(value) {
@@ -58,6 +60,9 @@ function createNewTaskApp() {
       const taskIdError = computed(() => validateTaskId(form.taskId));
 
       // 文件上传处理
+      function handleSkuImagesChange(file, fileList) {
+        form.skuImages = fileList;
+      }
       function handleMainImagesChange(file, fileList) {
         form.mainImages = fileList;
       }
@@ -77,7 +82,7 @@ function createNewTaskApp() {
       // 提交表单
       async function submit() {
         if (!canSubmit.value) {
-          ElementPlus.ElMessage.warning('请完整填写任务 ID、产品名称、类目，并至少上传 1 张主图');
+          ElementPlus.ElMessage.warning('请完整填写任务 ID、产品名称、类目、SKU 颜色，并至少上传 1 张 SKU 图');
           return;
         }
 
@@ -106,8 +111,8 @@ function createNewTaskApp() {
           await new Promise(resolve => setTimeout(resolve, 1000));
 
           steps.value[1].status = 'done';
-          const fileCount = form.mainImages.length + form.detailImages.length +
-                           (form.templateImage.length || 0);
+          const fileCount = form.skuImages.length + form.mainImages.length +
+                           form.detailImages.length + (form.templateImage.length || 0);
           const hasVideo = form.mainVideo.length > 0 || form.introVideo.length > 0;
           steps.value[1].detail = `已写入 ${fileCount} 张图片` + (hasVideo ? ' + 视频' : '');
 
@@ -150,9 +155,10 @@ function createNewTaskApp() {
           candidateCount: 3,
           parameters: '',
           platform: '1688',
-          mainImages: [],
+          skuImages: [],
           templateImage: [],
           detailImages: [],
+          mainImages: [],
           lieu: '',
           mainVideo: [],
           introVideo: [],
@@ -170,6 +176,7 @@ function createNewTaskApp() {
         canSubmit,
         taskIdError,
         errorMessage,
+        handleSkuImagesChange,
         handleMainImagesChange,
         handleTemplateImageChange,
         handleDetailImagesChange,
@@ -261,10 +268,10 @@ function createNewTaskApp() {
               <el-card shadow="never" style="margin-bottom:16px">
                 <template #header><strong>图片素材</strong></template>
                 <el-form label-position="top">
-                  <el-form-item label="主图" required>
+                  <el-form-item label="SKU图" required>
                     <el-upload
-                      :file-list="form.mainImages"
-                      :on-change="handleMainImagesChange"
+                      :file-list="form.skuImages"
+                      :on-change="handleSkuImagesChange"
                       :auto-upload="false"
                       list-type="picture-card"
                       multiple
@@ -273,7 +280,7 @@ function createNewTaskApp() {
                     </el-upload>
                   </el-form-item>
 
-                  <el-form-item label="详情图">
+                  <el-form-item label="细节图">
                     <el-upload
                       :file-list="form.detailImages"
                       :on-change="handleDetailImagesChange"
@@ -292,6 +299,18 @@ function createNewTaskApp() {
                       :auto-upload="false"
                       list-type="picture-card"
                       :limit="1"
+                      accept="image/*">
+                      <el-icon><Plus /></el-icon>
+                    </el-upload>
+                  </el-form-item>
+
+                  <el-form-item label="主图">
+                    <el-upload
+                      :file-list="form.mainImages"
+                      :on-change="handleMainImagesChange"
+                      :auto-upload="false"
+                      list-type="picture-card"
+                      multiple
                       accept="image/*">
                       <el-icon><Plus /></el-icon>
                     </el-upload>
@@ -365,7 +384,7 @@ function createNewTaskApp() {
               <div class="action-bar-inner">
                 <div class="action-bar-hint">
                   <el-icon><InfoFilled /></el-icon>
-                  必填项：任务 ID、产品名称、类目、SKU 颜色、至少 1 张主图
+                  必填项：任务 ID、产品名称、类目、SKU 颜色、至少 1 张 SKU 图
                 </div>
                 <div style="display:flex;gap:10px">
                   <el-button @click="() => location.href='index.html'">取消</el-button>
