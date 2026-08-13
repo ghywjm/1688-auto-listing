@@ -41,9 +41,9 @@ function createTaskListApp() {
             if (result.status === 'fulfilled') {
               const task = result.value;
               validTasks.push({
-                id: task.job_id,
+                id: task.task_id,
                 state: task.state,
-                item: task.published_offer_id || '—',
+                item: task.published_item_id || '—',
                 created: window.formatTime(task.created_at),
                 updated: window.formatTime(task.updated_at),
                 revision: task.revision,

@@ -27,6 +27,7 @@ function createTaskDetailApp() {
     setup() {
       const loading = ref(true);
       const task = ref(null);
+      const pipelineStatus = ref(null);
       const error = ref(null);
       const refreshTimer = ref(null);
 
@@ -54,8 +55,12 @@ function createTaskDetailApp() {
         }
 
         try {
-          const data = await window.API.getTask(taskId);
-          task.value = data;
+          const [taskData, statusData] = await Promise.all([
+            window.API.getTask(taskId),
+            window.API.getFullPipelineStatus(taskId).catch(() => null),
+          ]);
+          task.value = taskData;
+          pipelineStatus.value = statusData;
           error.value = null;
         } catch (err) {
           error.value = err.message;
@@ -90,17 +95,23 @@ function createTaskDetailApp() {
         }
       }
 
-      // 格式化工作流数据
+      // 格式化工作流数据（来自 full-pipeline status）
       const workflows = computed(() => {
-        if (!task.value?.workflows) return [];
-        return Object.entries(task.value.workflows).map(([key, wf]) => ({
-          key,
-          label: wf.label || key,
-          icon: wf.icon || 'Document',
-          runId: wf.runId,
-          refreshed: wf.refreshed,
-        }));
+        const s = pipelineStatus.value;
+        if (!s) return [];
+        return [
+          { key: 'title', label: '百炼标题', status: s.title_status },
+          { key: 'images', label: 'Coze 图片', status: s.image_status },
+          { key: 'attribute', label: '百炼属性', status: s.task_state },
+        ];
       });
+
+      const workflowStatusType = (status) => {
+        if (status === 'COMPLETED' || status === 'DRAFT_READY') return 'success';
+        if (status === 'RUNNING' || status === 'QUEUED') return 'warning';
+        if (status === 'FAILED') return 'danger';
+        return 'info';
+      };
 
       // 格式化属性列表
       const attributes = computed(() => {
@@ -152,6 +163,7 @@ function createTaskDetailApp() {
         currentStep,
         isRunning,
         workflows,
+        workflowStatusType,
         attributes,
         skus,
         imageStats,
@@ -214,7 +226,7 @@ function createTaskDetailApp() {
                     <template #header><strong>基本信息</strong></template>
                     <el-descriptions :column="1" border>
                       <el-descriptions-item label="任务 ID">
-                        <span class="mono">{{ task.job_id }}</span>
+                        <span class="mono">{{ task.task_id }}</span>
                       </el-descriptions-item>
                       <el-descriptions-item label="状态">
                         <el-tag :type="STATE_META[task.state].type" effect="light">
@@ -230,8 +242,8 @@ function createTaskDetailApp() {
                       <el-descriptions-item label="更新时间">
                         {{ formatDateTime(task.updated_at) }}
                       </el-descriptions-item>
-                      <el-descriptions-item label="已发布商品" v-if="task.published_offer_id">
-                        <span class="mono">{{ task.published_offer_id }}</span>
+                      <el-descriptions-item label="已发布商品" v-if="task.published_item_id">
+                        <span class="mono">{{ task.published_item_id }}</span>
                       </el-descriptions-item>
                     </el-descriptions>
                   </el-card>
@@ -240,12 +252,13 @@ function createTaskDetailApp() {
                 <el-col :span="12">
                   <el-card shadow="never">
                     <template #header><strong>工作流状态</strong></template>
+                    <div v-if="workflows.length === 0" style="color:var(--fg-subtle);font-size:13px">暂无数据</div>
                     <div v-for="wf in workflows" :key="wf.key"
-                         style="display:flex;align-items:center;gap:10px;padding:8px 0">
-                      <el-icon><component :is="wf.icon" /></el-icon>
-                      <span style="flex:1">{{ wf.label }}</span>
-                      <span class="mono" style="font-size:12px;color:var(--fg-muted)">{{ wf.runId }}</span>
-                      <span style="font-size:12px;color:var(--fg-subtle)">{{ wf.refreshed }}</span>
+                         style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border-light)">
+                      <span style="flex:1;font-size:14px">{{ wf.label }}</span>
+                      <el-tag :type="workflowStatusType(wf.status)" size="small" effect="plain">
+                        {{ wf.status || 'UNKNOWN' }}
+                      </el-tag>
                     </div>
                   </el-card>
                 </el-col>
