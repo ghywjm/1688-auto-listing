@@ -149,7 +149,7 @@ const API = {
 
   // 生成发布参数
   preparePayload(taskId) {
-    return apiRequest('POST', `/api/v2/tasks/${taskId}/payload/prepare`);
+    return apiRequest('POST', `/api/v2/tasks/${taskId}/prepare-payload`);
   },
 
   // 获取发布参数
@@ -159,7 +159,7 @@ const API = {
 
   // 获取校验结果
   getValidation(taskId) {
-    return apiRequest('GET', `/api/v2/tasks/${taskId}/payload/validation`);
+    return apiRequest('GET', `/api/v2/tasks/${taskId}/validation`);
   },
 
   // 正式发布
@@ -173,7 +173,7 @@ const API = {
 
   // 清理过期任务
   cleanupTasks(dryRun = true, limit = 100, confirmation = null) {
-    return apiRequest('POST', '/api/maintenance/cleanup', {
+    return apiRequest('POST', '/api/v2/maintenance/cleanup', {
       body: { dry_run: dryRun, limit, confirmation },
     });
   },
