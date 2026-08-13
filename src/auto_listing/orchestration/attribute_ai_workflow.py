@@ -126,11 +126,18 @@ class AttributeAiWorkflow:
         self.task_repository.load(job_id)
         completed = self._load_completed_result(job_id)
         if completed is not None:
+            print(f"[属性工作流] job_id={job_id} 已完成，跳过轮询")
             return completed
         submission = self._load_optional_run(job_id, SUBMISSION_PATH)
         if submission is None:
             raise WorkflowOutputError("属性工作流任务尚未提交")
+
+        print(f"[属性工作流] 轮询状态: job_id={job_id}, remote_id={submission.remote_id}")
+
         result = self.gateway.retrieve(submission.remote_id)
+
+        print(f"[属性工作流] 当前状态: {result.status.value}, job_id={job_id}")
+
         if result.remote_id != submission.remote_id:
             raise WorkflowOutputError("属性工作流查询结果的远程任务 ID 不一致")
         self.artifact_repository.write_json(
@@ -146,12 +153,15 @@ class AttributeAiWorkflow:
 
         # 百炼平台侧失败（如模型调度异常），清除旧提交并重新提交
         if result.status is RemoteRunStatus.FAILED or result.status is RemoteRunStatus.CANCELLED:
+            print(f"[属性工作流] 检测到 {result.status.value} 状态，准备自动重试")
+            print(f"[属性工作流] 删除旧提交记录: job_id={job_id}")
             for path in (SUBMISSION_PATH, INTENT_PATH, STATUS_PATH):
                 if self.artifact_repository.exists(job_id, path):
                     self.artifact_repository.delete(job_id, path)
             input_data = AttributeWorkflowTaskInputV2.model_validate(
                 self.artifact_repository.read_json(job_id, INPUT_PATH)
             )
+            print(f"[属性工作流] 重新提交工作流: job_id={job_id}")
             self.artifact_repository.write_json(
                 job_id,
                 INTENT_PATH,
@@ -167,17 +177,21 @@ class AttributeAiWorkflow:
                 new_result.model_dump(mode="json"),
             )
             self.artifact_repository.delete(job_id, INTENT_PATH)
+            print(f"[属性工作流] 重新提交成功，新执行ID: {new_result.remote_id}")
             return new_result
 
         if result.status is RemoteRunStatus.COMPLETED:
             try:
+                print(f"[属性工作流] 解析输出结果: job_id={job_id}")
                 normalized = parse_attribute_response(result.raw_response)
                 self.artifact_repository.write_json(
                     job_id,
                     NORMALIZED_PATH,
                     normalized.model_dump(mode="json", by_alias=True),
                 )
+                print(f"[属性工作流] 完成，生成 {len(normalized.attributes)} 个属性")
             except WorkflowOutputError as exc:
+                print(f"[属性工作流] 解析失败: {exc}")
                 self.artifact_repository.write_json(
                     job_id,
                     PARSE_ERROR_PATH,

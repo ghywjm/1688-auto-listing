@@ -171,10 +171,13 @@ class AiWorkflow:
             "title/status.json",
         )
         if completed is not None:
+            print(f"[标题工作流] job_id={job_id} 已完成，跳过轮询")
             return completed
         submission = self._require_submission(job_id, "title/submission.json", "百炼标题")
         if self.bailian_client is None:
             raise ExternalConfigurationError("百炼标题工作流尚未配置")
+
+        print(f"[标题工作流] 轮询状态: job_id={job_id}, remote_id={submission.remote_id}")
 
         # 加载重试状态
         retry_state = self._load_retry_state(job_id, "title/retry_state.json")
@@ -187,6 +190,8 @@ class AiWorkflow:
                 retry_state=retry_state,
             )
 
+            print(f"[标题工作流] 当前状态: {result.status.value}, job_id={job_id}")
+
             # 验证远程ID一致性
             self._verify_remote_id(submission, result, "百炼")
             self._persist_refresh(job_id, "title", result)
@@ -196,12 +201,15 @@ class AiWorkflow:
 
             # 百炼平台侧失败（如模型调度异常），清除旧提交并重新提交
             if result.status is RemoteRunStatus.FAILED or result.status is RemoteRunStatus.CANCELLED:
+                print(f"[标题工作流] 检测到 {result.status.value} 状态，准备自动重试")
+                print(f"[标题工作流] 删除旧提交记录: job_id={job_id}")
                 for path in ("title/submission.json", "title/submission_intent.json", "title/status.json"):
                     if self.artifact_store.exists(job_id, path):
                         self.artifact_store.delete(job_id, path)
                 input_data = self.artifact_store.read_json(job_id, "title/input.json")
                 if not isinstance(input_data, dict):
                     raise WorkflowOutputError("百炼标题输入快照必须是 JSON 对象")
+                print(f"[标题工作流] 重新提交工作流: job_id={job_id}")
                 self._write_submission_intent(job_id, "title/submission_intent.json")
                 new_result = self.bailian_client.submit(
                     self.bailian_prompt,
@@ -213,9 +221,11 @@ class AiWorkflow:
                     "title/submission_intent.json",
                     new_result,
                 )
+                print(f"[标题工作流] 重新提交成功，新执行ID: {new_result.remote_id}")
                 return new_result
 
             if result.status is RemoteRunStatus.COMPLETED:
+                print(f"[标题工作流] 解析输出结果: job_id={job_id}")
                 raw_text = extract_bailian_output_text(result.raw_response)
                 normalized = parse_title_candidates(raw_text)
                 self._write_artifact(
@@ -223,6 +233,7 @@ class AiWorkflow:
                     "title/normalized.json",
                     normalized.model_dump(mode="json"),
                 )
+                print(f"[标题工作流] 完成，生成 {len(normalized.candidates)} 个候选标题")
             return result
 
         except RetryExhaustedError as exc:
@@ -318,10 +329,13 @@ class AiWorkflow:
             "images/status.json",
         )
         if completed is not None:
+            print(f"[图片工作流] job_id={job_id} 已完成，跳过轮询")
             return completed
         submission = self._require_submission(job_id, "images/submission.json", "Coze 图片")
         if self.coze_client is None or not self.coze_workflow_id:
             raise ExternalConfigurationError("Coze 图片工作流尚未配置")
+
+        print(f"[图片工作流] 轮询状态: job_id={job_id}, remote_id={submission.remote_id}")
 
         # 加载重试状态
         retry_state = self._load_retry_state(job_id, "images/retry_state.json")
@@ -334,6 +348,8 @@ class AiWorkflow:
                 retry_state=retry_state,
             )
 
+            print(f"[图片工作流] 当前状态: {result.status.value}, job_id={job_id}")
+
             # 验证远程ID一致性
             self._verify_remote_id(submission, result, "Coze")
             self._persist_refresh(job_id, "images", result)
@@ -343,18 +359,23 @@ class AiWorkflow:
 
             if result.status is RemoteRunStatus.FAILED or result.status is RemoteRunStatus.CANCELLED:
                 # Coze 平台侧失败（如沙箱网络不可达），清除旧提交并重新提交
+                print(f"[图片工作流] 检测到 {result.status.value} 状态，准备自动重试")
+                print(f"[图片工作流] 删除旧提交记录: job_id={job_id}")
                 for path in ("images/submission.json", "images/submission_intent.json", "images/status.json"):
                     if self.artifact_store.exists(job_id, path):
                         self.artifact_store.delete(job_id, path)
                 uploaded = self.artifact_store.read_json(job_id, "images/uploaded_parameters.json")
                 if not isinstance(uploaded, dict):
                     raise WorkflowOutputError("Coze 已上传参数快照必须是 JSON 对象")
+                print(f"[图片工作流] 重新提交工作流: job_id={job_id}")
                 self._write_submission_intent(job_id, "images/submission_intent.json")
                 new_result = self.coze_client.submit(self.coze_workflow_id, uploaded)
                 self._persist_submission(job_id, "images/submission.json", "images/submission_intent.json", new_result)
+                print(f"[图片工作流] 重新提交成功，新执行ID: {new_result.remote_id}")
                 return new_result
 
             if result.status is RemoteRunStatus.COMPLETED:
+                print(f"[图片工作流] 解析输出结果: job_id={job_id}")
                 output = result.raw_response.get("output", result.raw_response)
                 groups = parse_image_groups(output)
                 self._write_artifact(
@@ -363,6 +384,7 @@ class AiWorkflow:
                     groups.model_dump(mode="json"),
                 )
                 self._localize_image_groups(job_id, groups)
+                print(f"[图片工作流] 完成，主图 {len(groups.main or [])} 张，详情图 {len(groups.detail or [])} 张，SKU图 {len(groups.sku or [])} 张")
             return result
 
         except RetryExhaustedError as exc:
