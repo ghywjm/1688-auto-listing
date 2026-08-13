@@ -33,6 +33,10 @@ class ApiKeyMiddleware(BaseHTTPMiddleware):
         if request.url.path == "/health":
             return await call_next(request)
 
+        # CORS 预检请求不携带 API Key，直接放行由 CORS 中间件处理
+        if request.method == "OPTIONS":
+            return await call_next(request)
+
         is_upload = request.url.path in self._UPLOAD_PATHS
         content_length = request.headers.get("content-length")
         if (

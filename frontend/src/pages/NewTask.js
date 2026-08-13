@@ -60,17 +60,23 @@ function createNewTaskApp() {
       const taskIdError = computed(() => validateTaskId(form.taskId));
 
       // 文件上传处理
+      function ensureUrl(fileList) {
+        return fileList.map(f => {
+          if (!f.url && f.raw) f.url = URL.createObjectURL(f.raw);
+          return f;
+        });
+      }
       function handleSkuImagesChange(file, fileList) {
-        form.skuImages = fileList;
+        form.skuImages = ensureUrl(fileList);
       }
       function handleMainImagesChange(file, fileList) {
-        form.mainImages = fileList;
+        form.mainImages = ensureUrl(fileList);
       }
       function handleTemplateImageChange(file, fileList) {
-        form.templateImage = fileList.slice(0, 1);
+        form.templateImage = ensureUrl(fileList.slice(0, 1));
       }
       function handleDetailImagesChange(file, fileList) {
-        form.detailImages = fileList;
+        form.detailImages = ensureUrl(fileList);
       }
       function handleMainVideoChange(file, fileList) {
         form.mainVideo = fileList.slice(0, 1);
