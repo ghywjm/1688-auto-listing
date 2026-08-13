@@ -320,6 +320,19 @@ class AiWorkflow:
             # 成功后清除重试状态
             self._clear_retry_state(job_id, "images/retry_state.json")
 
+            if result.status is RemoteRunStatus.FAILED or result.status is RemoteRunStatus.CANCELLED:
+                # Coze 平台侧失败（如沙箱网络不可达），清除旧提交并重新提交
+                for path in ("images/submission.json", "images/submission_intent.json", "images/status.json"):
+                    if self.artifact_store.exists(job_id, path):
+                        self.artifact_store.delete(job_id, path)
+                uploaded = self.artifact_store.read_json(job_id, "images/uploaded_parameters.json")
+                if not isinstance(uploaded, dict):
+                    raise WorkflowOutputError("Coze 已上传参数快照必须是 JSON 对象")
+                self._write_submission_intent(job_id, "images/submission_intent.json")
+                new_result = self.coze_client.submit(self.coze_workflow_id, uploaded)
+                self._persist_submission(job_id, "images/submission.json", "images/submission_intent.json", new_result)
+                return new_result
+
             if result.status is RemoteRunStatus.COMPLETED:
                 output = result.raw_response.get("output", result.raw_response)
                 groups = parse_image_groups(output)
