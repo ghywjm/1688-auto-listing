@@ -1,19 +1,7 @@
 // 共享侧边栏组件 + 跨页面示例数据。静态预览专用，所有数据均为示例，不发起网络请求。
 
 // ---- 全局共享的示例任务列表（跨 index / task / image-review / new-task 复用同一份数据） ----
-const STATE_META = {
-  CREATED:              { type: 'info',    label: '已创建' },
-  CONTEXT_READY:        { type: 'info',    label: '上下文就绪' },
-  WORKFLOWS_RUNNING:    { type: 'primary', label: '工作流执行中' },
-  RESULTS_READY:        { type: 'primary', label: '结果汇合' },
-  DRAFT_READY:          { type: 'warning', label: '草稿就绪 · 待审查' },
-  ASSET_PREPARING:      { type: 'primary', label: '资产准备中' },
-  READY_FOR_PUBLISH:    { type: 'primary', label: '待发布' },
-  PUBLISHING:           { type: 'warning', label: '发布中' },
-  PUBLISHED:            { type: 'success', label: '已发布' },
-  PUBLISH_REJECTED:     { type: 'danger',  label: '发布被拒绝' },
-  PUBLISH_UNKNOWN:      { type: 'warning', label: '结果未知 · 需人工介入' },
-};
+// STATE_META 已在 state-meta.js 中定义并导出到 window.STATE_META
 
 const RECENT_TASKS = [
   { id: 'JOB-2026-0801-001', state: 'PUBLISHED' },
@@ -31,7 +19,7 @@ const AppSidebar = {
   emits: [],
   setup() {
     function go(url) { location.href = url; }
-    return { RECENT_TASKS, STATE_META, PENDING_IMAGE_REVIEW_COUNT, go };
+    return { RECENT_TASKS, STATE_META: window.STATE_META, PENDING_IMAGE_REVIEW_COUNT, go };
   },
   template: `
     <div class="sidebar">

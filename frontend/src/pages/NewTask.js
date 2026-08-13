@@ -21,8 +21,6 @@ function createNewTaskApp() {
         // 通用字段
         productName: '',
         // 标题工作流
-        brandName: '',
-        currentTitle: '',
         taskType: 'optimize',
         maxResults: 10,
         topK: 10,
@@ -47,6 +45,7 @@ function createNewTaskApp() {
         /^[A-Za-z0-9_-]+$/.test(form.taskId) &&
         form.productName.trim().length > 0 &&
         form.lieu.trim().length > 0 &&
+        form.parameters.trim().length > 0 &&
         form.mainImages.length > 0
       );
 
@@ -145,8 +144,6 @@ function createNewTaskApp() {
         Object.assign(form, {
           taskId: '',
           productName: '',
-          brandName: '',
-          currentTitle: '',
           taskType: 'optimize',
           maxResults: 10,
           topK: 10,
@@ -225,13 +222,36 @@ function createNewTaskApp() {
                   </el-row>
                   <el-row :gutter="16">
                     <el-col :span="12">
-                      <el-form-item label="品牌名称">
-                        <el-input v-model="form.brandName" placeholder="选填" />
+                      <el-form-item label="SKU 颜色" required>
+                        <el-input v-model="form.parameters" placeholder="多个颜色用逗号分隔，如 卡其色,黑色,粉色" />
                       </el-form-item>
                     </el-col>
                     <el-col :span="12">
-                      <el-form-item label="当前标题">
-                        <el-input v-model="form.currentTitle" placeholder="选填，用于优化场景" />
+                      <el-form-item label="平台">
+                        <el-input v-model="form.platform" placeholder="例如 1688" />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                </el-form>
+              </el-card>
+
+              <el-card shadow="never" style="margin-bottom:16px">
+                <template #header><strong>标题生成参数</strong></template>
+                <el-form label-position="top">
+                  <el-row :gutter="16">
+                    <el-col :span="8">
+                      <el-form-item label="同行最大采集数">
+                        <el-input-number v-model="form.maxResults" :min="1" :max="50" style="width:100%" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="8">
+                      <el-form-item label="生意参谋最大采集数">
+                        <el-input-number v-model="form.topK" :min="1" :max="50" style="width:100%" />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="8">
+                      <el-form-item label="生成标题数量">
+                        <el-input-number v-model="form.candidateCount" :min="1" :max="10" style="width:100%" />
                       </el-form-item>
                     </el-col>
                   </el-row>
@@ -345,7 +365,7 @@ function createNewTaskApp() {
               <div class="action-bar-inner">
                 <div class="action-bar-hint">
                   <el-icon><InfoFilled /></el-icon>
-                  必填项：任务 ID、产品名称、类目、至少 1 张主图
+                  必填项：任务 ID、产品名称、类目、SKU 颜色、至少 1 张主图
                 </div>
                 <div style="display:flex;gap:10px">
                   <el-button @click="() => location.href='index.html'">取消</el-button>

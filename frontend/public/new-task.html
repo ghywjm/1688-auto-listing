@@ -36,6 +36,7 @@
 
   <!-- 初始化应用 -->
   <script>
+    (function() {
     const { createApp } = Vue;
     const app = createApp(window.createNewTaskApp());
     app.use(ElementPlus);
@@ -46,6 +47,7 @@
     }
 
     app.mount('#app');
+    })();
   </script>
 </body>
 </html>

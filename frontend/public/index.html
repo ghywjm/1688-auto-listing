@@ -36,16 +36,18 @@
 
   <!-- 初始化应用 -->
   <script>
-    const { createApp } = Vue;
-    const app = createApp(window.createTaskListApp());
-    app.use(ElementPlus);
+    (function() {
+      const { createApp } = Vue;
+      const app = createApp(window.createTaskListApp());
+      app.use(ElementPlus);
 
-    // 注册 Element Plus Icons
-    for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
-      app.component(key, component);
-    }
+      // 注册 Element Plus Icons
+      for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
+        app.component(key, component);
+      }
 
-    app.mount('#app');
+      app.mount('#app');
+    })();
   </script>
 </body>
 </html>
