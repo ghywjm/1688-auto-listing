@@ -237,7 +237,47 @@ const API = {
 
   // ========== 全流程接口 ==========
 
-  // 一键提交三路工作流
+  // 上传图片至输入目录，返回 input_ref
+  async uploadInputs({ inputRef, skuImages, mobanImage, detailImages, mainImages, workflowJson }) {
+    const formData = new FormData();
+    formData.append('input_ref', inputRef);
+    formData.append('workflow_json', JSON.stringify(workflowJson));
+    for (const f of (skuImages || [])) formData.append('sku_images', f.raw, f.name);
+    for (const f of (mobanImage || [])) formData.append('moban_image', f.raw, f.name);
+    for (const f of (detailImages || [])) formData.append('detail_images', f.raw, f.name);
+    for (const f of (mainImages || [])) formData.append('main_images', f.raw, f.name);
+
+    const url = `${API_CONFIG.baseURL}/api/v2/inputs/upload`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'X-API-Key': API_CONFIG.apiKey },
+      body: formData,
+    });
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({}));
+      throw new Error(err.detail || `HTTP ${response.status}`);
+    }
+    return response.json();
+  },
+
+  // 从目录提交三路工作流
+  submitTitleFromDirectory(taskId, inputRef) {
+    return apiRequest('POST', `/api/v2/tasks/${taskId}/workflows/title/submit-from-directory`, {
+      body: { input_ref: inputRef },
+    });
+  },
+  submitImagesFromDirectory(taskId, inputRef) {
+    return apiRequest('POST', `/api/v2/tasks/${taskId}/workflows/images/submit-from-directory`, {
+      body: { input_ref: inputRef },
+    });
+  },
+  submitAttributesFromDirectory(taskId, inputRef, productCode) {
+    return apiRequest('POST', `/api/v2/tasks/${taskId}/workflows/attributes/submit-from-directory`, {
+      body: { input_ref: inputRef, product_code: productCode },
+    });
+  },
+
+  // 一键提交三路工作流（旧接口保留）
   submitFullPipeline(input) {
     return apiRequest('POST', '/api/v2/full-pipeline/submit', {
       body: input,

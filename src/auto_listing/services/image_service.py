@@ -135,7 +135,8 @@ def _extract_sku_bindings(
         if not key:
             raise WorkflowOutputError("SKU 图绑定键不能为空")
         if key in bindings:
-            raise WorkflowOutputError(f"SKU 图绑定键重复：{key}")
+            # 跳过重复的绑定键（保留第一个）
+            continue
         bindings[key] = url
     return bindings
 

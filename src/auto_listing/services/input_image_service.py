@@ -149,15 +149,13 @@ def discover_coze_input_images(root: Path) -> dict[str, object]:
 
     result: dict[str, object] = {}
 
-    # main_image: 主图 + SKU 图
-    main_paths = _discover_images(root / "main", trusted_root=root)
+    # main_image: 仅使用 SKU 图
     sku_paths = _discover_images(root / "sku", trusted_root=root)
-    main_image_paths = main_paths + sku_paths
-    if not main_image_paths:
+    if not sku_paths:
         raise WorkflowInputError(
-            f"Coze 图片字段 main_image 至少需要一张图片：{root / 'main'} 或 {root / 'sku'}"
+            f"Coze 图片字段 main_image 至少需要一张图片：{root / 'sku'}"
         )
-    result["main_image"] = [str(path) for path in main_image_paths]
+    result["main_image"] = [str(path) for path in sku_paths]
 
     # moban: 模板图
     templates = _discover_images(root / "moban", trusted_root=root)

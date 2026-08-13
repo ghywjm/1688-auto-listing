@@ -108,9 +108,14 @@ def is_retryable_error(error: Exception) -> bool:
         "too many requests",
         "503",
         "504",
+        "524",  # Cloudflare timeout
+        "502",  # Bad Gateway
         "连接",
         "超时",
         "限流",
+        "720712044",  # Coze HTTP request failed
+        "720712043",  # Coze HTTP request failed (另一个变体)
+        "http request failed",  # Coze HTTP 错误通用模式
     ]
 
     for pattern in retryable_patterns:

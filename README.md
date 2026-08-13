@@ -25,6 +25,8 @@
 
 
 pkill -f "auto-listing serve"
+
+python -m auto_listing.app serve
 ```
 
 ### 运行测试
@@ -34,7 +36,88 @@ pkill -f "auto-listing serve"
 ./test_full_pipeline.sh
 ```
 
-详细说明见 [测试流程说明.md](./测试流程说明.md)。
+详细说明见 [测试流
+
+📝 标题工作流测试（完全正确版本）
+
+  1. 创建任务（已完成）✅
+
+  TASK_ID="TEST-TITLE-002"
+
+  curl -X POST "http://127.0.0.1:4060/api/v2/tasks" \
+    -H "X-API-Key: 147258" \
+    -H "Content-Type: application/json" \
+    -d "{\"task_id\": \"$TASK_ID\"}" | jq '.'
+
+  2. 提交标题工作流
+
+  curl -X POST "http://127.0.0.1:4060/api/v2/tasks/$TASK_ID/workflows/title/submit-from-directory" \
+    -H "X-API-Key: 147258" \
+    -H "Content-Type: application/json" \
+    -d '{"input_ref": "TEST-001-images"}' | jq '.'
+
+  3. 查询标题状态（注意路径变化！）
+
+  # 等待 30-60 秒后查询
+  curl -X POST "http://127.0.0.1:4060/api/jobs/$TASK_ID/workflows/title/refresh" \
+    -H "X-API-Key: 147258" | jq '.'
+
+  4. 查看标题结果
+
+  cat "data/tasks/$TASK_ID/title_result.json" | jq '.'
+
+
+
+📊 属性工作流测试（正确版本）
+
+  1. 创建任务
+
+  TASK_ID="TEST-ATTR-002"
+
+  curl -X POST "http://127.0.0.1:4060/api/v2/tasks" \
+    -H "X-API-Key: 147258" \
+    -H "Content-Type: application/json" \
+    -d "{\"task_id\": \"$TASK_ID\"}" | jq '.'
+
+  2. 提交属性工作流（从目录）
+
+  curl -X POST "http://127.0.0.1:4060/api/v2/tasks/$TASK_ID/workflows/attributes/submit-from-directory" \
+    -H "X-API-Key: 147258" \
+    -H "Content-Type: application/json" \
+    -d "{
+      \"input_ref\": \"TEST-001-images\",
+      \"product_code\": \"$TASK_ID\"
+    }" | jq '.'
+
+  3. 查询属性状态（每30秒查询一次）
+
+  curl -X POST "http://127.0.0.1:4060/api/v2/tasks/$TASK_ID/workflows/attributes/refresh" \
+    -H "X-API-Key: 147258" | jq '.'
+
+  4. 查看属性结果
+
+  cat "data/tasks/$TASK_ID/attribute_result.json" | jq '.'
+
+
+# 图片：
+  TASK_ID="TEST-IMAGE-001"
+
+  # 直接重新提交（幂等操作）
+  curl -X POST "http://127.0.0.1:4060/api/v2/tasks/$TASK_ID/workflows/images/submit-from-directory" \
+    -H "X-API-Key: 147258" \
+    -H "Content-Type: application/json" \
+    -d '{"input_ref": "TEST-001-images"}' | jq '.'
+
+  然后继续查询状态：
+
+  # 每30秒查询一次
+  curl -X POST "http://127.0.0.1:4060/api/jobs/$TASK_ID/workflows/images/refresh" \
+    -H "X-API-Key: 147258" | jq '.'
+
+
+
+
+
 
 ## 项目简介
 

@@ -21,6 +21,9 @@ class ApiKeyMiddleware(BaseHTTPMiddleware):
         self._api_key = api_key
         self._max_request_body_bytes = max_request_body_bytes
 
+    # 图片上传端点允许最大 100 MiB 的 multipart 请求
+    _UPLOAD_PATHS = frozenset(["/api/v2/inputs/upload"])
+
     async def dispatch(
         self,
         request: Request,
@@ -30,9 +33,11 @@ class ApiKeyMiddleware(BaseHTTPMiddleware):
         if request.url.path == "/health":
             return await call_next(request)
 
+        is_upload = request.url.path in self._UPLOAD_PATHS
         content_length = request.headers.get("content-length")
         if (
-            content_length
+            not is_upload
+            and content_length
             and content_length.isdigit()
             and int(content_length) > self._max_request_body_bytes
         ):

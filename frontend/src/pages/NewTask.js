@@ -91,53 +91,69 @@ function createNewTaskApp() {
         steps.value[0].status = 'running';
 
         try {
-          // 构建三路工作流输入
-          const titleInput = {
-            image_url: form.mainImages.map(f => URL.createObjectURL(f.raw)),
-            product_info: form.productName,
-            current_title: '',
-            task_type: form.taskType,
-            max_results: form.maxResults,
-            top_k: form.topK,
-            candidate_count: form.candidateCount,
-            brand_name: ''
-          };
-
-          const imageInput = {
-            main_image: form.skuImages.map(f => URL.createObjectURL(f.raw)),
-            moban: form.templateImage.length > 0 ? URL.createObjectURL(form.templateImage[0].raw) : '',
-            detail_image: form.detailImages.map(f => URL.createObjectURL(f.raw)),
-            platform: form.platform,
-            parameters: form.parameters
-          };
-
-          const attributeInput = {
-            lieu: form.lieu,
-            product_name: form.productName
-          };
-
-          // 调用全流程接口
-          const response = await window.API.submitFullPipeline({
-            task_id: form.taskId,
-            title_input: titleInput,
-            image_input: imageInput,
-            attribute_input: attributeInput
-          });
-
+          // 步骤 1: 创建任务
+          await window.API.createTask({ task_id: form.taskId });
           steps.value[0].status = 'done';
           steps.value[0].detail = `任务 ${form.taskId} 已创建`;
-
-          // 添加到本地存储
           window.TaskStorage.add(form.taskId);
 
-          steps.value[1].status = 'done';
-          const fileCount = form.skuImages.length + form.mainImages.length +
-                           form.detailImages.length + (form.templateImage.length || 0);
+          // 步骤 2: 上传图片到输入目录
+          currentStepIndex.value = 1;
+          steps.value[1].status = 'running';
+
+          const workflowJson = {
+            title: {
+              image_url: [],
+              product_info: form.productName,
+              current_title: '',
+              task_type: form.taskType,
+              max_results: form.maxResults,
+              top_k: form.topK,
+              candidate_count: form.candidateCount,
+              brand_name: ''
+            },
+            image: {
+              main_image: [],
+              moban: '',
+              detail_image: [],
+              platform: form.platform,
+              parameters: form.parameters
+            },
+            attribute: {
+              lieu: form.lieu,
+              product_name: form.productName
+            }
+          };
+
+          const uploadResult = await window.API.uploadInputs({
+            inputRef: form.taskId,
+            skuImages: form.skuImages,
+            mobanImage: form.templateImage,
+            detailImages: form.detailImages,
+            mainImages: form.mainImages,
+            workflowJson
+          });
+
+          const fileCount = (uploadResult.counts?.sku || 0) +
+                           (uploadResult.counts?.main || 0) +
+                           (uploadResult.counts?.detail_image || 0) +
+                           (uploadResult.counts?.moban || 0);
           const hasVideo = form.mainVideo.length > 0 || form.introVideo.length > 0;
-          steps.value[1].detail = `已提交 ${fileCount} 张图片` + (hasVideo ? ' + 视频' : '');
+          steps.value[1].status = 'done';
+          steps.value[1].detail = `已上传 ${fileCount} 张图片` + (hasVideo ? ' + 视频' : '');
+
+          // 步骤 3: 提交三路工作流
+          currentStepIndex.value = 2;
+          steps.value[2].status = 'running';
+
+          await Promise.all([
+            window.API.submitTitleFromDirectory(form.taskId, uploadResult.input_ref),
+            window.API.submitImagesFromDirectory(form.taskId, uploadResult.input_ref),
+            window.API.submitAttributesFromDirectory(form.taskId, uploadResult.input_ref, form.taskId)
+          ]);
 
           steps.value[2].status = 'done';
-          steps.value[2].detail = response.message || '三路工作流已提交';
+          steps.value[2].detail = '百炼标题 + Coze 图片 + 百炼属性已提交';
 
           // 完成
           phase.value = 'done';

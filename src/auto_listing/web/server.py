@@ -41,6 +41,7 @@ from auto_listing.web.logistics_routes import (
 )
 from auto_listing.web.operations_config_routes import create_operations_config_router
 from auto_listing.web.full_pipeline_routes import create_full_pipeline_router
+from auto_listing.web.input_upload_routes import create_input_upload_router
 
 
 def create_app(
@@ -98,6 +99,7 @@ def create_app(
     app.include_router(create_task_v2_router())
     app.include_router(create_operations_config_router())
     app.include_router(create_full_pipeline_router())
+    app.include_router(create_input_upload_router())
 
     # 添加 CORS 支持，允许前端访问
     app.add_middleware(
