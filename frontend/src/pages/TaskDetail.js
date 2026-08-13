@@ -108,7 +108,7 @@ function createTaskDetailApp() {
 
       const workflowStatusType = (status) => {
         if (status === 'COMPLETED' || status === 'DRAFT_READY') return 'success';
-        if (status === 'RUNNING' || status === 'QUEUED') return 'warning';
+        if (status === 'RUNNING' || status === 'QUEUED' || status === 'CREATED') return 'warning';
         if (status === 'FAILED') return 'danger';
         return 'info';
       };
