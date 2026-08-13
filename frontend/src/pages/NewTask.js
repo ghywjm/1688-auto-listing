@@ -113,7 +113,6 @@ function createNewTaskApp() {
 
           const workflowJson = {
             title: {
-              image_url: [],
               product_info: form.productName,
               current_title: '',
               task_type: form.taskType,
@@ -122,14 +121,12 @@ function createNewTaskApp() {
               candidate_count: form.candidateCount,
               brand_name: ''
             },
-            image: {
-              main_image: [],
-              moban: '',
-              detail_image: [],
+            images: {
+              parameters: form.parameters,
               platform: form.platform,
-              parameters: form.parameters
+              Product_Name: form.productName
             },
-            attribute: {
+            shuxing: {
               lieu: form.lieu,
               product_name: form.productName
             }
