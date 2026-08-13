@@ -52,10 +52,9 @@ const API = {
   // ========== 任务管理 ==========
 
   // 创建任务
-  createTask(taskId) {
-    return apiRequest('POST', '/api/v2/tasks', {
-      body: { task_id: taskId },
-    });
+  createTask(input) {
+    const body = typeof input === 'string' ? { task_id: input } : input;
+    return apiRequest('POST', '/api/v2/tasks', { body });
   },
 
   // 获取任务详情

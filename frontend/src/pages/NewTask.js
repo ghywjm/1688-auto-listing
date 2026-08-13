@@ -60,10 +60,14 @@ function createNewTaskApp() {
       const taskIdError = computed(() => validateTaskId(form.taskId));
 
       // 文件上传处理
+      // 用独立 Map 存 blob URL，避免 el-upload 内部只读 url 字段失效
+      const _blobUrls = new Map();
       function ensureUrl(fileList) {
         return fileList.map(f => {
-          if (!f.url && f.raw) f.url = URL.createObjectURL(f.raw);
-          return f;
+          if (!_blobUrls.has(f.uid) && f.raw) {
+            _blobUrls.set(f.uid, URL.createObjectURL(f.raw));
+          }
+          return { ...f, url: _blobUrls.get(f.uid) || f.url };
         });
       }
       function handleSkuImagesChange(file, fileList) {
@@ -98,7 +102,7 @@ function createNewTaskApp() {
 
         try {
           // 步骤 1: 创建任务
-          await window.API.createTask({ task_id: form.taskId });
+          await window.API.createTask(form.taskId);
           steps.value[0].status = 'done';
           steps.value[0].detail = `任务 ${form.taskId} 已创建`;
           window.TaskStorage.add(form.taskId);
