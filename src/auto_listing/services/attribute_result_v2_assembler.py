@@ -20,6 +20,8 @@ from auto_listing.domain.draft import (
     DraftSaleProperty,
     DraftSaleValue,
     DraftSku,
+    DraftVideos,
+    IntelligentDetailPage,
     ProductDraft,
     create_product_draft,
 )
@@ -36,6 +38,8 @@ def assemble_attribute_result_v2(
     operations_profile: EffectiveOperationsProfile,
     *,
     job_id: str,
+    videos: DraftVideos | None = None,
+    intelligent_detail: IntelligentDetailPage | None = None,
 ) -> ProductDraft:
     """严格校验四路事实并构造上传前草稿。"""
     _validate_context(attribute_result, schema)
@@ -68,6 +72,8 @@ def assemble_attribute_result_v2(
             detail_images=image_groups.detail_images,
             sku_images=image_groups.sku_images,
         ),
+        videos=videos or DraftVideos(),
+        intelligent_detail=intelligent_detail,
         trade=trade,
         logistics=logistics,
         pricing=pricing,

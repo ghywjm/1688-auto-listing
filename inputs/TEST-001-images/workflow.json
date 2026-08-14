@@ -16,5 +16,12 @@
   "shuxing": {
     "lieu": "成人帽",
     "product_name": "黑胶贝壳帽"
+  },
+  "videos": {
+    "main_video_path": "videos/main.mp4",
+    "intro_video_path": "videos/intro.mp4"
+  },
+  "intelligent_detail": {
+    "enabled": true
   }
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Protocol
 
@@ -12,7 +13,7 @@ from auto_listing.application.ports import (
     TaskRepository,
 )
 from auto_listing.domain.attribute_workflows import AttributeWorkflowOutputV2
-from auto_listing.domain.draft import ProductDraft
+from auto_listing.domain.draft import DraftVideos, IntelligentDetailPage, ProductDraft
 from auto_listing.domain.errors import (
     DraftAlreadyExistsError,
     DraftValidationError,
@@ -166,6 +167,8 @@ class DraftAssemblyWorkflow:
                 attribute,
                 operations_profile_id,
             )
+            videos = self._load_videos_config(job_id)
+            intelligent_detail = self._load_intelligent_detail_config(job_id)
             draft = assemble_attribute_result_v2(
                 attribute,
                 schema,
@@ -173,6 +176,8 @@ class DraftAssemblyWorkflow:
                 images,
                 profile,
                 job_id=job_id,
+                videos=videos,
+                intelligent_detail=intelligent_detail,
             )
             preflight_raw, preflight_schema = self._preflight(draft, raw_schema)
             self._save_schema(job_id, SCHEMA_PREFLIGHT_RAW_PATH, preflight_raw)
@@ -190,6 +195,8 @@ class DraftAssemblyWorkflow:
                 images,
                 profile,
                 job_id=job_id,
+                videos=videos,
+                intelligent_detail=intelligent_detail,
             )
             saved = self._create_or_verify(final_draft)
             self._advance(task, TaskState.DRAFT_READY)
@@ -218,6 +225,82 @@ class DraftAssemblyWorkflow:
             self.ai_reader.load_title_result(job_id),
             self.ai_reader.load_image_groups(job_id),
         )
+
+    def _load_videos_config(self, job_id: str) -> DraftVideos | None:
+        """从输入目录的 workflow.json 读取视频配置。"""
+        # 尝试从 title 工作流的 input_ref 获取输入目录
+        title_manifest_path = Path("output") / job_id / "title" / "input_manifest.json"
+        if not title_manifest_path.exists():
+            return None
+
+        try:
+            with open(title_manifest_path) as f:
+                manifest = json.load(f)
+            input_ref = manifest.get("input_ref")
+            if not input_ref:
+                return None
+
+            workflow_path = Path("inputs") / input_ref / "workflow.json"
+            if not workflow_path.exists():
+                return None
+
+            with open(workflow_path) as f:
+                workflow = json.load(f)
+
+            videos_config = workflow.get("videos")
+            if not videos_config:
+                return None
+
+            # 支持相对路径和绝对路径
+            main_video_path = videos_config.get("main_video_path")
+            intro_video_path = videos_config.get("intro_video_path")
+            main_video_url = videos_config.get("main_video_url")
+            intro_video_url = videos_config.get("intro_video_url")
+
+            return DraftVideos(
+                main_video_local_path=main_video_path,
+                intro_video_local_path=intro_video_path,
+                main_video_url=main_video_url,
+                intro_video_url=intro_video_url,
+            )
+        except Exception:
+            # 如果读取失败，返回 None，不阻塞草稿组装
+            return None
+
+    def _load_intelligent_detail_config(self, job_id: str) -> IntelligentDetailPage | None:
+        """从输入目录的 workflow.json 读取智能详情页配置。"""
+        # 尝试从 title 工作流的 input_ref 获取输入目录
+        title_manifest_path = Path("output") / job_id / "title" / "input_manifest.json"
+        if not title_manifest_path.exists():
+            return None
+
+        try:
+            with open(title_manifest_path) as f:
+                manifest = json.load(f)
+            input_ref = manifest.get("input_ref")
+            if not input_ref:
+                return None
+
+            workflow_path = Path("inputs") / input_ref / "workflow.json"
+            if not workflow_path.exists():
+                return None
+
+            with open(workflow_path) as f:
+                workflow = json.load(f)
+
+            intelligent_detail_config = workflow.get("intelligent_detail")
+            if not intelligent_detail_config:
+                return None
+
+            # 如果配置了 enabled: true，返回空的智能详情页对象（后续可以初始化）
+            if intelligent_detail_config.get("enabled"):
+                return IntelligentDetailPage()
+
+            return None
+        except Exception:
+            # 如果读取失败，返回 None，不阻塞草稿组装
+            return None
+
 
     def _load_or_resolve_profile(
         self,
