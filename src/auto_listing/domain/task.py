@@ -59,6 +59,7 @@ class ListingTask(BaseModel):
     active_payload_sha256: str | None = None
     published_item_id: str | None = None
     last_error: str | None = None
+    album_name: str | None = None
 
 
 class TaskStateEvent(BaseModel):

@@ -91,6 +91,10 @@ class PayloadWorkflow:
                 ]
             )
         task = self.task_repository.load(job_id)
+
+        # 使用任务级别的 album_name，为空时回退到全局配置
+        album_name = task.album_name or self.album_name
+
         if task.state is TaskState.READY_FOR_PUBLISH:
             return self.upload_store.load_payload(job_id)
         if task.state is TaskState.DRAFT_READY:
@@ -130,7 +134,7 @@ class PayloadWorkflow:
                 try:
                     updated = upload_missing_images(
                         type(plan)(job_id=plan.job_id, entries=[entry]),
-                        self.album_name,
+                        album_name,
                         self.album_client,
                         references,
                         self.http_client,

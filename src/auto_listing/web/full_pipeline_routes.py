@@ -21,6 +21,7 @@ class FullPipelineInput(BaseModel):
     title_input: TitleWorkflowInput
     image_input: ImageWorkflowInput
     attribute_input: dict  # 原始workflow.json格式
+    album_name: str = "1688自动上架"
 
 
 class FullPipelineResponse(BaseModel):

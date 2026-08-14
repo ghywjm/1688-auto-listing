@@ -38,6 +38,8 @@ function createNewTaskApp() {
         // 视频
         mainVideo: [],
         introVideo: [],
+        // 相册配置
+        albumName: '1688自动上架',
       });
 
       const steps = ref(PIPELINE_STEPS.map(s => ({ ...s, status: 'wait' })));
@@ -102,7 +104,10 @@ function createNewTaskApp() {
 
         try {
           // 步骤 1: 创建任务
-          await window.API.createTask(form.taskId);
+          await window.API.createTask({
+            task_id: form.taskId,
+            album_name: form.albumName
+          });
           steps.value[0].status = 'done';
           steps.value[0].detail = `任务 ${form.taskId} 已创建`;
           window.TaskStorage.add(form.taskId);
@@ -205,6 +210,7 @@ function createNewTaskApp() {
           lieu: '',
           mainVideo: [],
           introVideo: [],
+          albumName: '1688自动上架',
         });
         steps.value = PIPELINE_STEPS.map(s => ({ ...s, status: 'wait' }));
         currentStepIndex.value = -1;
@@ -280,6 +286,16 @@ function createNewTaskApp() {
                     <el-col :span="12">
                       <el-form-item label="平台">
                         <el-input v-model="form.platform" placeholder="例如 1688" />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                  <el-row :gutter="16">
+                    <el-col :span="12">
+                      <el-form-item label="1688相册名称">
+                        <el-input v-model="form.albumName" placeholder="图片将上传到该授权店铺中的相册" />
+                        <div style="color:var(--fg-muted);font-size:12px;margin-top:4px">
+                          图片将上传到该授权店铺中同名相册；不存在时会在点击"准备发布参数"后创建
+                        </div>
                       </el-form-item>
                     </el-col>
                   </el-row>

@@ -63,8 +63,8 @@ class SQLiteTaskRepository:
                 """
                 INSERT INTO listing_tasks (
                     task_id, state, revision, created_at, updated_at,
-                    retention_until, active_payload_sha256, published_item_id, last_error
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    retention_until, active_payload_sha256, published_item_id, last_error, album_name
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 self._task_values(task),
             )
@@ -132,7 +132,7 @@ class SQLiteTaskRepository:
                 UPDATE listing_tasks
                 SET state = ?, revision = ?, created_at = ?, updated_at = ?,
                     retention_until = ?, active_payload_sha256 = ?,
-                    published_item_id = ?, last_error = ?
+                    published_item_id = ?, last_error = ?, album_name = ?
                 WHERE task_id = ? AND revision = ?
                 """,
                 (
@@ -144,6 +144,7 @@ class SQLiteTaskRepository:
                     updated.active_payload_sha256,
                     updated.published_item_id,
                     updated.last_error,
+                    updated.album_name,
                     updated.task_id,
                     expected_revision,
                 ),
@@ -257,7 +258,8 @@ class SQLiteTaskRepository:
                         retention_until TEXT,
                         active_payload_sha256 TEXT,
                         published_item_id TEXT,
-                        last_error TEXT
+                        last_error TEXT,
+                        album_name TEXT
                     )
                     """
                 )
@@ -305,6 +307,7 @@ class SQLiteTaskRepository:
             task.active_payload_sha256,
             task.published_item_id,
             task.last_error,
+            task.album_name,
         )
 
     @staticmethod
@@ -324,6 +327,7 @@ class SQLiteTaskRepository:
             active_payload_sha256=row["active_payload_sha256"],
             published_item_id=row["published_item_id"],
             last_error=row["last_error"],
+            album_name=row["album_name"] if "album_name" in row.keys() else None,
         )
 
     @staticmethod
