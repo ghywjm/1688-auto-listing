@@ -177,6 +177,22 @@ class CreateTaskRequest(BaseModel):
     album_name: str | None = None
 
 
+class TaskWithDraft(BaseModel):
+    """任务详情响应模型，包含任务状态和草稿内容。"""
+
+    task_id: str
+    state: str
+    revision: int
+    created_at: str
+    updated_at: str
+    retention_until: str | None
+    active_payload_sha256: str | None
+    published_item_id: str | None
+    last_error: str | None
+    album_name: str | None
+    draft: ProductDraft | None = None
+
+
 class CleanupRequest(BaseModel):
     """声明默认预演且实际删除需要固定确认短语。"""
 
@@ -343,10 +359,39 @@ def create_task_v2_router() -> APIRouter:
         except TaskAlreadyExistsError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    @router.get("/tasks/{task_id}", response_model=ListingTask)
-    def get_task(task_id: str, request: Request) -> ListingTask:
-        """读取结构化任务当前状态。"""
-        return _load_task(task_id, request)
+    @router.get("/tasks/{task_id}", response_model=TaskWithDraft)
+    def get_task(task_id: str, request: Request) -> TaskWithDraft:
+        """读取结构化任务当前状态，包含草稿内容（如果存在）。"""
+        task = _load_task(task_id, request)
+
+        # 尝试加载 draft 数据
+        draft = None
+        try:
+            from pathlib import Path
+            from auto_listing.storage.draft_store import DraftStore
+            # 从 settings 获取 output 目录
+            settings = request.app.state.settings
+            if settings:
+                output_dir = Path(settings.resolved_output_dir)
+                draft_store = DraftStore(output_dir)
+                draft = draft_store.load(task_id)
+        except (DraftNotFoundError, FileNotFoundError, AttributeError):
+            # draft 不存在是正常的（任务可能还在早期阶段）
+            pass
+
+        return TaskWithDraft(
+            task_id=task.task_id,
+            state=task.state.value,
+            revision=task.revision,
+            created_at=task.created_at.isoformat(),
+            updated_at=task.updated_at.isoformat(),
+            retention_until=task.retention_until.isoformat() if task.retention_until else None,
+            active_payload_sha256=task.active_payload_sha256,
+            published_item_id=task.published_item_id,
+            last_error=task.last_error,
+            album_name=task.album_name,
+            draft=draft,
+        )
 
     @router.get("/tasks/{task_id}/events", response_model=list[TaskStateEvent])
     def list_task_events(task_id: str, request: Request) -> list[TaskStateEvent]:
