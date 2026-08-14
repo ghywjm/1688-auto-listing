@@ -30,6 +30,10 @@ function createTaskDetailApp() {
       const pipelineStatus = ref(null);
       const error = ref(null);
       const refreshTimer = ref(null);
+      const intelligentDetailDialog = ref(false);
+      const intelligentDetailLoading = ref(false);
+      const editorUrl = ref(null);
+      const editorWindow = ref(null);
 
       // 从 URL 获取任务 ID
       const taskId = new URLSearchParams(location.search).get('id');
@@ -147,9 +151,73 @@ function createTaskDetailApp() {
         });
       });
 
+      // 打开智能详情页编辑器
+      async function openIntelligentDetail() {
+        intelligentDetailLoading.value = true;
+        try {
+          const result = await window.API.initIntelligentDetail(taskId);
+          editorUrl.value = result.editor_url;
+          intelligentDetailDialog.value = true;
+
+          // 在新窗口打开编辑器
+          editorWindow.value = window.open(result.editor_url, '_blank', 'width=1200,height=800');
+
+          ElementPlus.ElMessage.success('已打开编辑器，编辑完成后请点击"保存并提交"');
+        } catch (err) {
+          ElementPlus.ElMessage.error('初始化失败: ' + err.message);
+        } finally {
+          intelligentDetailLoading.value = false;
+        }
+      }
+
+      // 监听编辑器 PostMessage（从 1688 编辑器返回 HTML）
+      function handleEditorMessage(event) {
+        // 这里接收来自 1688 编辑器的 PostMessage
+        if (event.data && event.data.type === 'intelligent-detail-content') {
+          submitIntelligentDetail(event.data.pageId, event.data.recogniseId, event.data.content);
+        }
+      }
+
+      // 手动提交智能详情页内容
+      async function submitIntelligentDetail(pageId, recogniseId, content) {
+        try {
+          await window.API.submitIntelligentDetail(taskId, {
+            page_id: pageId,
+            recognise_id: recogniseId,
+            page_content: content,
+          });
+
+          ElementPlus.ElMessage.success('智能详情页已保存');
+          intelligentDetailDialog.value = false;
+          if (editorWindow.value) {
+            editorWindow.value.close();
+          }
+          await loadTask();
+        } catch (err) {
+          ElementPlus.ElMessage.error('保存失败: ' + err.message);
+        }
+      }
+
+      // 关闭弹窗
+      function closeIntelligentDetail() {
+        intelligentDetailDialog.value = false;
+        if (editorWindow.value) {
+          editorWindow.value.close();
+        }
+      }
+
+      // 组件挂载时监听 PostMessage
+      onMounted(() => {
+        window.addEventListener('message', handleEditorMessage);
+      });
+
       // 组件卸载
       onUnmounted(() => {
         stopAutoRefresh();
+        window.removeEventListener('message', handleEditorMessage);
+        if (editorWindow.value) {
+          editorWindow.value.close();
+        }
       });
 
       return {
@@ -171,6 +239,11 @@ function createTaskDetailApp() {
         refresh,
         formatTime: window.formatTime,
         formatDateTime: window.formatDateTime,
+        intelligentDetailDialog,
+        intelligentDetailLoading,
+        editorUrl,
+        openIntelligentDetail,
+        closeIntelligentDetail,
       };
     },
     template: `
@@ -312,7 +385,52 @@ function createTaskDetailApp() {
                   <span class="mono" style="margin-left:8px">{{ video.videoId }}</span>
                   <span style="color:var(--fg-muted);margin-left:8px">{{ video.source }}</span>
                 </div>
+
+                <!-- 智能详情页 -->
+                <div class="subhead">智能详情页</div>
+                <div style="display:flex;align-items:center;gap:16px">
+                  <div v-if="task.draft.intelligent_detail?.page_content">
+                    <el-tag type="success" effect="plain">已配置</el-tag>
+                    <span style="margin-left:8px;color:var(--fg-muted)">
+                      更新时间: {{ formatDateTime(task.draft.intelligent_detail.last_updated) }}
+                    </span>
+                  </div>
+                  <div v-else>
+                    <el-tag type="info" effect="plain">未配置</el-tag>
+                    <span style="margin-left:8px;color:var(--fg-muted)">将使用传统图文详情</span>
+                  </div>
+                  <el-button
+                    size="small"
+                    type="primary"
+                    @click="openIntelligentDetail"
+                    :loading="intelligentDetailLoading"
+                  >
+                    {{ task.draft.intelligent_detail?.page_content ? '重新编辑' : '配置智能详情页' }}
+                  </el-button>
+                </div>
               </el-card>
+
+              <!-- 智能详情页编辑弹窗 -->
+              <el-dialog
+                v-model="intelligentDetailDialog"
+                title="智能详情页编辑器"
+                width="80%"
+                :close-on-click-modal="false"
+                @close="closeIntelligentDetail"
+              >
+                <el-alert type="info" :closable="false" style="margin-bottom:16px">
+                  <p>1. 编辑器已在新窗口打开，请在新窗口中完成编辑</p>
+                  <p>2. 编辑完成后，如果编辑器支持 PostMessage，内容会自动保存</p>
+                  <p>3. 如果没有自动保存，请关闭此窗口后手动刷新页面查看</p>
+                </el-alert>
+                <div v-if="editorUrl" style="padding:12px;background:var(--bg-code);border-radius:4px">
+                  <div style="font-size:13px;color:var(--fg-muted);margin-bottom:8px">编辑器地址:</div>
+                  <div class="mono" style="font-size:12px;word-break:break-all">{{ editorUrl }}</div>
+                </div>
+                <template #footer>
+                  <el-button @click="closeIntelligentDetail">关闭</el-button>
+                </template>
+              </el-dialog>
 
               <!-- 错误信息 -->
               <el-card shadow="never" v-if="task.payload?.issues?.length > 0">
