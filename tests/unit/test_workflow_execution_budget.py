@@ -5,7 +5,11 @@ from pathlib import Path
 import pytest
 
 from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
-from auto_listing.domain.errors import ExternalWorkflowError, WorkflowExecutionLimitError
+from auto_listing.domain.errors import (
+    ExternalWorkflowError,
+    WorkflowExecutionLimitError,
+    WorkflowOutputError,
+)
 from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
 from auto_listing.storage.artifact_store import ArtifactStore
 
@@ -101,3 +105,56 @@ def test_same_terminal_execution_can_reserve_only_one_retry(tmp_path: Path) -> N
 
     assert retry.number == 2
     assert retry.retry_of_remote_id == "remote-1"
+
+
+def test_repair_phantom_attempt_restores_unspent_remote_budget(tmp_path: Path) -> None:
+    """没有远程证据的本地幽灵尝试可移入审计记录并恢复一次预算。"""
+    budget = _budget(tmp_path)
+    budget.reserve("TASK-1", "title")
+    budget.mark_result(
+        "TASK-1",
+        "title",
+        RemoteRunResult(
+            remote_id="remote-1",
+            status=RemoteRunStatus.FAILED,
+            raw_response={},
+        ),
+    )
+    budget.reserve_retry("TASK-1", "title", "remote-1")
+
+    repaired = budget.repair_phantom_attempt("TASK-1", "title")
+
+    assert repaired.attempts_used == 1
+    assert repaired.remaining_attempts == 2
+    assert repaired.attempts[-1].remote_id == "remote-1"
+    assert budget.artifacts.exists(
+        "TASK-1", "title/repair_history/phantom-attempt-02.json"
+    )
+
+
+def test_repair_phantom_attempt_rejects_any_submission_evidence(
+    tmp_path: Path,
+) -> None:
+    """存在提交意图时无法证明远程调用未发生，必须拒绝归还预算。"""
+    budget = _budget(tmp_path)
+    budget.reserve("TASK-1", "title")
+    budget.mark_result(
+        "TASK-1",
+        "title",
+        RemoteRunResult(
+            remote_id="remote-1",
+            status=RemoteRunStatus.FAILED,
+            raw_response={},
+        ),
+    )
+    budget.reserve_retry("TASK-1", "title", "remote-1")
+    budget.artifacts.write_json(
+        "TASK-1",
+        "title/submission_intent.json",
+        {"status": "SUBMISSION_STARTED"},
+    )
+
+    with pytest.raises(WorkflowOutputError, match="提交意图"):
+        budget.repair_phantom_attempt("TASK-1", "title")
+
+    assert budget.load("TASK-1", "title").attempts_used == 2

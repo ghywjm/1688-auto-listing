@@ -189,6 +189,85 @@ class WorkflowExecutionBudget:
             self._save(job_id, saved)
             return saved
 
+    def repair_phantom_attempt(
+        self,
+        job_id: str,
+        branch: WorkflowBranch,
+    ) -> WorkflowExecutionLedger:
+        """移出能够证明未发生远程调用的幽灵尝试，并保留独立修复审计。"""
+        with self._locked(job_id, branch):
+            ledger, latest, previous = self._validate_phantom_unlocked(
+                job_id,
+                branch,
+            )
+
+            repaired_at = self.clock()
+            self.artifacts.write_json(
+                job_id,
+                (
+                    f"{branch}/repair_history/"
+                    f"phantom-attempt-{latest.number:02d}.json"
+                ),
+                {
+                    "reason": "LOCAL_PREPARE_FAILED_BEFORE_REMOTE_CALL",
+                    "repaired_at": repaired_at.isoformat(),
+                    "removed_attempt": latest.model_dump(mode="json"),
+                    "restored_after_remote_id": previous.remote_id,
+                },
+            )
+            repaired = ledger.model_copy(update={"attempts": ledger.attempts[:-1]})
+            self._save(job_id, repaired)
+            return repaired
+
+    def inspect_phantom_attempt(
+        self,
+        job_id: str,
+        branch: WorkflowBranch,
+    ) -> WorkflowExecutionAttempt:
+        """只读校验最新尝试是否满足安全修复的全部条件。"""
+        with self._locked(job_id, branch):
+            _, latest, _ = self._validate_phantom_unlocked(job_id, branch)
+            return latest
+
+    def _validate_phantom_unlocked(
+        self,
+        job_id: str,
+        branch: WorkflowBranch,
+    ) -> tuple[
+        WorkflowExecutionLedger,
+        WorkflowExecutionAttempt,
+        WorkflowExecutionAttempt,
+    ]:
+        """在调用方持锁时验证幽灵尝试及其远程证据均为空。"""
+        ledger = self.load(job_id, branch)
+        if len(ledger.attempts) < 2:
+            raise WorkflowOutputError(f"{branch} 工作流不存在可修复的重试尝试")
+        latest = ledger.attempts[-1]
+        previous = ledger.attempts[-2]
+        if latest.status != "SUBMISSION_STARTED" or latest.remote_id is not None:
+            raise WorkflowOutputError(
+                f"{branch} 工作流最新尝试不是无远程 ID 的提交开始状态"
+            )
+        if (
+            previous.status not in {"FAILED", "CANCELLED"}
+            or previous.remote_id is None
+            or latest.retry_of_remote_id != previous.remote_id
+        ):
+            raise WorkflowOutputError(
+                f"{branch} 工作流幽灵尝试与上一失败执行不一致"
+            )
+        intent_path = f"{branch}/submission_intent.json"
+        if self.artifacts.exists(job_id, intent_path):
+            raise WorkflowOutputError(
+                f"{branch} 工作流仍有提交意图，无法证明远程调用未发生"
+            )
+        submission_path = f"{branch}/submission.json"
+        if self.artifacts.exists(job_id, submission_path):
+            raise WorkflowOutputError(
+                f"{branch} 工作流仍有提交结果，禁止修复执行预算"
+            )
+        return ledger, latest, previous
+
     def _save(self, job_id: str, ledger: WorkflowExecutionLedger) -> None:
         """以原子 JSON 写入保存完整账本。"""
         self.artifacts.write_json(
