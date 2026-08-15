@@ -38,7 +38,9 @@ function createTaskListApp() {
         total: total.value,
         running: tasks.value.filter(task => RUNNING_STATES.has(task.state)).length,
         published: tasks.value.filter(task => task.state === 'PUBLISHED').length,
-        needsAttention: tasks.value.filter(task => task.state === 'PUBLISH_UNKNOWN').length,
+        needsAttention: tasks.value.filter(
+          task => ['WORKFLOW_FAILED', 'PUBLISH_UNKNOWN'].includes(task.state)
+        ).length,
       }));
 
       function stateMeta(state) {

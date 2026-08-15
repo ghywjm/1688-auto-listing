@@ -16,6 +16,7 @@ class TaskState(StrEnum):
     CREATED = "CREATED"
     CONTEXT_READY = "CONTEXT_READY"
     WORKFLOWS_RUNNING = "WORKFLOWS_RUNNING"
+    WORKFLOW_FAILED = "WORKFLOW_FAILED"
     RESULTS_READY = "RESULTS_READY"
     DRAFT_READY = "DRAFT_READY"
     ASSET_PREPARING = "ASSET_PREPARING"
@@ -29,6 +30,7 @@ class TaskState(StrEnum):
 MANUAL_TASK_DELETION_STATES = frozenset(
     {
         TaskState.CREATED,
+        TaskState.WORKFLOW_FAILED,
         TaskState.DRAFT_READY,
         TaskState.READY_FOR_PUBLISH,
         TaskState.PUBLISH_REJECTED,
@@ -61,8 +63,9 @@ def manual_task_delete_block_reason(state: TaskState) -> str | None:
 
 TASK_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
     TaskState.CREATED: frozenset({TaskState.CONTEXT_READY}),
-    TaskState.CONTEXT_READY: frozenset({TaskState.WORKFLOWS_RUNNING}),
-    TaskState.WORKFLOWS_RUNNING: frozenset({TaskState.RESULTS_READY}),
+    TaskState.CONTEXT_READY: frozenset({TaskState.WORKFLOWS_RUNNING, TaskState.WORKFLOW_FAILED}),
+    TaskState.WORKFLOWS_RUNNING: frozenset({TaskState.RESULTS_READY, TaskState.WORKFLOW_FAILED}),
+    TaskState.WORKFLOW_FAILED: frozenset(),
     TaskState.RESULTS_READY: frozenset({TaskState.DRAFT_READY}),
     TaskState.DRAFT_READY: frozenset({TaskState.ASSET_PREPARING}),
     TaskState.ASSET_PREPARING: frozenset({TaskState.DRAFT_READY, TaskState.READY_FOR_PUBLISH}),

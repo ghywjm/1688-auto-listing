@@ -33,3 +33,15 @@ def test_new_task_state_machine_rejects_skipping_payload_preparation() -> None:
     """草稿未完成映射和校验时不能直接进入远程发布。"""
     with pytest.raises(InvalidStateTransitionError, match="DRAFT_READY.*PUBLISHING"):
         transition_task_state(TaskState.DRAFT_READY, TaskState.PUBLISHING)
+
+
+def test_workflow_failure_is_a_terminal_branch_from_active_workflows() -> None:
+    """上下文就绪或三路执行中都可以落入工作流失败终态。"""
+    assert (
+        transition_task_state(TaskState.CONTEXT_READY, TaskState.WORKFLOW_FAILED)
+        is TaskState.WORKFLOW_FAILED
+    )
+    assert (
+        transition_task_state(TaskState.WORKFLOWS_RUNNING, TaskState.WORKFLOW_FAILED)
+        is TaskState.WORKFLOW_FAILED
+    )

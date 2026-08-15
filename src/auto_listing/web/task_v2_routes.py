@@ -45,6 +45,10 @@ from auto_listing.services.task_cleanup_service import (
     TaskCleanupService,
 )
 from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
+from auto_listing.services.workflow_progress_service import (
+    WorkflowProgressReport,
+    WorkflowProgressService,
+)
 from auto_listing.storage.artifact_store import ArtifactStore
 
 DELETE_CONFIRMATION = "DELETE_EXPIRED_TASKS"
@@ -391,6 +395,14 @@ def _execution_budget(request: Request) -> WorkflowExecutionBudget | None:
     return WorkflowExecutionBudget(ArtifactStore(Path(output_dir)))
 
 
+def _workflow_progress_service(request: Request) -> WorkflowProgressService:
+    """返回三路远程状态汇总服务。"""
+    service = request.app.state.workflow_progress_service
+    if service is None:
+        raise HTTPException(status_code=503, detail="三路工作流刷新服务未配置")
+    return service
+
+
 def _workflow_summaries(
     task_id: str,
     budget: WorkflowExecutionBudget | None,
@@ -575,6 +587,19 @@ def create_task_v2_router() -> APIRouter:
             workflows=_workflow_summaries(task.task_id, _execution_budget(request)),
             draft=draft,
         )
+
+    @router.post(
+        "/tasks/{task_id}/workflows/refresh-all",
+        response_model=WorkflowProgressReport,
+    )
+    def refresh_all_workflows(task_id: str, request: Request) -> WorkflowProgressReport:
+        """同步三路远程执行真实状态并推进顶层任务。"""
+        try:
+            return _workflow_progress_service(request).refresh(task_id)
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RevisionConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.delete("/tasks/{task_id}", response_model=DeleteTaskResponse)
     def delete_task(

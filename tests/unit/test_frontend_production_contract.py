@@ -40,3 +40,21 @@ def test_task_list_uses_server_policy_and_requires_typed_confirmation_for_delete
     assert "ElMessageBox.prompt" in page_source
     assert "只删除本地记录" in page_source
     assert "@click.stop" in page_source
+
+
+def test_task_detail_refreshes_remote_workflows_and_stops_on_terminal_failure() -> None:
+    """任务详情自动刷新必须同步远程真相，失败后停止计时器。"""
+    client_source = (PROJECT_ROOT / "frontend/src/api/client.js").read_text(encoding="utf-8")
+    page_source = (PROJECT_ROOT / "frontend/src/pages/TaskDetail.js").read_text(encoding="utf-8")
+    state_source = (PROJECT_ROOT / "frontend/src/utils/state-meta.js").read_text(encoding="utf-8")
+
+    assert "refreshTaskWorkflows" in client_source
+    assert "/workflows/refresh-all" in client_source
+    assert "refreshTaskWorkflows(taskId)" in page_source
+    assert "workflowRefreshInFlight" in page_source
+    assert "task.value?.state !== 'WORKFLOW_FAILED'" in page_source
+    assert "WORKFLOW_FAILED" in state_source
+    assert "['WORKFLOW_FAILED', 'PUBLISH_UNKNOWN']" in (
+        PROJECT_ROOT / "frontend/src/pages/TaskList.js"
+    ).read_text(encoding="utf-8")
+    assert "WORKFLOW_FAILED" not in page_source.split("const isRunning", 1)[1].split(");", 1)[0]

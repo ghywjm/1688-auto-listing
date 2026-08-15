@@ -123,6 +123,7 @@ def test_sqlite_task_repository_paginates_with_stable_newest_first_order(
     "state",
     [
         TaskState.CREATED,
+        TaskState.WORKFLOW_FAILED,
         TaskState.DRAFT_READY,
         TaskState.READY_FOR_PUBLISH,
         TaskState.PUBLISH_REJECTED,

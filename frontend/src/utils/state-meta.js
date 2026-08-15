@@ -5,6 +5,7 @@ const STATE_META = {
   CREATED: { label: '已创建', type: 'info', step: 0 },
   CONTEXT_READY: { label: '上下文就绪', type: 'info', step: 1 },
   WORKFLOWS_RUNNING: { label: '工作流执行中', type: 'primary', step: 2 },
+  WORKFLOW_FAILED: { label: '工作流失败', type: 'danger', step: null },
   RESULTS_READY: { label: '结果就绪', type: 'primary', step: 3 },
   DRAFT_READY: { label: '草稿就绪', type: 'warning', step: 4 },
   ASSET_PREPARING: { label: '资产准备中', type: 'primary', step: 5 },

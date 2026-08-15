@@ -6,6 +6,7 @@ from auto_listing.application.ports import TaskRepository
 from auto_listing.config import DEFAULT_MAX_REQUEST_BODY_BYTES
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.services.task_cleanup_service import TaskCleanupService
+from auto_listing.services.workflow_progress_service import WorkflowProgressService
 from auto_listing.web.ai_routes import AiWorkflowProtocol, create_ai_router
 from auto_listing.web.attribute_workflow_routes import (
     AttributeAiWorkflowProtocol,
@@ -75,6 +76,11 @@ def create_app(
     app.state.payload_workflow = payload_workflow
     app.state.ai_workflow = ai_workflow
     app.state.attribute_ai_workflow = attribute_ai_workflow
+    app.state.workflow_progress_service = (
+        WorkflowProgressService(task_repository, ai_workflow, attribute_ai_workflow)
+        if ai_workflow is not None and attribute_ai_workflow is not None
+        else None
+    )
     app.state.directory_ai_workflow = directory_ai_workflow
     app.state.publish_workflow = publish_workflow
     app.state.workflow_category_service = workflow_category_service

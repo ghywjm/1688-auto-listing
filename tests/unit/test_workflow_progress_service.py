@@ -1,0 +1,158 @@
+"""验证三路工作流远程状态汇总和任务终态落库。"""
+
+from pathlib import Path
+
+from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
+from auto_listing.domain.errors import WorkflowExecutionLimitError
+from auto_listing.domain.task import TaskState
+from auto_listing.services.workflow_progress_service import WorkflowProgressService
+from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
+
+
+def _result(branch: str, status: RemoteRunStatus, error: str | None = None) -> RemoteRunResult:
+    """构造指定分支的远程执行结果。"""
+    return RemoteRunResult(
+        remote_id=f"{branch}-remote",
+        status=status,
+        raw_response={"branch": branch, "status": status.value},
+        error_message=error,
+    )
+
+
+class FakeAiWorkflow:
+    """提供标题和图片查询的可控假实现。"""
+
+    def __init__(self, title: RemoteRunResult, images: RemoteRunResult) -> None:
+        """保存标题和图片固定结果。"""
+        self.title = title
+        self.images = images
+        self.calls: list[str] = []
+
+    def refresh_title(self, task_id: str) -> RemoteRunResult:
+        """记录并返回标题结果。"""
+        self.calls.append("title")
+        return self.title
+
+    def refresh_images(self, task_id: str) -> RemoteRunResult:
+        """记录并返回图片结果。"""
+        self.calls.append("images")
+        return self.images
+
+
+class FakeAttributeWorkflow:
+    """提供属性查询的可控假实现。"""
+
+    def __init__(self, result: RemoteRunResult | Exception) -> None:
+        """保存固定属性结果或异常。"""
+        self.result = result
+        self.calls = 0
+
+    def refresh(self, task_id: str) -> RemoteRunResult:
+        """记录查询并返回结果或抛出异常。"""
+        self.calls += 1
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+def _repository(tmp_path: Path) -> SQLiteTaskRepository:
+    """创建已进入上下文就绪状态的真实任务仓储。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    created = repository.create("TASK-1")
+    repository.save(
+        created.model_copy(update={"state": TaskState.CONTEXT_READY}),
+        expected_revision=created.revision,
+    )
+    return repository
+
+
+def test_any_terminal_branch_failure_stops_the_whole_task(tmp_path: Path) -> None:
+    """任意一路终态失败后任务必须落为可见的失败终态。"""
+    repository = _repository(tmp_path)
+    ai = FakeAiWorkflow(
+        _result("title", RemoteRunStatus.FAILED, "标题 JSON 不合法"),
+        _result("images", RemoteRunStatus.FAILED, "API_KEY_DISABLED"),
+    )
+    attributes = FakeAttributeWorkflow(
+        _result("attributes", RemoteRunStatus.FAILED, "401 Unauthorized")
+    )
+
+    report = WorkflowProgressService(repository, ai, attributes).refresh("TASK-1")
+
+    saved = repository.load("TASK-1")
+    assert saved.state is TaskState.WORKFLOW_FAILED
+    assert "Coze 图片" in (saved.last_error or "")
+    assert report.task_state is TaskState.WORKFLOW_FAILED
+    assert ai.calls == ["title", "images"]
+    assert attributes.calls == 1
+
+
+def test_all_completed_branches_advance_to_results_ready(tmp_path: Path) -> None:
+    """三路均完成时自动进入结果汇合阶段。"""
+    repository = _repository(tmp_path)
+    ai = FakeAiWorkflow(
+        _result("title", RemoteRunStatus.COMPLETED),
+        _result("images", RemoteRunStatus.COMPLETED),
+    )
+    attributes = FakeAttributeWorkflow(_result("attributes", RemoteRunStatus.COMPLETED))
+
+    report = WorkflowProgressService(repository, ai, attributes).refresh("TASK-1")
+
+    assert report.task_state is TaskState.RESULTS_READY
+    assert repository.load("TASK-1").state is TaskState.RESULTS_READY
+
+
+def test_unknown_refresh_exception_keeps_task_recoverable(tmp_path: Path) -> None:
+    """网络查询异常无法证明远程失败，任务应保持运行并下次再查。"""
+    repository = _repository(tmp_path)
+    ai = FakeAiWorkflow(
+        _result("title", RemoteRunStatus.RUNNING),
+        _result("images", RemoteRunStatus.QUEUED),
+    )
+    attributes = FakeAttributeWorkflow(ConnectionError("查询超时"))
+
+    report = WorkflowProgressService(repository, ai, attributes).refresh("TASK-1")
+
+    assert report.task_state is TaskState.WORKFLOWS_RUNNING
+    assert report.refresh_errors == {"attributes": "查询超时"}
+    assert repository.load("TASK-1").state is TaskState.WORKFLOWS_RUNNING
+
+
+def test_exhausted_execution_budget_stops_the_whole_task(tmp_path: Path) -> None:
+    """三次执行预算耗尽是确定终态，不得继续显示运行中。"""
+    repository = _repository(tmp_path)
+    ai = FakeAiWorkflow(
+        _result("title", RemoteRunStatus.RUNNING),
+        _result("images", RemoteRunStatus.RUNNING),
+    )
+    attributes = FakeAttributeWorkflow(WorkflowExecutionLimitError("属性工作流已达 3/3"))
+
+    report = WorkflowProgressService(repository, ai, attributes).refresh("TASK-1")
+
+    assert report.task_state is TaskState.WORKFLOW_FAILED
+    assert "3/3" in (repository.load("TASK-1").last_error or "")
+
+
+def test_terminal_task_is_not_queried_again(tmp_path: Path) -> None:
+    """已失败任务的后续刷新只读本地终态，不产生远程请求。"""
+    repository = _repository(tmp_path)
+    running = repository.load("TASK-1")
+    running = repository.save(
+        running.model_copy(update={"state": TaskState.WORKFLOWS_RUNNING}),
+        expected_revision=running.revision,
+    )
+    repository.save(
+        running.model_copy(update={"state": TaskState.WORKFLOW_FAILED, "last_error": "确定性失败"}),
+        expected_revision=running.revision,
+    )
+    ai = FakeAiWorkflow(
+        _result("title", RemoteRunStatus.RUNNING),
+        _result("images", RemoteRunStatus.RUNNING),
+    )
+    attributes = FakeAttributeWorkflow(_result("attributes", RemoteRunStatus.RUNNING))
+
+    report = WorkflowProgressService(repository, ai, attributes).refresh("TASK-1")
+
+    assert report.task_state is TaskState.WORKFLOW_FAILED
+    assert ai.calls == []
+    assert attributes.calls == 0
