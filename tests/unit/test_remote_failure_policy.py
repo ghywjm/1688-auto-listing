@@ -67,3 +67,13 @@ def test_quota_failure_is_not_retryable() -> None:
     )
 
     assert ai_workflows.is_retryable_remote_failure(result) is False
+
+
+def test_invalid_request_422_is_not_retryable() -> None:
+    """远程接口明确拒绝请求参数时，重复提交相同参数不能恢复。"""
+    result = _failed(
+        'Status Code:422,Response:{"detail":"请求参数无效"}',
+        {"detail": "请求参数无效"},
+    )
+
+    assert ai_workflows.is_retryable_remote_failure(result) is False

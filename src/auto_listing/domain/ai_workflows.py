@@ -42,6 +42,8 @@ _DETERMINISTIC_FAILURE_MARKERS = (
     "free quota exhausted",
     "quota exceeded",
     "billing",
+    "status code:422",
+    "请求参数无效",
 )
 
 
