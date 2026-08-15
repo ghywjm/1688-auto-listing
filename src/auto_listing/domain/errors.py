@@ -71,6 +71,10 @@ class WorkflowInputError(AutoListingError):
     """表示标题或图片工作流的本地输入不完整或不可读取。"""
 
 
+class InputSnapshotConflictError(WorkflowInputError):
+    """表示同一任务试图用不同内容覆盖不可变输入快照。"""
+
+
 class WorkflowOutputError(AutoListingError):
     """表示标题或图片工作流返回了无法可靠解释的结果。"""
 

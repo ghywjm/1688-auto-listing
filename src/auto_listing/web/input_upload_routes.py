@@ -4,17 +4,37 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import (
+    APIRouter,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from pydantic import BaseModel, ValidationError
 
 from auto_listing.domain.directory_workflows import DirectoryWorkflowParameters
-from auto_listing.domain.errors import WorkflowInputError
+from auto_listing.domain.errors import (
+    InputSnapshotConflictError,
+    InvalidJobIdError,
+    RevisionConflictError,
+    TaskAlreadyExistsError,
+    TaskNotFoundError,
+    WorkflowInputError,
+)
+from auto_listing.domain.task import ListingTask, TaskState
+from auto_listing.domain.task_input import TaskInputSnapshot
 from auto_listing.services.input_upload_service import (
     InputUploadService,
     UploadedInputImage,
+    UploadedInputVideo,
 )
 
 _MAX_TOTAL_UPLOAD_BYTES = 100 * 1024 * 1024
+_MAX_TASK_INPUT_BYTES = 300 * 1024 * 1024
 
 
 class UploadInputsResponse(BaseModel):
@@ -25,9 +45,145 @@ class UploadInputsResponse(BaseModel):
     message: str
 
 
+class TaskInputSnapshotResponse(BaseModel):
+    """返回任务、不可变输入快照和本次是否新建。"""
+
+    task: ListingTask
+    snapshot: TaskInputSnapshot
+    counts: dict[str, int]
+    created: bool
+
+
 def create_input_upload_router() -> APIRouter:
     """创建把上传图片物化为受限输入目录的路由。"""
     router = APIRouter(prefix="/api/v2")
+
+    @router.put(
+        "/tasks/{task_id}/input-snapshot",
+        response_model=TaskInputSnapshotResponse,
+    )
+    async def put_task_input_snapshot(
+        task_id: str,
+        request: Request,
+        response: Response,
+        album_name: str | None = Form(default=None),
+        workflow_json: str = Form(...),
+        sku_images: list[UploadFile] = File(default_factory=list),
+        moban_image: list[UploadFile] = File(default_factory=list),
+        detail_images: list[UploadFile] = File(default_factory=list),
+        main_images: list[UploadFile] = File(default_factory=list),
+        main_video: list[UploadFile] = File(default_factory=list),
+        intro_video: list[UploadFile] = File(default_factory=list),
+    ) -> TaskInputSnapshotResponse:
+        """幂等创建任务输入快照，并把新任务推进到上下文就绪。"""
+        settings = request.app.state.settings
+        repository = request.app.state.task_repository
+        if settings is None or repository is None:
+            raise HTTPException(status_code=503, detail="服务配置尚未装配")
+        parameters = _parse_workflow_json(workflow_json)
+        images: list[UploadedInputImage] = []
+        videos: list[UploadedInputVideo] = []
+        total_bytes = 0
+        for slot, uploads in (
+            ("sku", sku_images),
+            ("moban", moban_image),
+            ("detail_image", detail_images),
+            ("main", main_images),
+        ):
+            for upload in uploads:
+                content = await upload.read()
+                total_bytes += len(content)
+                if total_bytes > _MAX_TASK_INPUT_BYTES:
+                    raise HTTPException(status_code=413, detail="任务输入总大小超过 300 MiB")
+                images.append(
+                    UploadedInputImage(
+                        slot=slot,
+                        filename=upload.filename or "",
+                        content=content,
+                    )
+                )
+        for slot, uploads in (
+            ("main_video", main_video),
+            ("intro_video", intro_video),
+        ):
+            for upload in uploads:
+                content = await upload.read()
+                total_bytes += len(content)
+                if total_bytes > _MAX_TASK_INPUT_BYTES:
+                    raise HTTPException(status_code=413, detail="任务输入总大小超过 300 MiB")
+                videos.append(
+                    UploadedInputVideo(
+                        slot=slot,
+                        filename=upload.filename or "",
+                        content=content,
+                    )
+                )
+
+        try:
+            task = repository.load(task_id)
+        except TaskNotFoundError:
+            task = None
+        except InvalidJobIdError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        snapshot_path = (
+            settings.resolved_input_dir / task_id / "input_snapshot.v1.json"
+        )
+        if task is not None and task.state is not TaskState.CREATED and not snapshot_path.is_file():
+            raise HTTPException(
+                status_code=409,
+                detail="任务已经进入后续状态但缺少输入快照，禁止补写",
+            )
+        service = InputUploadService(settings.resolved_input_dir)
+        try:
+            result = service.materialize(
+                task_id,
+                images,
+                parameters,
+                album_name=album_name,
+                videos=videos,
+            )
+        except InputSnapshotConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except WorkflowInputError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        task_created = False
+        if task is None:
+            try:
+                task = repository.create(task_id)
+                task_created = True
+            except TaskAlreadyExistsError:
+                task = repository.load(task_id)
+        if task.state is TaskState.CREATED:
+            updated = task.model_copy(
+                update={
+                    "state": TaskState.CONTEXT_READY,
+                    "album_name": album_name,
+                }
+            )
+            try:
+                task = repository.save(updated, expected_revision=task.revision)
+            except RevisionConflictError as exc:
+                latest = repository.load(task_id)
+                if (
+                    latest.state is TaskState.CREATED
+                    or latest.album_name != album_name
+                ):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="任务状态并发更新且内容不一致，请刷新后重试",
+                    ) from exc
+                task = latest
+        elif task.album_name != album_name:
+            raise HTTPException(status_code=409, detail="任务相册名称与输入快照不一致")
+
+        response.status_code = status.HTTP_201_CREATED if task_created else status.HTTP_200_OK
+        return TaskInputSnapshotResponse(
+            task=task,
+            snapshot=result.snapshot,
+            counts=result.counts,
+            created=result.created or task_created,
+        )
 
     @router.post(
         "/inputs/upload",
