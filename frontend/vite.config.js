@@ -1,6 +1,15 @@
-import { defineConfig } from 'vite';
+import { fileURLToPath } from 'node:url';
+import { defineConfig, loadEnv } from 'vite';
 
-export default defineConfig({
+const projectRoot = fileURLToPath(new URL('..', import.meta.url));
+
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, projectRoot, 'AUTO_LISTING_');
+  const proxyHeaders = env.AUTO_LISTING_API_KEY
+    ? { 'X-API-Key': env.AUTO_LISTING_API_KEY }
+    : {};
+
+  return {
   base: './',
   define: {
     __VUE_OPTIONS_API__: true,
@@ -49,6 +58,7 @@ export default defineConfig({
       '/api': {
         target: 'http://127.0.0.1:4060',
         changeOrigin: true,
+        headers: proxyHeaders,
       },
       '/health': {
         target: 'http://127.0.0.1:4060',
@@ -56,4 +66,5 @@ export default defineConfig({
       },
     },
   },
+  };
 });

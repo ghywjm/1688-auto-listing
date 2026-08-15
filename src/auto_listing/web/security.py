@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
 import secrets
 
 from fastapi import Request
@@ -51,26 +49,15 @@ class ApiKeyMiddleware(BaseHTTPMiddleware):
             return JSONResponse(
                 {"detail": "缺少或无效的 API Key"},
                 status_code=401,
-                headers={"WWW-Authenticate": 'Basic realm="1688-auto-listing", charset="UTF-8"'},
             )
         return await call_next(request)
 
     def _is_authorized(self, request: Request) -> bool:
-        """支持 API 客户端 Bearer/X-API-Key 和浏览器 HTTP Basic 三种安全传递方式。"""
+        """支持反向代理 X-API-Key 和 API 客户端 Bearer 两种传递方式。"""
         authorization = request.headers.get("authorization", "")
         candidates = [request.headers.get("x-api-key", "")]
         if authorization.startswith("Bearer "):
             candidates.append(authorization.removeprefix("Bearer "))
-        elif authorization.startswith("Basic "):
-            try:
-                username_password = base64.b64decode(
-                    authorization.removeprefix("Basic "), validate=True
-                ).decode("utf-8")
-                username, password = username_password.split(":", 1)
-            except (ValueError, UnicodeDecodeError, binascii.Error):
-                return False
-            if username == "api":
-                candidates.append(password)
         return any(
             candidate and secrets.compare_digest(candidate, self._api_key)
             for candidate in candidates

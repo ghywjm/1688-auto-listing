@@ -25,11 +25,11 @@ def test_health_is_anonymous_but_api_requires_key(tmp_path: Path) -> None:
     assert client.get("/health").status_code == 200
     response = client.get("/api/jobs/JOB-001")
     assert response.status_code == 401
-    assert response.headers["www-authenticate"].startswith("Basic ")
+    assert "www-authenticate" not in response.headers
 
 
-def test_api_accepts_bearer_x_api_key_and_browser_basic_auth(tmp_path: Path) -> None:
-    """自动化调用与本地审核页均有不泄漏密钥的鉴权通道。"""
+def test_api_accepts_bearer_and_x_api_key_but_not_browser_basic_auth(tmp_path: Path) -> None:
+    """代理和自动化可传密钥，但匿名浏览器不得触发系统登录框。"""
     client = _client(tmp_path)
 
     for headers in (
@@ -37,7 +37,7 @@ def test_api_accepts_bearer_x_api_key_and_browser_basic_auth(tmp_path: Path) -> 
         {"X-API-Key": "test-api-key"},
     ):
         assert client.get("/api/jobs/NOT-FOUND", headers=headers).status_code == 404
-    assert client.get("/jobs/NOT-FOUND", auth=("api", "test-api-key")).status_code == 404
+    assert client.get("/jobs/NOT-FOUND", auth=("api", "test-api-key")).status_code == 401
 
 
 def test_docs_disabled_and_protection_headers_are_returned(tmp_path: Path) -> None:

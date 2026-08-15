@@ -63,3 +63,12 @@ def test_frontend_registers_element_plus_loading_directive() -> None:
 
     assert "ElLoading" in main
     assert "app.use(ElLoading)" in main
+
+
+def test_vite_dev_proxy_injects_api_key_from_project_env() -> None:
+    """本地代理必须服务端读取项目密钥，避免浏览器弹出认证框。"""
+    config = (FRONTEND_ROOT / "vite.config.js").read_text(encoding="utf-8")
+
+    assert "loadEnv" in config
+    assert "AUTO_LISTING_API_KEY" in config
+    assert "'X-API-Key'" in config
