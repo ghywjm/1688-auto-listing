@@ -15,6 +15,7 @@ from auto_listing.domain.directory_workflows import (
 )
 from auto_listing.domain.errors import (
     ExternalWorkflowError,
+    WorkflowExecutionLimitError,
     WorkflowInputError,
     WorkflowOutputError,
 )
@@ -347,6 +348,69 @@ def test_retry_prepared_attributes_rejects_changed_manifest_before_budget(
         "TASK-1", "attributes/execution_attempts.v1.json"
     )
     assert len(ledger["attempts"]) == 1
+
+
+def test_attribute_retry_is_strictly_limited_to_three_remote_executions(
+    tmp_path: Path,
+) -> None:
+    """属性安全重提累计只能创建三次真实远程执行。"""
+    gateway = FakeAttributeGateway()
+    service, artifacts = _service(tmp_path, gateway)
+    manifest = DirectoryInputManifest(
+        input_ref="TEST-001-images",
+        files=[
+            DirectoryInputFile(
+                relative_path="main/main.png",
+                size_bytes=4,
+                media_type="image/png",
+                sha256="a" * 64,
+            )
+        ],
+    )
+    mapping = {
+        "image": [{"name": "image-1.jpg", "url": "data:image/png;base64,AAAA"}],
+        "lieu": "橡皮擦",
+        "product_name": "按动橡皮擦",
+    }
+    service.submit_prepared("TASK-1", _input(), mapping, manifest)
+
+    for number in (1, 2):
+        failed = RemoteRunResult(
+            remote_id=f"resp-attr-{number}",
+            status=RemoteRunStatus.FAILED,
+            raw_response={"status": "failed"},
+            error_message="自动化服务暂时不可达",
+        )
+        gateway.refreshed = failed
+        service.refresh("TASK-1")
+        gateway.submission = RemoteRunResult(
+            remote_id=f"resp-attr-{number + 1}",
+            status=RemoteRunStatus.QUEUED,
+            raw_response={"status": "queued"},
+        )
+        service.retry_prepared(
+            "TASK-1", failed, _input(), mapping, manifest
+        )
+
+    third_failed = RemoteRunResult(
+        remote_id="resp-attr-3",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"status": "failed"},
+        error_message="自动化服务暂时不可达",
+    )
+    gateway.refreshed = third_failed
+    service.refresh("TASK-1")
+
+    with pytest.raises(WorkflowExecutionLimitError, match="3/3"):
+        service.retry_prepared(
+            "TASK-1", third_failed, _input(), mapping, manifest
+        )
+
+    assert len(gateway.submit_calls) == 3
+    ledger = artifacts.read_json(
+        "TASK-1", "attributes/execution_attempts.v1.json"
+    )
+    assert len(ledger["attempts"]) == 3
 
 
 def test_unauthorized_attribute_failure_does_not_create_another_execution(
