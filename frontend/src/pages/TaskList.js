@@ -123,7 +123,7 @@ function createTaskListApp() {
         if (!row.canDelete || deletingIds.value.has(row.id)) return;
         try {
           const { value } = await ElementPlus.ElMessageBox.prompt(
-            `该操作只删除本地记录和产物，不会删除 1688 店铺商品。请输入任务 ID：${row.id}`,
+            `该操作将删除后端任务状态、状态事件、输入素材和本地产物；不会删除 1688 店铺商品。正在运行的远程工作流无法撤销，但远程工作流结果将被忽略。请输入任务 ID：${row.id}`,
             '确认删除任务',
             {
               confirmButtonText: '删除',

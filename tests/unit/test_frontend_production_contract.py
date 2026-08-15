@@ -38,7 +38,9 @@ def test_task_list_uses_server_policy_and_requires_typed_confirmation_for_delete
     assert "can_delete" in page_source
     assert "delete_block_reason" in page_source
     assert "ElMessageBox.prompt" in page_source
-    assert "只删除本地记录" in page_source
+    assert "删除后端任务状态、状态事件、输入素材和本地产物" in page_source
+    assert "远程工作流结果将被忽略" in page_source
+    assert "不会删除 1688 店铺商品" in page_source
     assert "@click.stop" in page_source
 
 
