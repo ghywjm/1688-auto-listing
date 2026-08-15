@@ -41,6 +41,16 @@ class FakeAiWorkflow:
                 DirectoryInputManifest,
             ]
         ] = []
+        self.title_retry_calls: list[
+            tuple[
+                str,
+                RemoteRunResult,
+                TitleWorkflowInput,
+                DirectoryTitleWorkflowInput,
+                DirectoryInputManifest,
+            ]
+        ] = []
+        self.title_input_snapshot: object | None = None
         self.image_calls: list[
             tuple[
                 str,
@@ -94,6 +104,25 @@ class FakeAiWorkflow:
         self.image_calls.append((task_id, value, input_snapshot, manifest))
         if self.fail_image_submission:
             raise RuntimeError("模拟 Coze 上传失败")
+        return self.result
+
+    def load_title_input_snapshot(self, task_id: str) -> object:
+        """返回测试预置的持久化标题目录快照。"""
+        assert self.title_input_snapshot is not None
+        return self.title_input_snapshot
+
+    def retry_title_deferred(
+        self,
+        task_id: str,
+        failed: RemoteRunResult,
+        input_snapshot: DirectoryTitleWorkflowInput,
+        prepare: Callable[[], tuple[TitleWorkflowInput, DirectoryInputManifest]],
+    ) -> RemoteRunResult:
+        """按需重建并记录标题重试入参。"""
+        value, manifest = prepare()
+        self.title_retry_calls.append(
+            (task_id, failed, value, input_snapshot, manifest)
+        )
         return self.result
 
     def submit_prepared(
@@ -196,6 +225,41 @@ def test_submit_title_encodes_main_images_and_uses_request_snapshot(
     assert remote.candidate_count == 5
     assert snapshot.input_ref == request.input_ref
     assert snapshot.product_info == "保温杯"
+    assert [item.relative_path for item in manifest.files] == ["main/main.png"]
+
+
+def test_retry_title_rebuilds_remote_input_from_persisted_directory_snapshot(
+    tmp_path: Path,
+) -> None:
+    """目录重试必须从 input_ref 重新读取图片，不能把目录快照当远程入参。"""
+    input_root = tmp_path / "inputs"
+    product_root = input_root / "product"
+    _write_valid_image_tree(product_root)
+    _write_workflow_file(product_root)
+    target = FakeAiWorkflow()
+    target.title_input_snapshot = DirectoryTitleWorkflowInput(
+        input_ref="product",
+        product_info="保温杯",
+        max_results=10,
+        top_k=10,
+        candidate_count=5,
+    ).model_dump(mode="json")
+    failed = RemoteRunResult(
+        remote_id="remote-failed",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"status": "failed"},
+        error_message="模型调度暂时失败",
+    )
+
+    result = DirectoryAiWorkflow(target, input_root).retry_title("JOB-1", failed)
+
+    assert result.remote_id == "remote-1"
+    task_id, retried, remote, snapshot, manifest = target.title_retry_calls[0]
+    assert task_id == "JOB-1"
+    assert retried.remote_id == "remote-failed"
+    assert remote.image_url[0].startswith("data:image/png;base64,")
+    assert remote.product_info == "保温杯"
+    assert snapshot.input_ref == "product"
     assert [item.relative_path for item in manifest.files] == ["main/main.png"]
 
 

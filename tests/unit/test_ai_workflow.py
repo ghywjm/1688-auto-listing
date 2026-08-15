@@ -582,6 +582,97 @@ def test_refresh_title_preserves_retryable_failure_without_resubmitting(
     assert ledger["attempts"][0]["status"] == "FAILED"
 
 
+def test_retry_title_deferred_prepare_failure_does_not_consume_budget(
+    tmp_path: Path,
+) -> None:
+    """目录输入重建失败发生在远程边界以前，不得生成幽灵执行。"""
+    workflow, bailian, _ = _workflow(tmp_path)
+    snapshot = DirectoryTitleWorkflowInput(
+        input_ref="product",
+        product_info="保温杯",
+    )
+    workflow.submit_title_deferred(
+        "JOB-1",
+        snapshot,
+        lambda: (_title_input(), _input_manifest()),
+    )
+    bailian.result = RemoteRunResult(
+        remote_id="resp-1",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"id": "resp-1", "status": "failed"},
+        error_message="模型调度暂时失败",
+    )
+    failed = workflow.refresh_title("JOB-1")
+
+    def fail_prepare() -> tuple[TitleWorkflowInput, DirectoryInputManifest]:
+        raise WorkflowInputError("主图已经缺失")
+
+    with pytest.raises(WorkflowInputError, match="主图已经缺失"):
+        workflow.retry_title_deferred("JOB-1", failed, snapshot, fail_prepare)
+
+    assert len(bailian.submit_calls) == 1
+    ledger = workflow.artifact_store.read_json(
+        "JOB-1", "title/execution_attempts.v1.json"
+    )
+    assert len(ledger["attempts"]) == 1
+    assert ledger["attempts"][0]["status"] == "FAILED"
+    assert workflow.artifact_store.read_json(
+        "JOB-1", "title/submission.json"
+    )["remote_id"] == "resp-1"
+    assert workflow.artifact_store.read_json(
+        "JOB-1", "title/status.json"
+    )["status"] == "FAILED"
+
+
+def test_retry_title_deferred_rebuilds_input_before_second_submission(
+    tmp_path: Path,
+) -> None:
+    """准备成功后才预留第二次预算，并保存新远程执行。"""
+    workflow, bailian, _ = _workflow(tmp_path)
+    snapshot = DirectoryTitleWorkflowInput(
+        input_ref="product",
+        product_info="保温杯",
+    )
+    workflow.submit_title_deferred(
+        "JOB-1",
+        snapshot,
+        lambda: (_title_input(), _input_manifest()),
+    )
+    failed = RemoteRunResult(
+        remote_id="resp-1",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"id": "resp-1", "status": "failed"},
+        error_message="模型调度暂时失败",
+    )
+    bailian.result = failed
+    workflow.refresh_title("JOB-1")
+    bailian.result = RemoteRunResult(
+        remote_id="resp-2",
+        status=RemoteRunStatus.QUEUED,
+        raw_response={"id": "resp-2", "status": "queued"},
+    )
+
+    result = workflow.retry_title_deferred(
+        "JOB-1",
+        failed,
+        snapshot,
+        lambda: (_title_input("重新构建的保温杯"), _input_manifest()),
+    )
+
+    assert result.remote_id == "resp-2"
+    assert len(bailian.submit_calls) == 2
+    assert bailian.submit_calls[-1][1]["product_info"] == "重新构建的保温杯"
+    ledger = workflow.artifact_store.read_json(
+        "JOB-1", "title/execution_attempts.v1.json"
+    )
+    assert len(ledger["attempts"]) == 2
+    assert ledger["attempts"][1]["retry_of_remote_id"] == "resp-1"
+    assert ledger["attempts"][1]["remote_id"] == "resp-2"
+    assert workflow.artifact_store.exists(
+        "JOB-1", "title/history/attempt-01.json"
+    )
+
+
 def test_repeated_title_refresh_does_not_consume_execution_budget(tmp_path: Path) -> None:
     """重复查询同一个失败执行不能被误算成新的远程执行。"""
     workflow, bailian, _ = _workflow(tmp_path)

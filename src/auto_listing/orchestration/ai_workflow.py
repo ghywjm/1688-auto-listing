@@ -121,6 +121,91 @@ class AiWorkflow:
         """先完成幂等预检，仅在确需远程提交时读取目录输入。"""
         return self._submit_title(job_id, input_snapshot, prepare)
 
+    def retry_title_deferred(
+        self,
+        job_id: str,
+        failed: RemoteRunResult,
+        input_snapshot: BaseModel,
+        prepare: Callable[[], tuple[TitleWorkflowInput, BaseModel]],
+    ) -> RemoteRunResult:
+        """在目录输入完整重建后，为指定失败执行安全创建一次远程重提。"""
+        self._ensure_task(job_id)
+        if not is_retryable_remote_failure(failed):
+            raise WorkflowOutputError("百炼标题执行不是可自动重试的失败状态")
+        submission = self._require_submission(
+            job_id,
+            "title/submission.json",
+            "百炼标题",
+        )
+        if submission.remote_id != failed.remote_id:
+            raise WorkflowOutputError("百炼标题活动远程 ID 与待重试执行不一致")
+        if not self._verify_input_if_present(
+            job_id,
+            "title/input.json",
+            input_snapshot,
+        ):
+            raise WorkflowOutputError("百炼标题重试缺少已锁定输入快照")
+        bailian_client = self.bailian_client
+        if bailian_client is None:
+            raise ExternalConfigurationError("百炼标题工作流尚未配置")
+
+        # 所有本地读取和校验必须发生在预留远程执行预算以前。
+        value, manifest = prepare()
+        self._save_or_verify_input(
+            job_id,
+            "title/input_manifest.json",
+            manifest,
+        )
+
+        ledger = self.execution_budget.load(job_id, "title")
+        if not ledger.attempts:
+            raise WorkflowOutputError("title 工作流缺少待重试执行")
+        previous = ledger.attempts[-1]
+        self._write_artifact(
+            job_id,
+            f"title/history/attempt-{previous.number:02d}.json",
+            failed.model_dump(mode="json"),
+        )
+        self._write_artifact(
+            job_id,
+            "title/submission_intent.json",
+            {
+                "status": "RETRY_PREPARED",
+                "retry_of_remote_id": failed.remote_id,
+                "next_attempt": previous.number + 1,
+            },
+        )
+        attempt = self.execution_budget.reserve_retry(
+            job_id,
+            "title",
+            failed.remote_id,
+        )
+        self._write_artifact(
+            job_id,
+            "title/submission_intent.json",
+            {
+                "status": "SUBMISSION_STARTED",
+                "retry_of_remote_id": failed.remote_id,
+                "attempt": attempt.number,
+            },
+        )
+        result = bailian_client.submit(
+            self.bailian_prompt,
+            build_bailian_biz_params(value),
+        )
+        self._persist_submission(
+            job_id,
+            "title/submission.json",
+            "title/submission_intent.json",
+            result,
+        )
+        return result
+
+    def load_title_input_snapshot(self, job_id: str) -> object:
+        """读取标题分支已锁定的脱敏输入快照，供目录适配层恢复。"""
+        self._ensure_task(job_id)
+        return self.artifact_store.read_json(job_id, "title/input.json")
+
     def _submit_title(
         self,
         job_id: str,

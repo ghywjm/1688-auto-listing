@@ -51,6 +51,20 @@ class AiWorkflowSubmitter(Protocol):
         """延迟构建并提交图片远程任务。"""
         ...
 
+    def load_title_input_snapshot(self, task_id: str) -> object:
+        """读取标题分支已锁定的目录输入快照。"""
+        ...
+
+    def retry_title_deferred(
+        self,
+        task_id: str,
+        failed: RemoteRunResult,
+        input_snapshot: BaseModel,
+        prepare: Callable[[], tuple[TitleWorkflowInput, BaseModel]],
+    ) -> RemoteRunResult:
+        """在目录输入重建成功后提交一次标题重试。"""
+        ...
+
 
 class AttributeWorkflowSubmitter(Protocol):
     """声明目录适配器提交属性工作流所需的预处理边界。"""
@@ -110,6 +124,51 @@ class DirectoryAiWorkflow:
             return remote_input, manifest
 
         return self.ai_workflow.submit_title_deferred(task_id, input_snapshot, prepare)
+
+    def retry_title(
+        self,
+        task_id: str,
+        failed: RemoteRunResult,
+    ) -> RemoteRunResult:
+        """从已锁定目录快照重新读取主图，并安全重提失败的标题执行。"""
+        if self.ai_workflow is None:
+            raise ExternalConfigurationError("百炼标题目录工作流尚未配置")
+        try:
+            input_snapshot = DirectoryTitleWorkflowInput.model_validate(
+                self.ai_workflow.load_title_input_snapshot(task_id)
+            )
+        except ValidationError as exc:
+            raise WorkflowInputError(
+                f"标题工作流已锁定目录输入快照无效：{exc}"
+            ) from exc
+        input_directory = self.input_resolver.resolve(input_snapshot.input_ref)
+        parameters = _load_workflow_parameters(input_directory)
+        current_snapshot = DirectoryTitleWorkflowInput(
+            input_ref=input_snapshot.input_ref,
+            **parameters.title.model_dump(),
+        )
+        if current_snapshot != input_snapshot:
+            raise WorkflowInputError("标题工作流目录参数与已锁定输入快照不一致")
+
+        def prepare() -> tuple[TitleWorkflowInput, BaseModel]:
+            """在预算预留以前重新读取图片并生成可审计输入清单。"""
+            prepared = prepare_bailian_main_images(input_directory)
+            remote_input = TitleWorkflowInput(
+                image_url=prepared.image_urls,
+                **input_snapshot.model_dump(exclude={"input_ref"}),
+            )
+            manifest = DirectoryInputManifest(
+                input_ref=input_snapshot.input_ref,
+                files=prepared.files,
+            )
+            return remote_input, manifest
+
+        return self.ai_workflow.retry_title_deferred(
+            task_id,
+            failed,
+            input_snapshot,
+            prepare,
+        )
 
     def submit_attributes(
         self,
