@@ -4,10 +4,12 @@
 const { createApp, ref, reactive, computed } = Vue;
 
 const PIPELINE_STEPS = [
-  { key: 'create', title: '创建任务', detail: '写入任务记录' },
-  { key: 'context', title: '准备上下文', detail: '生成 workflow.json 和上传文件' },
+  { key: 'snapshot', title: '保存不可变输入', detail: '参数、图片和双视频形成一次快照' },
   { key: 'workflows', title: '启动三路工作流', detail: '百炼标题 + Coze 图片 + 百炼属性' },
 ];
+
+const VIDEO_MAX_BYTES = 50 * 1024 * 1024;
+const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'avi']);
 
 function createNewTaskApp() {
   return {
@@ -50,7 +52,8 @@ function createNewTaskApp() {
         form.productName.trim().length > 0 &&
         form.lieu.trim().length > 0 &&
         form.parameters.trim().length > 0 &&
-        form.skuImages.length > 0
+        form.skuImages.length > 0 &&
+        form.mainImages.length > 0
       );
 
       function validateTaskId(value) {
@@ -84,17 +87,31 @@ function createNewTaskApp() {
       function handleDetailImagesChange(file, fileList) {
         form.detailImages = ensureUrl(fileList);
       }
+      function validVideo(file, label) {
+        const raw = file.raw || file;
+        const extension = (file.name || raw.name || '').split('.').pop().toLowerCase();
+        if (!VIDEO_EXTENSIONS.has(extension)) {
+          ElementPlus.ElMessage.error(`${label}仅支持 MP4、MOV 或 AVI`);
+          return false;
+        }
+        if (raw.size > VIDEO_MAX_BYTES) {
+          ElementPlus.ElMessage.error(`${label}不能超过 50 MiB`);
+          return false;
+        }
+        return true;
+      }
+
       function handleMainVideoChange(file, fileList) {
-        form.mainVideo = fileList.slice(0, 1);
+        form.mainVideo = validVideo(file, '主视频') ? fileList.slice(-1) : [];
       }
       function handleIntroVideoChange(file, fileList) {
-        form.introVideo = fileList.slice(0, 1);
+        form.introVideo = validVideo(file, '介绍视频') ? fileList.slice(-1) : [];
       }
 
       // 提交表单
       async function submit() {
         if (!canSubmit.value) {
-          ElementPlus.ElMessage.warning('请完整填写任务 ID、产品名称、类目、SKU 颜色，并至少上传 1 张 SKU 图');
+          ElementPlus.ElMessage.warning('请完整填写任务 ID、产品名称、类目、SKU 颜色，并上传 SKU 图和主图');
           return;
         }
 
@@ -103,19 +120,6 @@ function createNewTaskApp() {
         steps.value[0].status = 'running';
 
         try {
-          // 步骤 1: 创建任务
-          await window.API.createTask({
-            task_id: form.taskId,
-            album_name: form.albumName
-          });
-          steps.value[0].status = 'done';
-          steps.value[0].detail = `任务 ${form.taskId} 已创建`;
-          window.TaskStorage.add(form.taskId);
-
-          // 步骤 2: 上传图片到输入目录
-          currentStepIndex.value = 1;
-          steps.value[1].status = 'running';
-
           const workflowJson = {
             title: {
               product_info: form.productName,
@@ -137,35 +141,40 @@ function createNewTaskApp() {
             }
           };
 
-          const uploadResult = await window.API.uploadInputs({
-            inputRef: form.taskId,
+          const snapshotResult = await window.API.putTaskInputSnapshot({
+            taskId: form.taskId,
+            albumName: form.albumName,
             skuImages: form.skuImages,
             mobanImage: form.templateImage,
             detailImages: form.detailImages,
             mainImages: form.mainImages,
+            mainVideo: form.mainVideo,
+            introVideo: form.introVideo,
             workflowJson
           });
 
-          const fileCount = (uploadResult.counts?.sku || 0) +
-                           (uploadResult.counts?.main || 0) +
-                           (uploadResult.counts?.detail_image || 0) +
-                           (uploadResult.counts?.moban || 0);
-          const hasVideo = form.mainVideo.length > 0 || form.introVideo.length > 0;
-          steps.value[1].status = 'done';
-          steps.value[1].detail = `已上传 ${fileCount} 张图片` + (hasVideo ? ' + 视频' : '');
+          const fileCount = (snapshotResult.counts?.sku || 0) +
+                           (snapshotResult.counts?.main || 0) +
+                           (snapshotResult.counts?.detail_image || 0) +
+                           (snapshotResult.counts?.moban || 0);
+          const videoCount = (snapshotResult.counts?.main_video || 0) +
+                             (snapshotResult.counts?.intro_video || 0);
+          steps.value[0].status = 'done';
+          steps.value[0].detail = `${snapshotResult.created ? '已创建' : '已恢复'}快照：${fileCount} 张图片，${videoCount} 个视频`;
 
-          // 步骤 3: 提交三路工作流
-          currentStepIndex.value = 2;
-          steps.value[2].status = 'running';
+          // 步骤 2: 提交三路工作流；重放时后端复用已有执行。
+          currentStepIndex.value = 1;
+          steps.value[1].status = 'running';
+          const inputRef = snapshotResult.snapshot.task_id;
 
           await Promise.all([
-            window.API.submitTitleFromDirectory(form.taskId, uploadResult.input_ref),
-            window.API.submitImagesFromDirectory(form.taskId, uploadResult.input_ref),
-            window.API.submitAttributesFromDirectory(form.taskId, uploadResult.input_ref, form.taskId)
+            window.API.submitTitleFromDirectory(form.taskId, inputRef),
+            window.API.submitImagesFromDirectory(form.taskId, inputRef),
+            window.API.submitAttributesFromDirectory(form.taskId, inputRef, form.taskId)
           ]);
 
-          steps.value[2].status = 'done';
-          steps.value[2].detail = '百炼标题 + Coze 图片 + 百炼属性已提交';
+          steps.value[1].status = 'done';
+          steps.value[1].detail = '百炼标题 + Coze 图片 + 百炼属性已提交';
 
           // 完成
           phase.value = 'done';
@@ -369,7 +378,7 @@ function createNewTaskApp() {
                     </el-upload>
                   </el-form-item>
 
-                  <el-form-item label="主图">
+                  <el-form-item label="主图" required>
                     <el-upload
                       :file-list="form.mainImages"
                       :on-change="handleMainImagesChange"
@@ -392,7 +401,7 @@ function createNewTaskApp() {
                       :on-change="handleMainVideoChange"
                       :auto-upload="false"
                       :limit="1"
-                      accept="video/*">
+                      accept=".mp4,.mov,.avi">
                       <el-button size="small"><el-icon><Upload /></el-icon>选择文件</el-button>
                     </el-upload>
                   </el-form-item>
@@ -403,7 +412,7 @@ function createNewTaskApp() {
                       :on-change="handleIntroVideoChange"
                       :auto-upload="false"
                       :limit="1"
-                      accept="video/*">
+                      accept=".mp4,.mov,.avi">
                       <el-button size="small"><el-icon><Upload /></el-icon>选择文件</el-button>
                     </el-upload>
                   </el-form-item>
@@ -449,7 +458,7 @@ function createNewTaskApp() {
               <div class="action-bar-inner">
                 <div class="action-bar-hint">
                   <el-icon><InfoFilled /></el-icon>
-                  必填项：任务 ID、产品名称、类目、SKU 颜色、至少 1 张 SKU 图
+                  必填项：任务 ID、产品名称、类目、SKU 颜色、至少 1 张 SKU 图和 1 张主图
                 </div>
                 <div style="display:flex;gap:10px">
                   <el-button @click="goToTasks">取消</el-button>

@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from auto_listing.application.ports import TaskRepository
+from auto_listing.config import DEFAULT_MAX_REQUEST_BODY_BYTES
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.web.ai_routes import AiWorkflowProtocol, create_ai_router
@@ -63,7 +64,7 @@ def create_app(
     image_optimization_workflow: ImageOptimizationProtocol | None = None,
     settings: object | None = None,
     api_key: str | None = None,
-    max_request_body_bytes: int = 2 * 1024 * 1024,
+    max_request_body_bytes: int = DEFAULT_MAX_REQUEST_BODY_BYTES,
 ) -> FastAPI:
     """创建注入 v2 任务仓储、兼容路由和工作流依赖的 API 服务。"""
     app = FastAPI(

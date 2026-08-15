@@ -40,6 +40,13 @@ def test_settings_default_server_is_loopback(tmp_path: Path) -> None:
     assert settings.port == 4060
 
 
+def test_settings_default_request_limit_allows_task_input_snapshot(tmp_path: Path) -> None:
+    """生产中间件上限必须覆盖 300 MiB 快照和 multipart 开销。"""
+    settings = Settings(project_root=tmp_path)
+
+    assert settings.max_request_body_bytes == 320 * 1024 * 1024
+
+
 def test_settings_expose_attribute_and_ai_provider_configuration(
     tmp_path: Path,
 ) -> None:

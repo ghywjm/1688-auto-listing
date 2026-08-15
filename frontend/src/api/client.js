@@ -92,6 +92,13 @@ function uploadForm(path, formData, options = {}) {
   return apiRequest('POST', path, { ...options, body: formData });
 }
 
+function appendFiles(formData, field, files) {
+  for (const file of (files || [])) {
+    const raw = file.raw || file;
+    formData.append(field, raw, file.name || raw.name);
+  }
+}
+
 // API 方法集合
 const API = {
   // ========== 任务管理 ==========
@@ -242,6 +249,35 @@ const API = {
   },
 
   // ========== 全流程接口 ==========
+
+  // 原子创建或恢复任务输入快照，包含四类图片和双视频。
+  putTaskInputSnapshot({
+    taskId,
+    albumName,
+    workflowJson,
+    skuImages,
+    mobanImage,
+    detailImages,
+    mainImages,
+    mainVideo,
+    introVideo,
+    signal,
+  }) {
+    const formData = new FormData();
+    if (albumName) formData.append('album_name', albumName);
+    formData.append('workflow_json', JSON.stringify(workflowJson));
+    appendFiles(formData, 'sku_images', skuImages);
+    appendFiles(formData, 'moban_image', mobanImage);
+    appendFiles(formData, 'detail_images', detailImages);
+    appendFiles(formData, 'main_images', mainImages);
+    appendFiles(formData, 'main_video', mainVideo);
+    appendFiles(formData, 'intro_video', introVideo);
+
+    return apiRequest('PUT', `/api/v2/tasks/${encodeURIComponent(taskId)}/input-snapshot`, {
+      body: formData,
+      signal,
+    });
+  },
 
   // 上传图片至输入目录，返回 input_ref
   async uploadInputs({ inputRef, skuImages, mobanImage, detailImages, mainImages, workflowJson }) {

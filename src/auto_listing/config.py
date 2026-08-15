@@ -9,6 +9,9 @@ from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic_settings.sources import ENV_FILE_SENTINEL, DotenvType
 
+DEFAULT_MAX_REQUEST_BODY_BYTES = 320 * 1024 * 1024
+MAX_REQUEST_BODY_BYTES = 512 * 1024 * 1024
+
 
 def _default_project_root() -> Path:
     """根据当前源码位置返回独立项目根目录。"""
@@ -76,7 +79,11 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("AUTO_LISTING_API_KEY"),
     )
-    max_request_body_bytes: int = Field(default=2 * 1024 * 1024, ge=1, le=20 * 1024 * 1024)
+    max_request_body_bytes: int = Field(
+        default=DEFAULT_MAX_REQUEST_BODY_BYTES,
+        ge=1,
+        le=MAX_REQUEST_BODY_BYTES,
+    )
     task_active_retention_days: int = Field(default=7, ge=1, le=365)
     task_published_retention_days: int = Field(default=30, ge=1, le=3650)
     task_rejected_retention_days: int = Field(default=14, ge=1, le=3650)
