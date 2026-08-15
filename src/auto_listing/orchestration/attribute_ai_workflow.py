@@ -10,7 +10,6 @@ from auto_listing.application.ports import (
 from auto_listing.domain.ai_workflows import (
     RemoteRunResult,
     RemoteRunStatus,
-    is_retryable_remote_failure,
 )
 from auto_listing.domain.attribute_workflows import (
     AttributeWorkflowOutputV2,
@@ -166,53 +165,6 @@ class AttributeAiWorkflow:
             STATUS_PATH,
             result.model_dump(mode="json"),
         )
-
-        # 百炼平台侧失败（如模型调度异常），清除旧提交并重新提交
-        if is_retryable_remote_failure(result):
-            self.execution_budget.reserve_retry(
-                job_id,
-                "attributes",
-                result.remote_id,
-            )
-            print(f"[属性工作流] 检测到 {result.status.value} 状态，准备自动重试")
-            print(f"[属性工作流] 删除旧提交记录: job_id={job_id}")
-            for path in (SUBMISSION_PATH, INTENT_PATH, STATUS_PATH):
-                if self.artifact_repository.exists(job_id, path):
-                    self.artifact_repository.delete(job_id, path)
-            input_data = AttributeWorkflowTaskInputV2.model_validate(
-                self.artifact_repository.read_json(job_id, INPUT_PATH)
-            )
-            print(f"[属性工作流] 重新提交工作流: job_id={job_id}")
-            self.artifact_repository.write_json(
-                job_id,
-                INTENT_PATH,
-                {"status": "SUBMISSION_STARTED"},
-            )
-            new_result = self.gateway.submit(
-                self.prompt,
-                input_data.model_dump(mode="json"),
-            )
-            self.execution_budget.mark_result(job_id, "attributes", new_result)
-            self.artifact_repository.write_json(
-                job_id,
-                SUBMISSION_PATH,
-                new_result.model_dump(mode="json"),
-            )
-            self.artifact_repository.write_json(
-                job_id,
-                STATUS_PATH,
-                new_result.model_dump(mode="json"),
-            )
-            self.artifact_repository.write_json(
-                job_id,
-                INTENT_PATH,
-                {
-                    "status": "SUBMITTED",
-                    "remote_id": new_result.remote_id,
-                },
-            )
-            print(f"[属性工作流] 重新提交成功，新执行ID: {new_result.remote_id}")
-            return new_result
 
         if result.status is RemoteRunStatus.COMPLETED:
             try:

@@ -15,7 +15,6 @@ from auto_listing.domain.directory_workflows import (
 )
 from auto_listing.domain.errors import (
     ExternalWorkflowError,
-    WorkflowExecutionLimitError,
     WorkflowInputError,
     WorkflowOutputError,
 )
@@ -187,10 +186,10 @@ def test_submit_rejects_unknown_result_when_only_intent_exists(tmp_path: Path) -
     assert gateway.submit_calls == []
 
 
-def test_attribute_remote_execution_is_strictly_limited_to_three(
+def test_repeated_attribute_refresh_does_not_consume_execution_budget(
     tmp_path: Path,
 ) -> None:
-    """属性 V2 连续远端失败时不得创建第四个执行。"""
+    """重复查询同一个属性失败执行不能被误算成新的远程执行。"""
     gateway = FakeAttributeGateway()
     service, artifacts = _service(tmp_path, gateway)
     service.submit("TASK-1", _input())
@@ -200,19 +199,44 @@ def test_attribute_remote_execution_is_strictly_limited_to_three(
         raw_response={"id": "resp-attr-1", "status": "failed"},
         error_message="属性节点失败",
     )
-    gateway.submission = gateway.refreshed
-
     service.refresh("TASK-1")
     service.refresh("TASK-1")
-    with pytest.raises(WorkflowExecutionLimitError, match="3/3"):
-        service.refresh("TASK-1")
+    service.refresh("TASK-1")
 
-    assert len(gateway.submit_calls) == 3
+    assert len(gateway.submit_calls) == 1
     ledger = artifacts.read_json(
         "TASK-1",
         "attributes/execution_attempts.v1.json",
     )
-    assert len(ledger["attempts"]) == 3
+    assert len(ledger["attempts"]) == 1
+
+
+def test_refresh_attribute_preserves_retryable_failure_without_resubmitting(
+    tmp_path: Path,
+) -> None:
+    """属性刷新只同步远程失败，不得用审计快照直接创建下一次执行。"""
+    gateway = FakeAttributeGateway()
+    service, artifacts = _service(tmp_path, gateway)
+    service.submit("TASK-1", _input())
+    gateway.refreshed = RemoteRunResult(
+        remote_id="resp-attr-1",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"id": "resp-attr-1", "status": "failed"},
+        error_message="自动化服务暂时不可达",
+    )
+
+    result = service.refresh("TASK-1")
+
+    assert result.status is RemoteRunStatus.FAILED
+    assert len(gateway.submit_calls) == 1
+    assert artifacts.read_json(
+        "TASK-1", "attributes/submission.json"
+    )["remote_id"] == "resp-attr-1"
+    ledger = artifacts.read_json(
+        "TASK-1", "attributes/execution_attempts.v1.json"
+    )
+    assert len(ledger["attempts"]) == 1
+    assert ledger["attempts"][0]["status"] == "FAILED"
 
 
 def test_unauthorized_attribute_failure_does_not_create_another_execution(
