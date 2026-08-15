@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+import auto_listing.domain.errors as domain_errors
 from auto_listing.domain.ai_workflows import (
     ImageWorkflowInput,
     RemoteRunResult,
@@ -150,6 +151,15 @@ def test_submit_title_is_idempotent_and_locks_input(tmp_path: Path) -> None:
 
     with pytest.raises(WorkflowInputError, match="输入.*不一致"):
         workflow.submit_title("JOB-1", _title_input("另一个商品"))
+
+
+def test_refresh_title_without_submission_reports_pending_state(tmp_path: Path) -> None:
+    """远程 ID 尚未落盘时应返回可等待异常，不能当成输出失败。"""
+    workflow, _, _ = _workflow(tmp_path)
+    not_submitted_error = getattr(domain_errors, "WorkflowNotSubmittedError")
+
+    with pytest.raises(not_submitted_error, match="百炼标题任务尚未提交"):
+        workflow.refresh_title("JOB-1")
 
 
 def test_deferred_title_retry_reuses_submission_before_reading_source(

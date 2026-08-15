@@ -27,6 +27,7 @@ from auto_listing.domain.errors import (
     ExternalConfigurationError,
     ExternalWorkflowError,
     WorkflowInputError,
+    WorkflowNotSubmittedError,
     WorkflowOutputError,
 )
 from auto_listing.domain.workflow_attempts import WorkflowBranch
@@ -217,7 +218,11 @@ class AiWorkflow:
                 )
                 print(f"[标题工作流] 检测到 {result.status.value} 状态，准备自动重试")
                 print(f"[标题工作流] 删除旧提交记录: job_id={job_id}")
-                for path in ("title/submission.json", "title/submission_intent.json", "title/status.json"):
+                for path in (
+                    "title/submission.json",
+                    "title/submission_intent.json",
+                    "title/status.json",
+                ):
                     if self.artifact_store.exists(job_id, path):
                         self.artifact_store.delete(job_id, path)
                 input_data = TitleWorkflowInput.model_validate(
@@ -387,7 +392,11 @@ class AiWorkflow:
                 # Coze 平台侧失败（如沙箱网络不可达），清除旧提交并重新提交
                 print(f"[图片工作流] 检测到 {result.status.value} 状态，准备自动重试")
                 print(f"[图片工作流] 删除旧提交记录: job_id={job_id}")
-                for path in ("images/submission.json", "images/submission_intent.json", "images/status.json"):
+                for path in (
+                    "images/submission.json",
+                    "images/submission_intent.json",
+                    "images/status.json",
+                ):
                     if self.artifact_store.exists(job_id, path):
                         self.artifact_store.delete(job_id, path)
                 uploaded = self.artifact_store.read_json(job_id, "images/uploaded_parameters.json")
@@ -396,7 +405,9 @@ class AiWorkflow:
                 print(f"[图片工作流] 重新提交工作流: job_id={job_id}")
                 self._write_submission_intent(job_id, "images/submission_intent.json")
                 new_result = coze_client.submit(self.coze_workflow_id, uploaded)
-                self._persist_submission(job_id, "images/submission.json", "images/submission_intent.json", new_result)
+                self._persist_submission(
+                    job_id, "images/submission.json", "images/submission_intent.json", new_result
+                )
                 print(f"[图片工作流] 重新提交成功，新执行ID: {new_result.remote_id}")
                 return new_result
 
@@ -492,7 +503,7 @@ class AiWorkflow:
         """读取必需提交结果，缺失时返回可定位领域错误。"""
         result = self._load_optional_result(job_id, path)
         if result is None:
-            raise WorkflowOutputError(f"{label}任务尚未提交")
+            raise WorkflowNotSubmittedError(f"{label}任务尚未提交")
         return result
 
     def _reject_unknown_submission(

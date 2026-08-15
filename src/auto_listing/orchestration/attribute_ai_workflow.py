@@ -20,6 +20,7 @@ from auto_listing.domain.directory_workflows import DirectoryInputManifest
 from auto_listing.domain.errors import (
     ExternalWorkflowError,
     WorkflowInputError,
+    WorkflowNotSubmittedError,
     WorkflowOutputError,
 )
 from auto_listing.services.attribute_workflow_output_service import (
@@ -143,7 +144,7 @@ class AttributeAiWorkflow:
             return completed
         submission = self._load_optional_run(job_id, SUBMISSION_PATH)
         if submission is None:
-            raise WorkflowOutputError("属性工作流任务尚未提交")
+            raise WorkflowNotSubmittedError("属性工作流任务尚未提交")
         self._track_existing_submission(job_id, submission)
 
         print(f"[属性工作流] 轮询状态: job_id={job_id}, remote_id={submission.remote_id}")
@@ -251,9 +252,7 @@ class AttributeAiWorkflow:
                     if isinstance(error_data, dict)
                     else "未知错误"
                 )
-                raise WorkflowOutputError(
-                    f"属性工作流输出解析失败：{error_message}"
-                )
+                raise WorkflowOutputError(f"属性工作流输出解析失败：{error_message}")
             raise WorkflowOutputError("属性工作流结果尚未完成")
         return AttributeWorkflowOutputV2.model_validate(
             self.artifact_repository.read_json(job_id, NORMALIZED_PATH)

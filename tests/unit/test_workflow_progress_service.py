@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
+import auto_listing.domain.errors as domain_errors
 from auto_listing.domain.errors import WorkflowExecutionLimitError
 from auto_listing.domain.task import TaskState
 from auto_listing.services.workflow_progress_service import WorkflowProgressService
@@ -116,6 +117,53 @@ def test_unknown_refresh_exception_keeps_task_recoverable(tmp_path: Path) -> Non
     assert report.task_state is TaskState.WORKFLOWS_RUNNING
     assert report.refresh_errors == {"attributes": "查询超时"}
     assert repository.load("TASK-1").state is TaskState.WORKFLOWS_RUNNING
+
+
+def test_branch_waiting_for_submission_does_not_fail_task(tmp_path: Path) -> None:
+    """共享单 worker 排队期间尚未产生远程 ID 时必须继续等待。"""
+    not_submitted_error = getattr(domain_errors, "WorkflowNotSubmittedError")
+    repository = _repository(tmp_path)
+    ai = FakeAiWorkflow(
+        _result("title", RemoteRunStatus.RUNNING),
+        _result("images", RemoteRunStatus.RUNNING),
+    )
+    attributes = FakeAttributeWorkflow(not_submitted_error("百炼属性任务尚未提交"))
+
+    report = WorkflowProgressService(repository, ai, attributes).refresh("TASK-1")
+
+    assert report.task_state is TaskState.WORKFLOWS_RUNNING
+    assert repository.load("TASK-1").last_error is None
+
+
+def test_false_failure_recovers_when_all_remote_runs_are_active(tmp_path: Path) -> None:
+    """误判失败后三路远程均已运行时必须恢复执行态。"""
+    repository = _repository(tmp_path)
+    running = repository.load("TASK-1")
+    running = repository.save(
+        running.model_copy(update={"state": TaskState.WORKFLOWS_RUNNING}),
+        expected_revision=running.revision,
+    )
+    repository.save(
+        running.model_copy(
+            update={
+                "state": TaskState.WORKFLOW_FAILED,
+                "last_error": "百炼标题: 百炼标题任务尚未提交",
+            }
+        ),
+        expected_revision=running.revision,
+    )
+    ai = FakeAiWorkflow(
+        _result("title", RemoteRunStatus.RUNNING),
+        _result("images", RemoteRunStatus.QUEUED),
+    )
+    attributes = FakeAttributeWorkflow(_result("attributes", RemoteRunStatus.RUNNING))
+
+    report = WorkflowProgressService(repository, ai, attributes).refresh("TASK-1")
+
+    assert report.task_state is TaskState.WORKFLOWS_RUNNING
+    assert repository.load("TASK-1").last_error is None
+    assert ai.calls == ["title", "images"]
+    assert attributes.calls == 1
 
 
 def test_exhausted_execution_budget_stops_the_whole_task(tmp_path: Path) -> None:

@@ -13,6 +13,7 @@ from auto_listing.domain.errors import (
     ExternalConfigurationError,
     WorkflowExecutionLimitError,
     WorkflowInputError,
+    WorkflowNotSubmittedError,
     WorkflowOutputError,
 )
 from auto_listing.domain.task import TaskState
@@ -50,7 +51,13 @@ class WorkflowProgressReport(BaseModel):
 class WorkflowProgressService:
     """通过远程事实推进三路工作流的顶层任务状态。"""
 
-    _ACTIVE_STATES = frozenset({TaskState.CONTEXT_READY, TaskState.WORKFLOWS_RUNNING})
+    _REFRESHABLE_STATES = frozenset(
+        {
+            TaskState.CONTEXT_READY,
+            TaskState.WORKFLOWS_RUNNING,
+            TaskState.WORKFLOW_FAILED,
+        }
+    )
     _LABELS = {
         "title": "百炼标题",
         "images": "Coze 图片",
@@ -71,7 +78,11 @@ class WorkflowProgressService:
     def refresh(self, task_id: str) -> WorkflowProgressReport:
         """查询每一路，三路完成则就绪，任意一路终态失败则停止任务。"""
         task = self.task_repository.load(task_id)
-        if task.state not in self._ACTIVE_STATES:
+        if task.state not in self._REFRESHABLE_STATES:
+            return WorkflowProgressReport(task_id=task_id, task_state=task.state)
+        if task.state is TaskState.WORKFLOW_FAILED and "任务尚未提交" not in (
+            task.last_error or ""
+        ):
             return WorkflowProgressReport(task_id=task_id, task_state=task.state)
 
         if task.state is TaskState.CONTEXT_READY:
@@ -88,9 +99,13 @@ class WorkflowProgressService:
         results: dict[str, RemoteRunResult] = {}
         refresh_errors: dict[str, str] = {}
         terminal_errors: dict[str, str] = {}
+        pending_submissions: dict[str, str] = {}
         for branch, refresher in refreshers.items():
             try:
                 results[branch] = refresher(task_id)
+            except WorkflowNotSubmittedError as exc:
+                refresh_errors[branch] = str(exc)
+                pending_submissions[branch] = str(exc)
             except Exception as exc:  # 单路查询异常不得阻断其他两路同步
                 refresh_errors[branch] = str(exc)
                 if isinstance(
@@ -125,13 +140,19 @@ class WorkflowProgressService:
                 ),
                 expected_revision=task.revision,
             )
-        elif len(results) == 3 and all(
-            result.status is RemoteRunStatus.COMPLETED for result in results.values()
-        ):
-            task = self.task_repository.save(
-                task.model_copy(update={"state": TaskState.RESULTS_READY, "last_error": None}),
-                expected_revision=task.revision,
-            )
+        elif not pending_submissions and not refresh_errors and len(results) == 3:
+            if task.state is TaskState.WORKFLOW_FAILED:
+                task = self.task_repository.save(
+                    task.model_copy(
+                        update={"state": TaskState.WORKFLOWS_RUNNING, "last_error": None}
+                    ),
+                    expected_revision=task.revision,
+                )
+            if all(result.status is RemoteRunStatus.COMPLETED for result in results.values()):
+                task = self.task_repository.save(
+                    task.model_copy(update={"state": TaskState.RESULTS_READY, "last_error": None}),
+                    expected_revision=task.revision,
+                )
 
         return WorkflowProgressReport(
             task_id=task_id,

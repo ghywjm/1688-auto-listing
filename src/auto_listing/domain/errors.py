@@ -87,6 +87,10 @@ class WorkflowOutputError(AutoListingError):
     """表示标题或图片工作流返回了无法可靠解释的结果。"""
 
 
+class WorkflowNotSubmittedError(WorkflowOutputError):
+    """表示某路工作流仍在排队提交，尚未取得可查询的远程 ID。"""
+
+
 class DraftNotFoundError(AutoListingError):
     """表示指定任务尚未初始化内部商品草稿。"""
 

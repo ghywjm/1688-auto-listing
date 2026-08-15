@@ -65,7 +65,7 @@ TASK_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
     TaskState.CREATED: frozenset({TaskState.CONTEXT_READY}),
     TaskState.CONTEXT_READY: frozenset({TaskState.WORKFLOWS_RUNNING, TaskState.WORKFLOW_FAILED}),
     TaskState.WORKFLOWS_RUNNING: frozenset({TaskState.RESULTS_READY, TaskState.WORKFLOW_FAILED}),
-    TaskState.WORKFLOW_FAILED: frozenset(),
+    TaskState.WORKFLOW_FAILED: frozenset({TaskState.WORKFLOWS_RUNNING}),
     TaskState.RESULTS_READY: frozenset({TaskState.DRAFT_READY}),
     TaskState.DRAFT_READY: frozenset({TaskState.ASSET_PREPARING}),
     TaskState.ASSET_PREPARING: frozenset({TaskState.DRAFT_READY, TaskState.READY_FOR_PUBLISH}),

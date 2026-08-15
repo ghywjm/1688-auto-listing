@@ -103,7 +103,7 @@ function createTaskDetailApp() {
       }
 
       async function syncWorkflowProgress() {
-        if (!['CONTEXT_READY', 'WORKFLOWS_RUNNING'].includes(task.value?.state)) return;
+        if (!['CONTEXT_READY', 'WORKFLOWS_RUNNING', 'WORKFLOW_FAILED'].includes(task.value?.state)) return;
         if (workflowRefreshInFlight.value) return;
         workflowRefreshInFlight.value = true;
         try {

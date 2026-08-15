@@ -51,6 +51,10 @@ def test_task_detail_refreshes_remote_workflows_and_stops_on_terminal_failure() 
     assert "refreshTaskWorkflows" in client_source
     assert "/workflows/refresh-all" in client_source
     assert "refreshTaskWorkflows(taskId)" in page_source
+    assert (
+        "'WORKFLOW_FAILED'"
+        in page_source.split("async function syncWorkflowProgress", 1)[1].split("}", 1)[0]
+    )
     assert "workflowRefreshInFlight" in page_source
     assert "task.value?.state !== 'WORKFLOW_FAILED'" in page_source
     assert "WORKFLOW_FAILED" in state_source

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import auto_listing.domain.errors as domain_errors
 from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
 from auto_listing.domain.attribute_workflows import AttributeWorkflowTaskInputV2
 from auto_listing.domain.directory_workflows import (
@@ -99,6 +100,16 @@ def test_submit_persists_intent_remote_id_and_versioned_input(tmp_path: Path) ->
     assert prompt == "生成商品属性"
     assert biz_params["product_code"] == "ADXPC"
     assert biz_params["job_id"] == "TASK-1"
+
+
+def test_refresh_attribute_without_submission_reports_pending_state(tmp_path: Path) -> None:
+    """属性远程 ID 尚未落盘时应保持等待语义。"""
+    gateway = FakeAttributeGateway()
+    service, _ = _service(tmp_path, gateway)
+    not_submitted_error = getattr(domain_errors, "WorkflowNotSubmittedError")
+
+    with pytest.raises(not_submitted_error, match="属性工作流任务尚未提交"):
+        service.refresh("TASK-1")
 
 
 def test_submit_prepared_uses_remote_mapping_without_persisting_base64(

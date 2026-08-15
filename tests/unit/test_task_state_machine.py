@@ -45,3 +45,11 @@ def test_workflow_failure_is_a_terminal_branch_from_active_workflows() -> None:
         transition_task_state(TaskState.WORKFLOWS_RUNNING, TaskState.WORKFLOW_FAILED)
         is TaskState.WORKFLOW_FAILED
     )
+
+
+def test_false_workflow_failure_can_be_reconciled_to_running() -> None:
+    """远程事实证明任务仍在执行时允许恢复顶层状态。"""
+    assert (
+        transition_task_state(TaskState.WORKFLOW_FAILED, TaskState.WORKFLOWS_RUNNING)
+        is TaskState.WORKFLOWS_RUNNING
+    )
