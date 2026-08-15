@@ -10,6 +10,7 @@ from auto_listing.application.ports import (
 from auto_listing.domain.ai_workflows import (
     RemoteRunResult,
     RemoteRunStatus,
+    is_retryable_remote_failure,
 )
 from auto_listing.domain.attribute_workflows import (
     AttributeWorkflowOutputV2,
@@ -82,6 +83,85 @@ class AttributeAiWorkflow:
             biz_params=biz_params,
             manifest=manifest,
         )
+
+    def retry_prepared(
+        self,
+        job_id: str,
+        failed: RemoteRunResult,
+        value: AttributeWorkflowTaskInputV2,
+        biz_params: dict[str, object],
+        manifest: DirectoryInputManifest,
+    ) -> RemoteRunResult:
+        """在目录参数完整重建后，为指定失败属性执行安全创建一次重提。"""
+        self.task_repository.load(job_id)
+        if value.job_id != job_id:
+            raise WorkflowInputError("属性工作流输入 job_id 与路径任务标识不一致")
+        if not is_retryable_remote_failure(failed):
+            raise WorkflowOutputError("百炼属性执行不是可自动重试的失败状态")
+        submission = self._load_optional_run(job_id, SUBMISSION_PATH)
+        if submission is None or submission.remote_id != failed.remote_id:
+            raise WorkflowOutputError("百炼属性活动远程 ID 与待重试执行不一致")
+
+        # 输入、图片清单和远程开始节点参数必须在预算预留以前完成校验。
+        self._save_or_verify_input(job_id, value)
+        self._save_or_verify_manifest(job_id, manifest)
+        self._validate_prepared_biz_params(biz_params)
+
+        ledger = self.execution_budget.load(job_id, "attributes")
+        if not ledger.attempts:
+            raise WorkflowOutputError("attributes 工作流缺少待重试执行")
+        previous = ledger.attempts[-1]
+        self.artifact_repository.write_json(
+            job_id,
+            f"attributes/history/attempt-{previous.number:02d}.json",
+            failed.model_dump(mode="json"),
+        )
+        self.artifact_repository.write_json(
+            job_id,
+            INTENT_PATH,
+            {
+                "status": "RETRY_PREPARED",
+                "retry_of_remote_id": failed.remote_id,
+                "next_attempt": previous.number + 1,
+            },
+        )
+        attempt = self.execution_budget.reserve_retry(
+            job_id,
+            "attributes",
+            failed.remote_id,
+        )
+        self.artifact_repository.write_json(
+            job_id,
+            INTENT_PATH,
+            {
+                "status": "SUBMISSION_STARTED",
+                "retry_of_remote_id": failed.remote_id,
+                "attempt": attempt.number,
+            },
+        )
+        result = self.gateway.submit(self.prompt, biz_params)
+        self.execution_budget.mark_result(job_id, "attributes", result)
+        self.artifact_repository.write_json(
+            job_id,
+            SUBMISSION_PATH,
+            result.model_dump(mode="json"),
+        )
+        self.artifact_repository.write_json(
+            job_id,
+            STATUS_PATH,
+            result.model_dump(mode="json"),
+        )
+        self.artifact_repository.write_json(
+            job_id,
+            INTENT_PATH,
+            {"status": "SUBMITTED", "remote_id": result.remote_id},
+        )
+        return result
+
+    def load_input_snapshot(self, job_id: str) -> object:
+        """读取属性分支已锁定的 V2 输入快照，供目录适配层恢复。"""
+        self.task_repository.load(job_id)
+        return self.artifact_repository.read_json(job_id, INPUT_PATH)
 
     def _submit(
         self,
@@ -256,6 +336,20 @@ class AttributeAiWorkflow:
         )
         if existing != manifest:
             raise WorkflowInputError("属性工作流输入图片清单与任务已锁定快照不一致")
+
+    @staticmethod
+    def _validate_prepared_biz_params(biz_params: dict[str, object]) -> None:
+        """拒绝把本地 V2 审计快照误当成百炼开始节点参数。"""
+        if set(biz_params) != {"image", "lieu", "product_name"}:
+            raise WorkflowInputError(
+                "属性工作流远程参数必须且只能包含 image、lieu、product_name"
+            )
+        if not isinstance(biz_params["image"], list) or not biz_params["image"]:
+            raise WorkflowInputError("属性工作流远程参数 image 必须包含至少一张主图")
+        for key in ("lieu", "product_name"):
+            value = biz_params[key]
+            if not isinstance(value, str) or not value.strip():
+                raise WorkflowInputError(f"属性工作流远程参数 {key} 不能为空")
 
     def _load_optional_run(
         self,

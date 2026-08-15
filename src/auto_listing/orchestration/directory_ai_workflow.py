@@ -79,6 +79,21 @@ class AttributeWorkflowSubmitter(Protocol):
         """提交真实百炼入参，同时仅持久化无 Base64 的输入证据。"""
         ...
 
+    def load_input_snapshot(self, task_id: str) -> object:
+        """读取属性分支已锁定的 V2 输入快照。"""
+        ...
+
+    def retry_prepared(
+        self,
+        task_id: str,
+        failed: RemoteRunResult,
+        value: AttributeWorkflowTaskInputV2,
+        biz_params: dict[str, object],
+        manifest: DirectoryInputManifest,
+    ) -> RemoteRunResult:
+        """用目录层重建的真实参数安全重提属性执行。"""
+        ...
+
 
 class DirectoryAiWorkflow:
     """将安全目录引用适配为现有百炼和 Coze 输入。"""
@@ -195,6 +210,53 @@ class DirectoryAiWorkflow:
         return self.attribute_ai_workflow.submit_prepared(
             task_id,
             remote_input,
+            {
+                "image": [
+                    {"name": f"image-{i + 1}.jpg", "url": url}
+                    for i, url in enumerate(prepared.image_urls)
+                ],
+                "lieu": parameters.shuxing.lieu,
+                "product_name": parameters.shuxing.product_name,
+            },
+            manifest,
+        )
+
+    def retry_attributes(
+        self,
+        task_id: str,
+        failed: RemoteRunResult,
+    ) -> RemoteRunResult:
+        """从已锁定属性快照重新读取主图，并安全重提失败执行。"""
+        if self.attribute_ai_workflow is None:
+            raise ExternalConfigurationError("百炼属性目录工作流尚未配置")
+        try:
+            input_snapshot = AttributeWorkflowTaskInputV2.model_validate(
+                self.attribute_ai_workflow.load_input_snapshot(task_id)
+            )
+        except ValidationError as exc:
+            raise WorkflowInputError(
+                f"属性工作流已锁定输入快照无效：{exc}"
+            ) from exc
+        input_directory = self.input_resolver.resolve(input_snapshot.input_ref)
+        parameters = _load_workflow_parameters(input_directory)
+        current_snapshot = AttributeWorkflowTaskInputV2(
+            job_id=task_id,
+            product_code=input_snapshot.product_code,
+            product_name=parameters.shuxing.product_name,
+            input_ref=input_snapshot.input_ref,
+            facts={"lieu": parameters.shuxing.lieu},
+        )
+        if current_snapshot != input_snapshot:
+            raise WorkflowInputError("属性工作流目录参数与已锁定输入快照不一致")
+        prepared = prepare_bailian_main_images(input_directory)
+        manifest = DirectoryInputManifest(
+            input_ref=input_snapshot.input_ref,
+            files=prepared.files,
+        )
+        return self.attribute_ai_workflow.retry_prepared(
+            task_id,
+            failed,
+            input_snapshot,
             {
                 "image": [
                     {"name": f"image-{i + 1}.jpg", "url": url}

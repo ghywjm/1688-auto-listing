@@ -68,6 +68,16 @@ class FakeAiWorkflow:
                 DirectoryInputManifest,
             ]
         ] = []
+        self.attribute_retry_calls: list[
+            tuple[
+                str,
+                RemoteRunResult,
+                AttributeWorkflowTaskInputV2,
+                dict[str, object],
+                DirectoryInputManifest,
+            ]
+        ] = []
+        self.attribute_input_snapshot: object | None = None
         self.fail_image_submission = False
         self.result = RemoteRunResult(
             remote_id="remote-1",
@@ -134,6 +144,25 @@ class FakeAiWorkflow:
     ) -> RemoteRunResult:
         """记录属性远程参数和共用主图清单。"""
         self.attribute_calls.append((task_id, value, biz_params, manifest))
+        return self.result
+
+    def load_input_snapshot(self, task_id: str) -> object:
+        """返回测试预置的属性 V2 输入快照。"""
+        assert self.attribute_input_snapshot is not None
+        return self.attribute_input_snapshot
+
+    def retry_prepared(
+        self,
+        task_id: str,
+        failed: RemoteRunResult,
+        value: AttributeWorkflowTaskInputV2,
+        biz_params: dict[str, object],
+        manifest: DirectoryInputManifest,
+    ) -> RemoteRunResult:
+        """记录目录层重新构造的属性远程参数。"""
+        self.attribute_retry_calls.append(
+            (task_id, failed, value, biz_params, manifest)
+        )
         return self.result
 
 
@@ -318,6 +347,51 @@ def test_submit_attributes_reuses_title_main_images(tmp_path: Path) -> None:
     assert remote.job_id == "JOB-1"
     assert remote.product_code == "ADXPC"
     assert remote.facts["lieu"] == "橡皮擦"
+    assert biz_params["lieu"] == "橡皮擦"
+    assert biz_params["product_name"] == "按动橡皮擦"
+    image = biz_params["image"]
+    assert isinstance(image, list)
+    assert image[0]["url"].startswith("data:image/png;base64,")
+    assert [item.relative_path for item in manifest.files] == ["main/main.png"]
+
+
+def test_retry_attributes_rebuilds_exact_remote_mapping_from_directory(
+    tmp_path: Path,
+) -> None:
+    """属性重试必须重新生成 image、lieu、product_name 三个开始节点参数。"""
+    input_root = tmp_path / "inputs"
+    product_root = input_root / "product"
+    _write_valid_image_tree(product_root)
+    _write_workflow_file(product_root)
+    target = FakeAiWorkflow()
+    target.attribute_input_snapshot = AttributeWorkflowTaskInputV2(
+        job_id="JOB-1",
+        product_code="ADXPC",
+        product_name="按动橡皮擦",
+        input_ref="product",
+        facts={"lieu": "橡皮擦"},
+    ).model_dump(mode="json")
+    failed = RemoteRunResult(
+        remote_id="attribute-failed",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"status": "failed"},
+        error_message="自动化服务暂时不可达",
+    )
+
+    result = DirectoryAiWorkflow(
+        target,
+        input_root,
+        attribute_ai_workflow=target,
+    ).retry_attributes("JOB-1", failed)
+
+    assert result.remote_id == "remote-1"
+    task_id, retried, snapshot, biz_params, manifest = (
+        target.attribute_retry_calls[0]
+    )
+    assert task_id == "JOB-1"
+    assert retried.remote_id == "attribute-failed"
+    assert snapshot.input_ref == "product"
+    assert set(biz_params) == {"image", "lieu", "product_name"}
     assert biz_params["lieu"] == "橡皮擦"
     assert biz_params["product_name"] == "按动橡皮擦"
     image = biz_params["image"]

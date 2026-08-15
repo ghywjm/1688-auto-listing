@@ -239,6 +239,116 @@ def test_refresh_attribute_preserves_retryable_failure_without_resubmitting(
     assert ledger["attempts"][0]["status"] == "FAILED"
 
 
+def test_retry_prepared_attributes_uses_directory_remote_mapping(
+    tmp_path: Path,
+) -> None:
+    """属性重提必须使用目录层重建的开始节点参数，而不是 input.v2 快照。"""
+    gateway = FakeAttributeGateway()
+    service, artifacts = _service(tmp_path, gateway)
+    manifest = DirectoryInputManifest(
+        input_ref="TEST-001-images",
+        files=[
+            DirectoryInputFile(
+                relative_path="main/main.png",
+                size_bytes=4,
+                media_type="image/png",
+                sha256="a" * 64,
+            )
+        ],
+    )
+    remote_mapping = {
+        "image": [{"name": "image-1.jpg", "url": "data:image/png;base64,AAAA"}],
+        "lieu": "橡皮擦",
+        "product_name": "按动橡皮擦",
+    }
+    service.submit_prepared("TASK-1", _input(), remote_mapping, manifest)
+    failed = RemoteRunResult(
+        remote_id="resp-attr-1",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"status": "failed"},
+        error_message="自动化服务暂时不可达",
+    )
+    gateway.refreshed = failed
+    service.refresh("TASK-1")
+    gateway.submission = RemoteRunResult(
+        remote_id="resp-attr-2",
+        status=RemoteRunStatus.QUEUED,
+        raw_response={"status": "queued"},
+    )
+
+    result = service.retry_prepared(
+        "TASK-1",
+        failed,
+        _input(),
+        remote_mapping,
+        manifest,
+    )
+
+    assert result.remote_id == "resp-attr-2"
+    assert gateway.submit_calls[-1][1] == remote_mapping
+    ledger = artifacts.read_json(
+        "TASK-1", "attributes/execution_attempts.v1.json"
+    )
+    assert len(ledger["attempts"]) == 2
+    assert ledger["attempts"][1]["retry_of_remote_id"] == "resp-attr-1"
+    assert artifacts.exists("TASK-1", "attributes/history/attempt-01.json")
+
+
+def test_retry_prepared_attributes_rejects_changed_manifest_before_budget(
+    tmp_path: Path,
+) -> None:
+    """主图发生变化时必须在预留第二次远程执行以前停止。"""
+    gateway = FakeAttributeGateway()
+    service, artifacts = _service(tmp_path, gateway)
+    original = DirectoryInputManifest(
+        input_ref="TEST-001-images",
+        files=[
+            DirectoryInputFile(
+                relative_path="main/main.png",
+                size_bytes=4,
+                media_type="image/png",
+                sha256="a" * 64,
+            )
+        ],
+    )
+    service.submit_prepared(
+        "TASK-1",
+        _input(),
+        {"image": [], "lieu": "橡皮擦", "product_name": "按动橡皮擦"},
+        original,
+    )
+    failed = RemoteRunResult(
+        remote_id="resp-attr-1",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"status": "failed"},
+        error_message="自动化服务暂时不可达",
+    )
+    gateway.refreshed = failed
+    service.refresh("TASK-1")
+    changed = original.model_copy(
+        update={
+            "files": [
+                original.files[0].model_copy(update={"sha256": "b" * 64})
+            ]
+        }
+    )
+
+    with pytest.raises(WorkflowInputError, match="图片清单"):
+        service.retry_prepared(
+            "TASK-1",
+            failed,
+            _input(),
+            {"image": [], "lieu": "橡皮擦", "product_name": "按动橡皮擦"},
+            changed,
+        )
+
+    assert len(gateway.submit_calls) == 1
+    ledger = artifacts.read_json(
+        "TASK-1", "attributes/execution_attempts.v1.json"
+    )
+    assert len(ledger["attempts"]) == 1
+
+
 def test_unauthorized_attribute_failure_does_not_create_another_execution(
     tmp_path: Path,
 ) -> None:
