@@ -35,8 +35,13 @@ function createTaskDetailApp() {
       const editorUrl = ref(null);
       const editorWindow = ref(null);
 
-      // 从 URL 获取任务 ID
-      const taskId = new URLSearchParams(location.search).get('id');
+      // SPA 使用路由参数；查询参数仅作为旧链接兼容回退。
+      const taskId = window.__APP_ROUTER__.currentRoute.value.params.taskId
+        || new URLSearchParams(location.search).get('id');
+
+      function goToTasks() {
+        window.__APP_ROUTER__.push({ name: 'tasks' });
+      }
 
       // 计算当前进度
       const currentStep = computed(() => {
@@ -244,6 +249,7 @@ function createTaskDetailApp() {
         editorUrl,
         openIntelligentDetail,
         closeIntelligentDetail,
+        goToTasks,
       };
     },
     template: `
@@ -255,7 +261,7 @@ function createTaskDetailApp() {
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px">
               <div>
                 <div class="breadcrumb">
-                  <a href="index.html">任务列表</a> / 任务详情
+                  <a href="#/tasks" @click.prevent="goToTasks">任务列表</a> / 任务详情
                 </div>
                 <div style="display:flex;align-items:center;gap:12px">
                   <div class="page-title mono">{{ taskId }}</div>

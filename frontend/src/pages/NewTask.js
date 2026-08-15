@@ -180,7 +180,11 @@ function createNewTaskApp() {
       }
 
       function goToTask() {
-        location.href = `task.html?id=${form.taskId}`;
+        window.__APP_ROUTER__.push({ name: 'task', params: { taskId: form.taskId } });
+      }
+
+      function goToTasks() {
+        window.__APP_ROUTER__.push({ name: 'tasks' });
       }
 
       function resetToForm() {
@@ -233,6 +237,7 @@ function createNewTaskApp() {
         handleIntroVideoChange,
         submit,
         goToTask,
+        goToTasks,
         reset,
         resetToForm,
       };
@@ -242,7 +247,7 @@ function createNewTaskApp() {
         <app-sidebar active="new-task" />
         <div class="main-area">
           <div class="container">
-            <div class="breadcrumb"><a href="index.html">任务列表</a> / 新建任务</div>
+            <div class="breadcrumb"><a href="#/tasks" @click.prevent="goToTasks">任务列表</a> / 新建任务</div>
             <div class="page-title">新建任务</div>
             <div class="page-sub" style="margin-bottom:24px">
               填写产品信息并上传素材，点击「一键创建」后系统会自动创建任务、准备上下文、启动三路工作流
@@ -447,7 +452,7 @@ function createNewTaskApp() {
                   必填项：任务 ID、产品名称、类目、SKU 颜色、至少 1 张 SKU 图
                 </div>
                 <div style="display:flex;gap:10px">
-                  <el-button @click="() => location.href='index.html'">取消</el-button>
+                  <el-button @click="goToTasks">取消</el-button>
                   <el-button type="primary" @click="submit" :disabled="!canSubmit">
                     <el-icon style="margin-right:5px"><Check /></el-icon>一键创建
                   </el-button>

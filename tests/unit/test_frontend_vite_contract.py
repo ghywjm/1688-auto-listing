@@ -1,0 +1,50 @@
+"""验证第一版前端是可构建的 Vue 单页应用。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+FRONTEND_ROOT = PROJECT_ROOT / "frontend"
+
+
+def test_frontend_declares_pinned_spa_toolchain_and_build_scripts() -> None:
+    """Vite 工程必须显式声明运行时和可重复构建命令。"""
+    package = json.loads((FRONTEND_ROOT / "package.json").read_text(encoding="utf-8"))
+
+    assert package["private"] is True
+    assert package["scripts"] == {
+        "dev": "vite --host 0.0.0.0",
+        "build": "vite build",
+        "preview": "vite preview --host 0.0.0.0",
+    }
+    assert set(package["dependencies"]) == {
+        "@element-plus/icons-vue",
+        "element-plus",
+        "pinia",
+        "vue",
+        "vue-router",
+    }
+    assert set(package["devDependencies"]) == {"vite"}
+
+
+def test_frontend_uses_single_vite_entry_and_hash_router_for_v1_pages() -> None:
+    """第一版只暴露确认范围内的四个页面，并允许静态部署后直接刷新。"""
+    html = (FRONTEND_ROOT / "index.html").read_text(encoding="utf-8")
+    main = (FRONTEND_ROOT / "src/main.js").read_text(encoding="utf-8")
+    router = (FRONTEND_ROOT / "src/router.js").read_text(encoding="utf-8")
+
+    assert '<script type="module" src="/src/main.js"></script>' in html
+    assert "createPinia" in main
+    assert "createWebHashHistory" in router
+    for path in ("/tasks", "/create", "/task/:taskId", "/operations"):
+        assert path in router
+    assert "image-review" not in router
+    assert "diagnostic" not in router
+
+
+def test_frontend_public_directory_has_no_legacy_html_entrypoints() -> None:
+    """旧 HTML 不得被 Vite 原样复制到生产 dist 中绕过 Router。"""
+    assert list((FRONTEND_ROOT / "public").glob("*.html")) == []

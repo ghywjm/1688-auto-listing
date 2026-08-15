@@ -14,6 +14,7 @@ coverage.xml
 .vscode/
 .worktrees/
 node_modules
+frontend/dist/
 .spreadsheet-preview/
 *.inspect.ndjson
 logs/

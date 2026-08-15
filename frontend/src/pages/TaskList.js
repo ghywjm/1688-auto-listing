@@ -100,7 +100,11 @@ function createTaskListApp() {
       }
 
       function openTask(id) {
-        location.href = `task.html?id=${encodeURIComponent(id)}`;
+        window.__APP_ROUTER__.push({ name: 'task', params: { taskId: id } });
+      }
+
+      function createTask() {
+        window.__APP_ROUTER__.push({ name: 'create' });
       }
 
       function applyFilters() {
@@ -133,6 +137,7 @@ function createTaskListApp() {
         counts,
         stateMeta,
         openTask,
+        createTask,
         applyFilters,
         clearFilters,
         changePage,
@@ -153,7 +158,7 @@ function createTaskListApp() {
                 <el-button class="touch-target" @click="refresh" :loading="loading" aria-label="刷新任务列表">
                   <el-icon style="margin-right:5px"><Refresh /></el-icon>刷新
                 </el-button>
-                <el-button class="touch-target" type="primary" @click="location.href='new-task.html'">
+                <el-button class="touch-target" type="primary" @click="createTask">
                   <el-icon style="margin-right:5px"><Plus /></el-icon>新建任务
                 </el-button>
               </div>
