@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import auto_listing.services.attribute_workflow_output_service as output_service
 from auto_listing.domain.errors import WorkflowOutputError
 from auto_listing.services.attribute_workflow_output_service import (
     parse_attribute_response,
@@ -34,6 +35,42 @@ def test_extracts_single_json_document_from_output_text() -> None:
 
     assert result.category_id == 1033061
     assert result.sku_table[0].sku_code == "ADXPC-001"
+
+
+def test_extracts_successful_business_envelope() -> None:
+    """成功信封中的 result 必须继续按正式 V2 契约验证。"""
+    result_payload = FIXTURE.read_text(encoding="utf-8")
+    envelope = (
+        '{"success":true,"retryable":false,"result":'
+        f"{result_payload},\"message\":\"ok\"}}"
+    )
+
+    outcome_parser = getattr(output_service, "parse_attribute_outcome", None)
+    assert callable(outcome_parser)
+    result = outcome_parser(_response([envelope]))
+
+    assert result.__class__.__name__ != "AttributeWorkflowBusinessFailure"
+    assert result.category_id == 1033061
+
+
+def test_preserves_non_retryable_business_failure() -> None:
+    """业务失败信封必须保留错误码和显式不可重试事实。"""
+    outcome_parser = getattr(output_service, "parse_attribute_outcome", None)
+    assert callable(outcome_parser)
+    failure = outcome_parser(
+        _response(
+            [
+                '{"success":false,"retryable":false,"result":{},'
+                '"error_code":"DATA_CLEAN_FAILED",'
+                '"message":"同行采集结果中没有找到 products 数组"}'
+            ]
+        )
+    )
+
+    assert failure.__class__.__name__ == "AttributeWorkflowBusinessFailure"
+    assert failure.retryable is False
+    assert failure.error_code == "DATA_CLEAN_FAILED"
+    assert "products" in failure.message
 
 
 @pytest.mark.parametrize(

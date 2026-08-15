@@ -24,7 +24,8 @@ from auto_listing.domain.errors import (
     WorkflowOutputError,
 )
 from auto_listing.services.attribute_workflow_output_service import (
-    parse_attribute_response,
+    AttributeWorkflowBusinessFailure,
+    parse_attribute_outcome,
 )
 from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
 
@@ -241,39 +242,75 @@ class AttributeAiWorkflow:
 
         if result.remote_id != submission.remote_id:
             raise WorkflowOutputError("属性工作流查询结果的远程任务 ID 不一致")
-        self.execution_budget.mark_status(job_id, "attributes", result)
         self.artifact_repository.write_json(
             job_id,
             RAW_RESPONSE_PATH,
             result.raw_response,
         )
+
+        if result.status is RemoteRunStatus.COMPLETED:
+            try:
+                print(f"[属性工作流] 解析输出结果: job_id={job_id}")
+                outcome = parse_attribute_outcome(result.raw_response)
+            except WorkflowOutputError as exc:
+                print(f"[属性工作流] 解析失败: {exc}")
+                failed = result.model_copy(
+                    update={
+                        "status": RemoteRunStatus.FAILED,
+                        "error_message": str(exc),
+                        "retryable": False,
+                    }
+                )
+                self._persist_failure(job_id, failed)
+                return failed
+            if isinstance(outcome, AttributeWorkflowBusinessFailure):
+                failed = result.model_copy(
+                    update={
+                        "status": RemoteRunStatus.FAILED,
+                        "error_message": f"{outcome.error_code}: {outcome.message}",
+                        "retryable": outcome.retryable,
+                    }
+                )
+                self._persist_failure(job_id, failed)
+                return failed
+            self.execution_budget.mark_status(job_id, "attributes", result)
+            self.artifact_repository.write_json(
+                job_id,
+                STATUS_PATH,
+                result.model_dump(mode="json"),
+            )
+            self.artifact_repository.write_json(
+                job_id,
+                NORMALIZED_PATH,
+                outcome.model_dump(mode="json", by_alias=True),
+            )
+            print(
+                f"[属性工作流] 完成，生成 "
+                f"{len(outcome.cat_prop) + len(outcome.sale_prop)} 个属性"
+            )
+            return result
+
+        self.execution_budget.mark_status(job_id, "attributes", result)
         self.artifact_repository.write_json(
             job_id,
             STATUS_PATH,
             result.model_dump(mode="json"),
         )
-
-        if result.status is RemoteRunStatus.COMPLETED:
-            try:
-                print(f"[属性工作流] 解析输出结果: job_id={job_id}")
-                normalized = parse_attribute_response(result.raw_response)
-                self.artifact_repository.write_json(
-                    job_id,
-                    NORMALIZED_PATH,
-                    normalized.model_dump(mode="json", by_alias=True),
-                )
-                print(
-                    f"[属性工作流] 完成，生成 "
-                    f"{len(normalized.cat_prop) + len(normalized.sale_prop)} 个属性"
-                )
-            except WorkflowOutputError as exc:
-                print(f"[属性工作流] 解析失败: {exc}")
-                self.artifact_repository.write_json(
-                    job_id,
-                    PARSE_ERROR_PATH,
-                    {"error": str(exc)},
-                )
         return result
+
+    def _persist_failure(self, job_id: str, result: RemoteRunResult) -> None:
+        """把属性业务或契约失败保存为真实失败终态。"""
+        self.execution_budget.mark_status(job_id, "attributes", result)
+        self.artifact_repository.write_json(
+            job_id,
+            STATUS_PATH,
+            result.model_dump(mode="json"),
+        )
+        self.artifact_repository.write_json(
+            job_id,
+            PARSE_ERROR_PATH,
+            {"error": result.error_message or "属性工作流输出失败"},
+        )
 
     def has_result(self, job_id: str) -> bool:
         """返回属性结果是否已经完成规范化。"""
@@ -369,10 +406,9 @@ class AttributeAiWorkflow:
         return RemoteRunResult.model_validate(self.artifact_repository.read_json(job_id, path))
 
     def _load_completed_result(self, job_id: str) -> RemoteRunResult | None:
-        """规范化结果或解析错误已存在时复用完成状态，不重复查询百炼。"""
+        """规范化结果已存在时复用完成状态，不重复查询百炼。"""
         has_normalized = self.artifact_repository.exists(job_id, NORMALIZED_PATH)
-        has_parse_error = self.artifact_repository.exists(job_id, PARSE_ERROR_PATH)
-        if not has_normalized and not has_parse_error:
+        if not has_normalized:
             return None
         status = self._load_optional_run(job_id, STATUS_PATH)
         if status is None:

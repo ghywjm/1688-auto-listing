@@ -491,6 +491,46 @@ def test_refresh_completed_result_saves_raw_and_normalized_output(tmp_path: Path
     assert service.load_result("TASK-1").category_id == 1033061
 
 
+def test_completed_transport_with_business_failure_is_saved_as_failed(
+    tmp_path: Path,
+) -> None:
+    """百炼请求完成但业务失败时，账本和接口都不得显示 COMPLETED。"""
+    gateway = FakeAttributeGateway()
+    service, artifacts = _service(tmp_path, gateway)
+    service.submit("TASK-1", _input())
+    gateway.refreshed = RemoteRunResult(
+        remote_id="resp-attr-1",
+        status=RemoteRunStatus.COMPLETED,
+        raw_response={
+            "output": [
+                {
+                    "type": "message",
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": (
+                                '{"success":false,"retryable":false,"result":{},'
+                                '"error_code":"DATA_CLEAN_FAILED",'
+                                '"message":"同行采集结果中没有找到 products 数组"}'
+                            ),
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    result = service.refresh("TASK-1")
+
+    assert result.status is RemoteRunStatus.FAILED
+    assert result.retryable is False
+    assert result.error_message == "DATA_CLEAN_FAILED: 同行采集结果中没有找到 products 数组"
+    assert artifacts.exists("TASK-1", "attributes/normalized.v2.json") is False
+    assert artifacts.read_json("TASK-1", "attributes/status.json")["status"] == "FAILED"
+    ledger = artifacts.read_json("TASK-1", "attributes/execution_attempts.v1.json")
+    assert ledger["attempts"][0]["status"] == "FAILED"
+
+
 def test_refresh_reuses_completed_normalized_result_without_remote_query(
     tmp_path: Path,
 ) -> None:

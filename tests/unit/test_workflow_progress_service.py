@@ -227,6 +227,33 @@ def test_invalid_attribute_request_does_not_call_retry_coordinator(
     assert report.task_state is TaskState.WORKFLOW_FAILED
 
 
+def test_explicit_non_retryable_attribute_failure_stops_without_retry(
+    tmp_path: Path,
+) -> None:
+    """业务信封明确不可重试时，错误文本未知也不得创建第二次执行。"""
+    repository = _repository(tmp_path)
+    ai = FakeAiWorkflow(
+        _result("title", RemoteRunStatus.RUNNING),
+        _result("images", RemoteRunStatus.RUNNING),
+    )
+    failure = _result("attributes", RemoteRunStatus.FAILED, "DATA_CLEAN_FAILED")
+    failure = failure.model_copy(update={"retryable": False})
+    attributes = FakeAttributeWorkflow(failure)
+    retry = FakeAttributeRetry(
+        _result("attributes-retry", RemoteRunStatus.QUEUED)
+    )
+
+    report = WorkflowProgressService(
+        repository,
+        ai,
+        attributes,
+        attribute_retry=retry,
+    ).refresh("TASK-1")
+
+    assert retry.calls == []
+    assert report.task_state is TaskState.WORKFLOW_FAILED
+
+
 def test_all_completed_branches_advance_to_results_ready(tmp_path: Path) -> None:
     """三路均完成时自动进入结果汇合阶段。"""
     repository = _repository(tmp_path)

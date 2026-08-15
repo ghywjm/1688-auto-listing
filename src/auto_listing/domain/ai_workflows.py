@@ -25,6 +25,7 @@ class RemoteRunResult(BaseModel):
     status: RemoteRunStatus
     raw_response: dict[str, object]
     error_message: str | None = None
+    retryable: bool | None = None
 
 
 _DETERMINISTIC_FAILURE_MARKERS = (
@@ -57,6 +58,8 @@ def is_retryable_remote_failure(result: RemoteRunResult) -> bool:
         return False
     if result.status is not RemoteRunStatus.FAILED:
         return False
+    if result.retryable is not None:
+        return result.retryable
     evidence = " ".join(
         (
             result.error_message or "",
