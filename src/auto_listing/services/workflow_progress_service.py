@@ -165,6 +165,15 @@ class WorkflowProgressService:
                 ):
                     terminal_errors[branch] = str(exc)
 
+        latest_task = self.task_repository.load(task_id)
+        if latest_task.state is TaskState.WORKFLOW_STOPPED:
+            return WorkflowProgressReport(
+                task_id=task_id,
+                task_state=latest_task.state,
+                workflows=results,
+                refresh_errors=refresh_errors,
+            )
+
         failures = {
             branch: result
             for branch, result in results.items()

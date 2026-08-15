@@ -29,7 +29,6 @@ function createTaskDetailApp() {
       const task = ref(null);
       const error = ref(null);
       const refreshTimer = ref(null);
-      const workflowRefreshInFlight = ref(false);
       const workflowAction = ref(null);
       const stopping = ref(false);
       const assembling = ref(false);
@@ -106,24 +105,8 @@ function createTaskDetailApp() {
         }
       }
 
-      async function syncWorkflowProgress() {
-        if (!['CONTEXT_READY', 'WORKFLOWS_RUNNING', 'WORKFLOW_FAILED'].includes(task.value?.state)) return;
-        if (workflowRefreshInFlight.value) return;
-        workflowRefreshInFlight.value = true;
-        try {
-          await window.API.refreshTaskWorkflows(taskId);
-        } finally {
-          workflowRefreshInFlight.value = false;
-        }
-      }
-
-      // 刷新任务
+      // 只读取后端已协调的任务事实。
       async function refresh() {
-        try {
-          await syncWorkflowProgress();
-        } catch (err) {
-          ElementPlus.ElMessage.warning(`远程工作流同步失败：${err.message}`);
-        }
         await loadTask();
         scheduleAutoRefresh();
         ElementPlus.ElMessage.success('已刷新');
@@ -134,11 +117,6 @@ function createTaskDetailApp() {
         stopAutoRefresh();
         if (!shouldAutoRefresh.value) return;
         refreshTimer.value = setTimeout(async () => {
-          try {
-            await syncWorkflowProgress();
-          } catch (_) {
-            // loadTask 会展示服务连接或主任务读取错误。
-          }
           await loadTask();
           scheduleAutoRefresh();
         }, document.hidden ? 30000 : 10000);
@@ -194,7 +172,7 @@ function createTaskDetailApp() {
             remainingAttempts: summary.remaining_attempts ?? 3,
             maxAttempts: summary.max_attempts || 3,
             lastError: summary.last_error || null,
-            canRetry: task.value?.state !== 'WORKFLOW_FAILED'
+            canRetry: ['CONTEXT_READY', 'WORKFLOWS_RUNNING'].includes(task.value?.state)
               && ['NOT_STARTED', 'FAILED', 'CANCELLED'].includes(status)
               && (summary.remaining_attempts ?? 3) > 0,
           };
@@ -347,13 +325,7 @@ function createTaskDetailApp() {
 
       // 组件挂载
       onMounted(() => {
-        loadTask().then(async () => {
-          try {
-            await syncWorkflowProgress();
-            await loadTask();
-          } catch (_) {
-            // 初始远程同步失败时保留已加载的本地任务信息。
-          }
+        loadTask().then(() => {
           scheduleAutoRefresh();
         });
       });

@@ -202,6 +202,35 @@ def test_refresh_title_discards_late_result_after_task_is_stopped(tmp_path: Path
 
     assert workflow.artifact_store.read_json("JOB-1", "title/status.json")["status"] == "QUEUED"
 
+
+def test_stopping_task_prevents_transport_retry_from_calling_remote_again(tmp_path: Path) -> None:
+    """第一次网络失败后若任务已停止，不得发出第二次远程请求。"""
+    workflow, bailian, _ = _workflow(tmp_path)
+    workflow.submit_title("JOB-1", _title_input())
+    created = workflow.task_repository.load("JOB-1")
+    running = workflow.task_repository.save(
+        created.model_copy(update={"state": TaskState.CONTEXT_READY}),
+        expected_revision=created.revision,
+    )
+    calls = 0
+
+    def failing_retrieve(task_id: str) -> RemoteRunResult:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            TaskStopService(workflow.task_repository).stop(
+                "JOB-1",
+                expected_revision=running.revision,
+            )
+        raise ExternalWorkflowError("Network timeout")
+
+    bailian.retrieve = failing_retrieve  # type: ignore[method-assign]
+
+    with pytest.raises(TaskExecutionStoppedError):
+        workflow.refresh_title("JOB-1")
+
+    assert calls == 1
+
 def test_refresh_title_without_submission_reports_pending_state(tmp_path: Path) -> None:
     """远程 ID 尚未落盘时应返回可等待异常，不能当成输出失败。"""
     workflow, _, _ = _workflow(tmp_path)

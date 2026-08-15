@@ -418,6 +418,14 @@ def _workflow_progress_service(request: Request) -> WorkflowProgressService:
     return service
 
 
+def _refresh_workflow_progress(task_id: str, request: Request) -> WorkflowProgressReport:
+    """通过后端协调器刷新，避免与后台轮询重复执行。"""
+    coordinator = request.app.state.workflow_progress_coordinator
+    if coordinator is not None:
+        return coordinator.refresh_task(task_id)
+    return _workflow_progress_service(request).refresh(task_id)
+
+
 def _workflow_summaries(
     task_id: str,
     budget: WorkflowExecutionBudget | None,
@@ -610,7 +618,7 @@ def create_task_v2_router() -> APIRouter:
     def refresh_all_workflows(task_id: str, request: Request) -> WorkflowProgressReport:
         """同步三路远程执行真实状态并推进顶层任务。"""
         try:
-            return _workflow_progress_service(request).refresh(task_id)
+            return _refresh_workflow_progress(task_id, request)
         except TaskNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except RevisionConflictError as exc:

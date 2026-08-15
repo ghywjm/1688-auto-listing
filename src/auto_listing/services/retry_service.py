@@ -154,6 +154,8 @@ def retry_with_backoff(
     func: Callable[[], T],
     config: RetryConfig,
     retry_state: RetryState | None = None,
+    *,
+    before_attempt: Callable[[], None] | None = None,
 ) -> tuple[T, RetryState]:
     """使用退避策略重试函数执行。
 
@@ -187,7 +189,10 @@ def retry_with_backoff(
             if state.attempt > 0:
                 delay = config.calculate_delay(state.attempt - 1)
                 if delay > 0:
-                    time.sleep(delay)
+                    _sleep_with_guard(delay, before_attempt)
+
+            if before_attempt is not None:
+                before_attempt()
 
             # 执行函数
             result = func()
@@ -227,3 +232,20 @@ def retry_with_backoff(
             last_exception,
         )
     raise RuntimeError("重试循环异常终止")
+
+
+def _sleep_with_guard(
+    delay: float,
+    before_attempt: Callable[[], None] | None,
+) -> None:
+    """分段等待退避时间，使持久化停止能在等待期间快速生效。"""
+    if before_attempt is None:
+        time.sleep(delay)
+        return
+    deadline = time.monotonic() + delay
+    while True:
+        before_attempt()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(remaining, 0.25))

@@ -134,6 +134,32 @@ def test_retry_with_backoff_max_attempts_exceeded():
     assert isinstance(exc_info.value.original_error, ExternalWorkflowError)
 
 
+def test_retry_guard_can_stop_before_a_second_remote_attempt() -> None:
+    """任务停止检查必须在下一次远程请求之前生效。"""
+    call_count = 0
+    guard_count = 0
+
+    def func() -> str:
+        nonlocal call_count
+        call_count += 1
+        raise ExternalWorkflowError("Network timeout")
+
+    def before_attempt() -> None:
+        nonlocal guard_count
+        guard_count += 1
+        if guard_count > 1:
+            raise RuntimeError("任务已停止")
+
+    with pytest.raises(RuntimeError, match="任务已停止"):
+        retry_with_backoff(
+            func,
+            RetryConfig(strategy=RetryStrategy.IMMEDIATE),
+            before_attempt=before_attempt,
+        )
+
+    assert call_count == 1
+
+
 def test_retry_with_backoff_non_retryable_error():
     """测试不可重试错误立即失败。"""
     call_count = 0

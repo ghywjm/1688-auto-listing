@@ -137,11 +137,6 @@ const API = {
     return apiRequest('GET', `/api/v2/tasks/${taskId}`);
   },
 
-  // 查询三路远程真实状态，并由后端推进任务终态。
-  refreshTaskWorkflows(taskId) {
-    return apiRequest('POST', `/api/v2/tasks/${taskId}/workflows/refresh-all`);
-  },
-
   // 获取任务事件日志
   getTaskEvents(taskId) {
     return apiRequest('GET', `/api/v2/tasks/${taskId}/events`);

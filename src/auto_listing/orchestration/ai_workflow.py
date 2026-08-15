@@ -285,6 +285,7 @@ class AiWorkflow:
                 func=lambda: bailian_client.retrieve(submission.remote_id),
                 config=self.retry_config,
                 retry_state=retry_state,
+                before_attempt=lambda: self._ensure_task_active(job_id),
             )
 
             # 远程调用期间任务可能被人工删除；迟到结果不得重建本地产物。
@@ -428,6 +429,7 @@ class AiWorkflow:
                 ),
                 config=self.retry_config,
                 retry_state=retry_state,
+                before_attempt=lambda: self._ensure_task_active(job_id),
             )
 
             # 远程调用期间任务可能被人工删除；迟到结果不得重建本地产物。

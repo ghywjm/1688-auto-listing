@@ -1,5 +1,7 @@
 """创建暴露 v2、核心兼容路径和外部工作流接口的 FastAPI 应用。"""
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
 from auto_listing.application.ports import TaskRepository
@@ -8,6 +10,7 @@ from auto_listing.orchestration.attribute_pipeline_service import AttributePipel
 from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.services.task_stop_service import TaskStopService
 from auto_listing.services.workflow_progress_service import WorkflowProgressService
+from auto_listing.services.workflow_progress_coordinator import WorkflowProgressCoordinator
 from auto_listing.web.ai_routes import AiWorkflowProtocol, create_ai_router
 from auto_listing.web.attribute_workflow_routes import (
     AttributeAiWorkflowProtocol,
@@ -68,11 +71,24 @@ def create_app(
     max_request_body_bytes: int = DEFAULT_MAX_REQUEST_BODY_BYTES,
 ) -> FastAPI:
     """创建注入 v2 任务仓储、兼容路由和工作流依赖的 API 服务。"""
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        coordinator = application.state.workflow_progress_coordinator
+        if coordinator is not None:
+            coordinator.start()
+        try:
+            yield
+        finally:
+            if coordinator is not None:
+                coordinator.stop()
+
     app = FastAPI(
         title="1688 商品自动上架准备工具",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=lifespan,
     )
     app.state.payload_workflow = payload_workflow
     app.state.ai_workflow = ai_workflow
@@ -86,6 +102,16 @@ def create_app(
             attribute_retry=directory_ai_workflow,
         )
         if ai_workflow is not None and attribute_ai_workflow is not None
+        else None
+    )
+    poll_interval = float(getattr(settings, "workflow_poll_interval_seconds", 10.0))
+    app.state.workflow_progress_coordinator = (
+        WorkflowProgressCoordinator(
+            task_repository,
+            app.state.workflow_progress_service,
+            interval_seconds=poll_interval,
+        )
+        if app.state.workflow_progress_service is not None
         else None
     )
     app.state.directory_ai_workflow = directory_ai_workflow

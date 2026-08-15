@@ -87,6 +87,7 @@ class Settings(BaseSettings):
     task_active_retention_days: int = Field(default=7, ge=1, le=365)
     task_published_retention_days: int = Field(default=30, ge=1, le=3650)
     task_rejected_retention_days: int = Field(default=14, ge=1, le=3650)
+    workflow_poll_interval_seconds: float = Field(default=10.0, ge=2.0, le=300.0)
     attribute_workflow_url: str = ""
     attribute_workflow_api_key: SecretStr | None = Field(
         default=None,
