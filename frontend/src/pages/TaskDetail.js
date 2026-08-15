@@ -1,7 +1,7 @@
 // 任务详情页逻辑
 // 显示任务的完整信息、状态流程、工作流结果
 
-const { createApp, ref, reactive, computed, onMounted, onUnmounted } = Vue;
+const { createApp, ref, computed, onMounted, onUnmounted } = Vue;
 
 // 主流程步骤定义
 const MAIN_FLOW = [
@@ -27,9 +27,10 @@ function createTaskDetailApp() {
     setup() {
       const loading = ref(true);
       const task = ref(null);
-      const pipelineStatus = ref(null);
       const error = ref(null);
       const refreshTimer = ref(null);
+      const workflowAction = ref(null);
+      const assembling = ref(false);
       const intelligentDetailDialog = ref(false);
       const intelligentDetailLoading = ref(false);
       const editorUrl = ref(null);
@@ -52,8 +53,10 @@ function createTaskDetailApp() {
       // 是否正在运行中
       const isRunning = computed(() => {
         if (!task.value) return false;
-        return ['WORKFLOWS_RUNNING', 'ASSET_PREPARING', 'PUBLISHING'].includes(task.value.state);
+        return ['CONTEXT_READY', 'WORKFLOWS_RUNNING', 'ASSET_PREPARING', 'PUBLISHING'].includes(task.value.state);
       });
+
+      const canAssemble = computed(() => task.value?.state === 'RESULTS_READY');
 
       // 加载任务详情
       async function loadTask() {
@@ -64,16 +67,11 @@ function createTaskDetailApp() {
         }
 
         try {
-          const [taskData, statusData] = await Promise.all([
-            window.API.getTask(taskId),
-            window.API.getFullPipelineStatus(taskId).catch(() => null),
-          ]);
+          const taskData = await window.API.getTask(taskId);
           task.value = taskData;
-          pipelineStatus.value = statusData;
           error.value = null;
         } catch (err) {
           error.value = err.message;
-          task.value = null;
         } finally {
           loading.value = false;
         }
@@ -82,45 +80,94 @@ function createTaskDetailApp() {
       // 刷新任务
       async function refresh() {
         await loadTask();
+        scheduleAutoRefresh();
         ElementPlus.ElMessage.success('已刷新');
       }
 
-      // 自动刷新（运行中的任务）
-      function startAutoRefresh() {
-        if (refreshTimer.value) return;
-        refreshTimer.value = setInterval(() => {
-          if (isRunning.value) {
-            loadTask();
-          } else {
-            stopAutoRefresh();
-          }
-        }, 10000); // 每 10 秒刷新
+      // 前台 10 秒、后台 30 秒，终态停止轮询。
+      function scheduleAutoRefresh() {
+        stopAutoRefresh();
+        if (!isRunning.value) return;
+        refreshTimer.value = setTimeout(async () => {
+          await loadTask();
+          scheduleAutoRefresh();
+        }, document.hidden ? 30000 : 10000);
       }
 
       function stopAutoRefresh() {
         if (refreshTimer.value) {
-          clearInterval(refreshTimer.value);
+          clearTimeout(refreshTimer.value);
           refreshTimer.value = null;
         }
       }
 
-      // 格式化工作流数据（来自 full-pipeline status）
+      function handleVisibilityChange() {
+        scheduleAutoRefresh();
+      }
+
+      // 三路执行事实直接来自 v2 任务响应。
       const workflows = computed(() => {
-        const s = pipelineStatus.value;
-        if (!s) return [];
+        const summaries = task.value?.workflows || {};
         return [
-          { key: 'title', label: '百炼标题', status: s.title_status },
-          { key: 'images', label: 'Coze 图片', status: s.image_status },
-          { key: 'attribute', label: '百炼属性', status: s.task_state },
-        ];
+          { key: 'title', label: '百炼标题' },
+          { key: 'images', label: 'Coze 图片' },
+          { key: 'attributes', label: '百炼属性' },
+        ].map(item => {
+          const summary = summaries[item.key] || {};
+          const status = summary.status || 'NOT_STARTED';
+          return {
+            ...item,
+            status,
+            remoteId: summary.remote_id || null,
+            attemptsUsed: summary.attempts_used || 0,
+            remainingAttempts: summary.remaining_attempts ?? 3,
+            maxAttempts: summary.max_attempts || 3,
+            lastError: summary.last_error || null,
+            canRetry: ['NOT_STARTED', 'FAILED', 'CANCELLED'].includes(status)
+              && (summary.remaining_attempts ?? 3) > 0,
+          };
+        });
       });
 
       const workflowStatusType = (status) => {
         if (status === 'COMPLETED' || status === 'DRAFT_READY') return 'success';
         if (status === 'RUNNING' || status === 'QUEUED' || status === 'CREATED') return 'warning';
-        if (status === 'FAILED') return 'danger';
+        if (status === 'FAILED' || status === 'CANCELLED' || status === 'INVALID') return 'danger';
         return 'info';
       };
+
+      async function retryWorkflow(workflow) {
+        workflowAction.value = workflow.key;
+        try {
+          if (workflow.key === 'title') {
+            await window.API.submitTitleFromDirectory(taskId, taskId);
+          } else if (workflow.key === 'images') {
+            await window.API.submitImagesFromDirectory(taskId, taskId);
+          } else {
+            await window.API.submitAttributesFromDirectory(taskId, taskId, taskId);
+          }
+          ElementPlus.ElMessage.success(`${workflow.label}已提交`);
+          await loadTask();
+          scheduleAutoRefresh();
+        } catch (err) {
+          ElementPlus.ElMessage.error(`${workflow.label}提交失败：${err.message}`);
+        } finally {
+          workflowAction.value = null;
+        }
+      }
+
+      async function assembleDraft() {
+        assembling.value = true;
+        try {
+          await window.API.assembleDraft(taskId);
+          ElementPlus.ElMessage.success('草稿组装完成，运营配置已锁定');
+          await loadTask();
+        } catch (err) {
+          ElementPlus.ElMessage.error(`草稿组装失败：${err.message}`);
+        } finally {
+          assembling.value = false;
+        }
+      }
 
       // 格式化属性列表
       const attributes = computed(() => {
@@ -150,9 +197,7 @@ function createTaskDetailApp() {
       // 组件挂载
       onMounted(() => {
         loadTask().then(() => {
-          if (isRunning.value) {
-            startAutoRefresh();
-          }
+          scheduleAutoRefresh();
         });
       });
 
@@ -214,12 +259,14 @@ function createTaskDetailApp() {
       // 组件挂载时监听 PostMessage
       onMounted(() => {
         window.addEventListener('message', handleEditorMessage);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
       });
 
       // 组件卸载
       onUnmounted(() => {
         stopAutoRefresh();
         window.removeEventListener('message', handleEditorMessage);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
         if (editorWindow.value) {
           editorWindow.value.close();
         }
@@ -235,8 +282,13 @@ function createTaskDetailApp() {
         taskId,
         currentStep,
         isRunning,
+        canAssemble,
         workflows,
         workflowStatusType,
+        workflowAction,
+        assembling,
+        retryWorkflow,
+        assembleDraft,
         attributes,
         skus,
         imageStats,
@@ -271,6 +323,9 @@ function createTaskDetailApp() {
                 </div>
               </div>
               <div style="display:flex;gap:10px">
+                <el-button v-if="canAssemble" type="primary" @click="assembleDraft" :loading="assembling">
+                  组装草稿
+                </el-button>
                 <el-button @click="refresh" :loading="loading">
                   <el-icon style="margin-right:5px"><Refresh /></el-icon>刷新
                 </el-button>
@@ -291,6 +346,8 @@ function createTaskDetailApp() {
 
             <!-- 任务详情 -->
             <template v-if="task">
+              <el-alert v-if="task.last_error" type="error" :closable="false"
+                        :title="task.last_error" style="margin-bottom:16px" />
               <!-- 进度条 -->
               <el-card shadow="never" style="margin-bottom:16px">
                 <el-steps :active="currentStep" align-center>
@@ -333,11 +390,20 @@ function createTaskDetailApp() {
                     <template #header><strong>工作流状态</strong></template>
                     <div v-if="workflows.length === 0" style="color:var(--fg-subtle);font-size:13px">暂无数据</div>
                     <div v-for="wf in workflows" :key="wf.key"
-                         style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border-light)">
-                      <span style="flex:1;font-size:14px">{{ wf.label }}</span>
-                      <el-tag :type="workflowStatusType(wf.status)" size="small" effect="plain">
-                        {{ wf.status || 'UNKNOWN' }}
-                      </el-tag>
+                         style="padding:10px 0;border-bottom:1px solid var(--border)">
+                      <div style="display:flex;align-items:center;gap:10px">
+                        <span style="flex:1;font-size:14px;font-weight:500">{{ wf.label }}</span>
+                        <span class="mono" style="font-size:12px;color:var(--fg-muted)">{{ wf.attemptsUsed }}/{{ wf.maxAttempts }} 次</span>
+                        <el-tag :type="workflowStatusType(wf.status)" size="small" effect="plain">{{ wf.status }}</el-tag>
+                        <el-button v-if="wf.canRetry" size="small" @click="retryWorkflow(wf)"
+                                   :loading="workflowAction === wf.key">
+                          {{ wf.status === 'NOT_STARTED' ? '启动' : '重试' }}
+                        </el-button>
+                      </div>
+                      <div v-if="wf.remoteId" class="mono" style="font-size:12px;color:var(--fg-muted);margin-top:5px">
+                        远程 ID：{{ wf.remoteId }}，剩余 {{ wf.remainingAttempts }} 次
+                      </div>
+                      <el-alert v-if="wf.lastError" type="error" :closable="false" :title="wf.lastError" style="margin-top:8px" />
                     </div>
                   </el-card>
                 </el-col>
