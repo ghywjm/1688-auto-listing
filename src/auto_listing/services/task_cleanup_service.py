@@ -28,10 +28,12 @@ class TaskCleanupService:
         self,
         task_repository: TaskRepository,
         artifact_repository: TaskArtifactCleaner,
+        input_repository: TaskArtifactCleaner | None = None,
     ) -> None:
-        """保存结构化任务仓储和文件产物仓储。"""
+        """保存结构化任务仓储，以及输出和可选输入目录清理器。"""
         self.task_repository = task_repository
         self.artifact_repository = artifact_repository
+        self.input_repository = input_repository
 
     def run(
         self,
@@ -56,7 +58,7 @@ class TaskCleanupService:
                 continue
             report.deleted_task_ids.append(task.task_id)
             try:
-                self.artifact_repository.delete_task_artifacts(task.task_id)
+                self._delete_local_data(task.task_id)
             except Exception as exc:
                 report.artifact_errors[task.task_id] = str(exc)
         return report
@@ -67,5 +69,21 @@ class TaskCleanupService:
             task_id,
             expected_revision=expected_revision,
         )
-        self.artifact_repository.delete_task_artifacts(task_id)
+        self._delete_local_data(task_id)
         return deleted
+
+    def _delete_local_data(self, task_id: str) -> None:
+        """尽力清理同一任务的输出和输入目录，并汇总所有清理异常。"""
+        errors: list[str] = []
+        for label, repository in (
+            ("输出目录", self.artifact_repository),
+            ("输入目录", self.input_repository),
+        ):
+            if repository is None:
+                continue
+            try:
+                repository.delete_task_artifacts(task_id)
+            except Exception as exc:
+                errors.append(f"{label}: {exc}")
+        if errors:
+            raise RuntimeError("；".join(errors))

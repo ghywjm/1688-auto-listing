@@ -332,6 +332,7 @@ def run_cleanup(
     report = TaskCleanupService(
         repository,
         ArtifactStore(settings.resolved_output_dir),
+        ArtifactStore(settings.resolved_input_dir),
     ).run(dry_run=not execute, limit=limit)
     return report.model_dump_json(indent=2)
 
@@ -400,6 +401,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             task_cleanup_service=TaskCleanupService(
                 task_repository,
                 ArtifactStore(settings.resolved_output_dir),
+                ArtifactStore(settings.resolved_input_dir),
             ),
             settings=settings,
             api_key=api_key,

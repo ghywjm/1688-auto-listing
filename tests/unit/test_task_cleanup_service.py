@@ -43,16 +43,19 @@ def test_cleanup_dry_run_keeps_metadata_and_artifacts(tmp_path: Path) -> None:
 
 
 def test_cleanup_deletes_expired_metadata_events_and_artifacts(tmp_path: Path) -> None:
-    """确认执行后同时删除任务、级联状态事件和任务目录。"""
+    """确认执行后同时删除任务、级联状态事件、输出和输入目录。"""
     repository, now = _expired_repository(tmp_path)
-    artifacts = ArtifactStore(tmp_path)
+    artifacts = ArtifactStore(tmp_path / "output")
+    inputs = ArtifactStore(tmp_path / "inputs")
     artifacts.write_json("TASK-OLD", "draft.json", {"ok": True})
-    service = TaskCleanupService(repository, artifacts)
+    inputs.write_json("TASK-OLD", "images/manifest.json", {"ok": True})
+    service = TaskCleanupService(repository, artifacts, inputs)
 
     report = service.run(now=now, dry_run=False)
 
     assert report.deleted_task_ids == ["TASK-OLD"]
-    assert (tmp_path / "TASK-OLD").exists() is False
+    assert (tmp_path / "output/TASK-OLD").exists() is False
+    assert (tmp_path / "inputs/TASK-OLD").exists() is False
     with pytest.raises(TaskNotFoundError):
         repository.load("TASK-OLD")
     with closing(sqlite3.connect(repository.database_path)) as connection:
@@ -61,6 +64,27 @@ def test_cleanup_deletes_expired_metadata_events_and_artifacts(tmp_path: Path) -
             ("TASK-OLD",),
         ).fetchone()[0]
     assert event_count == 0
+
+
+def test_manual_delete_removes_input_and_output_directories(tmp_path: Path) -> None:
+    """人工删除必须同步清理任务输入和输出，不能留下孤儿目录。"""
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    task = repository.create("TASK-DELETE")
+    outputs = ArtifactStore(tmp_path / "output")
+    inputs = ArtifactStore(tmp_path / "inputs")
+    outputs.write_json(task.task_id, "draft.json", {"ok": True})
+    inputs.write_bytes(task.task_id, "main/main.jpg", b"image")
+
+    deleted = TaskCleanupService(repository, outputs, inputs).delete_manual(
+        task.task_id,
+        expected_revision=task.revision,
+    )
+
+    assert deleted.task_id == task.task_id
+    assert (tmp_path / "output" / task.task_id).exists() is False
+    assert (tmp_path / "inputs" / task.task_id).exists() is False
+    with pytest.raises(TaskNotFoundError):
+        repository.load(task.task_id)
 
 
 def test_cleanup_never_deletes_publish_unknown_even_with_manual_deadline(tmp_path: Path) -> None:
