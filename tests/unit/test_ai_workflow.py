@@ -572,9 +572,9 @@ def test_image_remote_execution_is_strictly_limited_to_three(tmp_path: Path) -> 
     workflow.submit_images("JOB-1", _image_input())
     coze.result = RemoteRunResult(
         remote_id="exec-1",
-        status=RemoteRunStatus.CANCELLED,
-        raw_response={"execute_id": "exec-1", "status": "cancelled"},
-        error_message="图片节点取消",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"execute_id": "exec-1", "status": "failed"},
+        error_message="图片节点暂时调度失败",
     )
 
     workflow.refresh_images("JOB-1")
@@ -588,3 +588,39 @@ def test_image_remote_execution_is_strictly_limited_to_three(tmp_path: Path) -> 
         "images/execution_attempts.v1.json",
     )
     assert len(ledger["attempts"]) == 3
+
+
+def test_deterministic_title_failure_does_not_create_another_execution(tmp_path: Path) -> None:
+    """标题工作流输出非法 JSON 时必须保留失败证据并停止重试。"""
+    workflow, bailian, _ = _workflow(tmp_path)
+    workflow.submit_title("JOB-1", _title_input())
+    bailian.result = RemoteRunResult(
+        remote_id="resp-1",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"output": '{"core_keywords":'},
+        error_message="JSON格式数据不合法",
+    )
+
+    result = workflow.refresh_title("JOB-1")
+
+    assert result.status is RemoteRunStatus.FAILED
+    assert len(bailian.submit_calls) == 1
+    assert workflow.artifact_store.read_json("JOB-1", "title/status.json")["status"] == "FAILED"
+
+
+def test_disabled_coze_api_key_does_not_create_another_execution(tmp_path: Path) -> None:
+    """Coze 内部 API Key 被禁用时必须终止而非消耗余下次数。"""
+    workflow, _, coze = _workflow(tmp_path)
+    workflow.submit_images("JOB-1", _image_input())
+    coze.result = RemoteRunResult(
+        remote_id="exec-1",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"code": "API_KEY_DISABLED", "message": "API key is disabled"},
+        error_message="401 Unauthorized",
+    )
+
+    result = workflow.refresh_images("JOB-1")
+
+    assert result.status is RemoteRunStatus.FAILED
+    assert len(coze.submit_calls) == 1
+    assert workflow.artifact_store.read_json("JOB-1", "images/status.json")["status"] == "FAILED"

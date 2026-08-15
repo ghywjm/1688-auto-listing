@@ -204,6 +204,27 @@ def test_attribute_remote_execution_is_strictly_limited_to_three(
     assert len(ledger["attempts"]) == 3
 
 
+def test_unauthorized_attribute_failure_does_not_create_another_execution(
+    tmp_path: Path,
+) -> None:
+    """1688 授权失效属于确定性失败，不得自动重提。"""
+    gateway = FakeAttributeGateway()
+    service, artifacts = _service(tmp_path, gateway)
+    service.submit("TASK-1", _input())
+    gateway.refreshed = RemoteRunResult(
+        remote_id="resp-attr-1",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"status": 502, "detail": "401 Unauthorized"},
+        error_message="1688 category search failed: 401 Unauthorized",
+    )
+
+    result = service.refresh("TASK-1")
+
+    assert result.status is RemoteRunStatus.FAILED
+    assert len(gateway.submit_calls) == 1
+    assert artifacts.read_json("TASK-1", "attributes/status.json")["status"] == "FAILED"
+
+
 def test_refresh_completed_result_saves_raw_and_normalized_output(tmp_path: Path) -> None:
     """完成响应必须先留存原始证据，再保存严格 V2 结果。"""
     gateway = FakeAttributeGateway()

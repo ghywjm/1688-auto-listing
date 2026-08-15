@@ -7,7 +7,11 @@ from auto_listing.application.ports import (
     AttributeWorkflowAsyncGateway,
     TaskRepository,
 )
-from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
+from auto_listing.domain.ai_workflows import (
+    RemoteRunResult,
+    RemoteRunStatus,
+    is_retryable_remote_failure,
+)
 from auto_listing.domain.attribute_workflows import (
     AttributeWorkflowOutputV2,
     AttributeWorkflowTaskInputV2,
@@ -163,7 +167,7 @@ class AttributeAiWorkflow:
         )
 
         # 百炼平台侧失败（如模型调度异常），清除旧提交并重新提交
-        if result.status is RemoteRunStatus.FAILED or result.status is RemoteRunStatus.CANCELLED:
+        if is_retryable_remote_failure(result):
             self.execution_budget.reserve_retry(
                 job_id,
                 "attributes",

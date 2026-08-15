@@ -21,6 +21,7 @@ from auto_listing.domain.ai_workflows import (
     RemoteRunStatus,
     TitleResult,
     TitleWorkflowInput,
+    is_retryable_remote_failure,
 )
 from auto_listing.domain.errors import (
     ExternalConfigurationError,
@@ -208,7 +209,7 @@ class AiWorkflow:
             self._clear_retry_state(job_id, "title/retry_state.json")
 
             # 百炼平台侧失败（如模型调度异常），清除旧提交并重新提交
-            if result.status is RemoteRunStatus.FAILED or result.status is RemoteRunStatus.CANCELLED:
+            if is_retryable_remote_failure(result):
                 self.execution_budget.reserve_retry(
                     job_id,
                     "title",
@@ -377,7 +378,7 @@ class AiWorkflow:
             # 成功后清除重试状态
             self._clear_retry_state(job_id, "images/retry_state.json")
 
-            if result.status is RemoteRunStatus.FAILED or result.status is RemoteRunStatus.CANCELLED:
+            if is_retryable_remote_failure(result):
                 self.execution_budget.reserve_retry(
                     job_id,
                     "images",

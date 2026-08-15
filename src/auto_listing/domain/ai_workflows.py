@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -24,6 +25,39 @@ class RemoteRunResult(BaseModel):
     status: RemoteRunStatus
     raw_response: dict[str, object]
     error_message: str | None = None
+
+
+_DETERMINISTIC_FAILURE_MARKERS = (
+    "api_key_disabled",
+    "api key is disabled",
+    "unauthorized",
+    "401",
+    "invalid json",
+    "json格式数据不合法",
+    "json decode",
+    "authentication",
+    "permission denied",
+    "forbidden",
+)
+
+
+def is_retryable_remote_failure(result: RemoteRunResult) -> bool:
+    """判断远程终态失败是否值得创建新的远程执行。
+
+    取消和授权、密钥、稳定输出格式错误需要人工修复，重试只会
+    重复产生相同副作用。未识别的平台失败保留原有三次执行预算。
+    """
+    if result.status is RemoteRunStatus.CANCELLED:
+        return False
+    if result.status is not RemoteRunStatus.FAILED:
+        return False
+    evidence = " ".join(
+        (
+            result.error_message or "",
+            json.dumps(result.raw_response, ensure_ascii=False, default=str),
+        )
+    ).casefold()
+    return not any(marker in evidence for marker in _DETERMINISTIC_FAILURE_MARKERS)
 
 
 class TitleWorkflowInput(BaseModel):
