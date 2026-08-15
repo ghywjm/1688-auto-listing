@@ -11,6 +11,7 @@ SERVER = (ROOT / "src/auto_listing/web/server.py").read_text(encoding="utf-8")
 
 
 def test_only_frontend_publishes_a_host_port_and_backend_is_internal() -> None:
+    """验证宿主机只暴露前端端口，后端仅在容器网络可见。"""
     assert '${WEB_PORT:-80}:80' in COMPOSE
     backend = COMPOSE.split("frontend:", 1)[0]
     assert "ports:" not in backend
@@ -18,6 +19,7 @@ def test_only_frontend_publishes_a_host_port_and_backend_is_internal() -> None:
 
 
 def test_nginx_injects_server_side_key_and_supports_spa_and_large_uploads() -> None:
+    """验证代理注入密钥并支持单页路由与任务快照体积。"""
     assert 'X-API-Key "${AUTO_LISTING_API_KEY}"' in NGINX
     assert "try_files $uri $uri/ /index.html" in NGINX
     assert "client_max_body_size 320m" in NGINX
@@ -25,6 +27,7 @@ def test_nginx_injects_server_side_key_and_supports_spa_and_large_uploads() -> N
 
 
 def test_state_directories_are_mounted_and_secrets_are_not_built() -> None:
+    """验证持久化目录已挂载且秘密数据不会进入构建上下文。"""
     assert "./data/output:/app/output" in COMPOSE
     assert "./data/inputs:/app/inputs" in COMPOSE
     assert "./config:/app/config" in COMPOSE

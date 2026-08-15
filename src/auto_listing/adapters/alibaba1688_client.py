@@ -173,14 +173,16 @@ class Alibaba1688Client:
     def get_freight_templates(
         self, category_id: int, address_id: int | None = None
     ) -> list[dict[str, object]]:
-        """获取当前授权账号的所有运费模板。
-
-        注意：API 在传入 categoryId/addressId 参数时可能返回空结果，
-        因此直接获取所有模板，由调用方按名称匹配。
-        """
+        """按类目和可选发货地址获取当前账号可用的运费模板。"""
+        params: dict[str, object] = {
+            "webSite": "1688",
+            "categoryId": category_id,
+        }
+        if address_id is not None:
+            params["addressId"] = address_id
         payload = self._call(
             "alibaba.logistics.freightTemplate.getList",
-            {"webSite": "1688"},
+            params,
             namespace="com.alibaba.logistics",
         )
         self._raise_top_level_error(payload)

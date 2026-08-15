@@ -173,7 +173,7 @@ class DirectoryAiWorkflow:
                 {
                     **prepared.parameters,
                     **input_snapshot.model_dump(
-                        exclude={"input_ref", "product_name", "filename"}, by_alias=True
+                        exclude={"input_ref"}, by_alias=True
                     ),
                 }
             )

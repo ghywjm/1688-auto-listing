@@ -9,6 +9,7 @@ CLIENT = ROOT / "frontend/src/api/client.js"
 
 
 def test_operations_page_uses_real_crud_and_excel_apis() -> None:
+    """验证页面使用真实读取、保存和 Excel 接口。"""
     source = PAGE.read_text(encoding="utf-8")
 
     assert "API.getOperationsConfig()" in source
@@ -21,6 +22,7 @@ def test_operations_page_uses_real_crud_and_excel_apis() -> None:
 
 
 def test_operations_page_has_real_file_input_and_unsaved_state() -> None:
+    """验证页面提供文件选择和未保存状态保护。"""
     source = PAGE.read_text(encoding="utf-8")
 
     assert 'accept=".xlsx"' in source
@@ -30,6 +32,7 @@ def test_operations_page_has_real_file_input_and_unsaved_state() -> None:
 
 
 def test_operations_api_client_exposes_backend_contract() -> None:
+    """验证 API 客户端暴露后端已有的运营配置契约。"""
     source = CLIENT.read_text(encoding="utf-8")
 
     assert "getOperationsConfig()" in source

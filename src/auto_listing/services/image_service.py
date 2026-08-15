@@ -17,7 +17,7 @@ _LABEL_PREFIXES: tuple[tuple[str, str], ...] = (
 
 def build_coze_parameters(value: ImageWorkflowInput) -> dict[str, object]:
     """按 Coze 正式工作流字段名输出尚未上传文件的参数。"""
-    return value.model_dump(by_alias=True, mode="json")
+    return value.model_dump(by_alias=True, mode="json", exclude_unset=True)
 
 
 def parse_image_groups(output: object) -> ImageGroups:
@@ -135,8 +135,7 @@ def _extract_sku_bindings(
         if not key:
             raise WorkflowOutputError("SKU 图绑定键不能为空")
         if key in bindings:
-            # 跳过重复的绑定键（保留第一个）
-            continue
+            raise WorkflowOutputError(f"SKU 图绑定键重复：{key}")
         bindings[key] = url
     return bindings
 

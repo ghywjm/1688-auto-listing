@@ -58,6 +58,8 @@ class ImageWorkflowInput(BaseModel):
     detail_image: list[str] = Field(default_factory=list)
     platform: str = "1688"
     parameters: str = ""
+    product_name: str = Field(default="", alias="Product_Name")
+    filename: str = ""
 
 
 class ImageGroups(BaseModel):

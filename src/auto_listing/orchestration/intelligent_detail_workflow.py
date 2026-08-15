@@ -71,6 +71,7 @@ class IntelligentDetailWorkflow:
         return self._save_downgrade(draft, reason)
 
     def _save_downgrade(self, draft: ProductDraft, reason: str) -> ProductDraft:
+        """将降级元数据写入草稿并通过 revision CAS 保存。"""
         current = draft.intelligent_detail or IntelligentDetailPage()
         intelligent_detail = current.model_copy(
             update={
