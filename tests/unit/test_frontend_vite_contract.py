@@ -48,3 +48,18 @@ def test_frontend_uses_single_vite_entry_and_hash_router_for_v1_pages() -> None:
 def test_frontend_public_directory_has_no_legacy_html_entrypoints() -> None:
     """旧 HTML 不得被 Vite 原样复制到生产 dist 中绕过 Router。"""
     assert list((FRONTEND_ROOT / "public").glob("*.html")) == []
+
+
+def test_vite_uses_vue_build_with_runtime_template_compiler() -> None:
+    """页面工厂使用模板字符串时必须加载包含模板编译器的 Vue 构建。"""
+    config = (FRONTEND_ROOT / "vite.config.js").read_text(encoding="utf-8")
+
+    assert "vue/dist/vue.esm-bundler.js" in config
+
+
+def test_frontend_registers_element_plus_loading_directive() -> None:
+    """页面使用 v-loading 时必须安装 Element Plus 加载指令。"""
+    main = (FRONTEND_ROOT / "src/main.js").read_text(encoding="utf-8")
+
+    assert "ElLoading" in main
+    assert "app.use(ElLoading)" in main

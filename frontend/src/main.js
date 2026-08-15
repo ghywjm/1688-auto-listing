@@ -16,6 +16,7 @@ import {
   ElIcon,
   ElInput,
   ElInputNumber,
+  ElLoading,
   ElMessage,
   ElMessageBox,
   ElOption,
@@ -82,6 +83,7 @@ router.afterEach(to => useNavigationStore(pinia).setCurrentRoute(to.fullPath));
 
 app.use(pinia);
 app.use(router);
+app.use(ElLoading);
 const components = [
   ElAlert,
   ElButton,
