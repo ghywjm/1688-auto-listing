@@ -60,6 +60,7 @@ class FakeTitleRetry:
     """记录目录标题重试并返回预置的新执行。"""
 
     def __init__(self, result: RemoteRunResult) -> None:
+        """保存预置标题重试结果并初始化调用记录。"""
         self.result = result
         self.calls: list[tuple[str, str]] = []
 
@@ -68,6 +69,7 @@ class FakeTitleRetry:
         task_id: str,
         failed: RemoteRunResult,
     ) -> RemoteRunResult:
+        """记录标题重试请求并返回预置结果。"""
         self.calls.append((task_id, failed.remote_id))
         return self.result
 
@@ -76,6 +78,7 @@ class FakeAttributeRetry:
     """记录目录属性重试并返回预置的新执行。"""
 
     def __init__(self, result: RemoteRunResult) -> None:
+        """保存预置属性重试结果并初始化调用记录。"""
         self.result = result
         self.calls: list[tuple[str, str]] = []
 
@@ -84,6 +87,7 @@ class FakeAttributeRetry:
         task_id: str,
         failed: RemoteRunResult,
     ) -> RemoteRunResult:
+        """记录属性重试请求并返回预置结果。"""
         self.calls.append((task_id, failed.remote_id))
         return self.result
 

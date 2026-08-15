@@ -128,6 +128,7 @@ def test_refresh_attribute_does_not_recreate_deleted_task_artifacts(tmp_path: Pa
     service.submit("TASK-1", _input())
 
     def delete_during_retrieve() -> None:
+        """模拟属性远程查询期间用户删除任务。"""
         task = service.task_repository.load("TASK-1")
         TaskCleanupService(service.task_repository, artifacts).delete_manual(
             "TASK-1",

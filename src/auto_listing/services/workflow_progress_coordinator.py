@@ -34,6 +34,7 @@ class WorkflowProgressCoordinator:
         interval_seconds: float = 10.0,
         page_size: int = 100,
     ) -> None:
+        """保存仓储、刷新服务和轮询参数。"""
         self.task_repository = task_repository
         self.progress_service = progress_service
         self.interval_seconds = interval_seconds
@@ -114,4 +115,4 @@ class WorkflowProgressCoordinator:
                 ):
                     continue
                 task_ids.append(task.task_id)
-        return task_ids
+        return list(dict.fromkeys(task_ids))

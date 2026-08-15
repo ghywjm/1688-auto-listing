@@ -168,6 +168,7 @@ def test_refresh_title_does_not_recreate_deleted_task_artifacts(tmp_path: Path) 
     workflow.submit_title("JOB-1", _title_input())
 
     def delete_during_retrieve() -> None:
+        """模拟远程查询期间用户删除任务。"""
         task = workflow.task_repository.load("JOB-1")
         TaskCleanupService(
             workflow.task_repository,
@@ -215,6 +216,7 @@ def test_stopping_task_prevents_transport_retry_from_calling_remote_again(tmp_pa
     calls = 0
 
     def failing_retrieve(task_id: str) -> RemoteRunResult:
+        """首次查询时停止任务并模拟网络失败。"""
         nonlocal calls
         calls += 1
         if calls == 1:
@@ -683,6 +685,7 @@ def test_retry_title_deferred_prepare_failure_does_not_consume_budget(
     failed = workflow.refresh_title("JOB-1")
 
     def fail_prepare() -> tuple[TitleWorkflowInput, DirectoryInputManifest]:
+        """模拟重建目录输入时主图已经缺失。"""
         raise WorkflowInputError("主图已经缺失")
 
     with pytest.raises(WorkflowInputError, match="主图已经缺失"):

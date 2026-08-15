@@ -1,6 +1,7 @@
 """验证后端协调器接管三路工作流轮询调度。"""
 
 from pathlib import Path
+from threading import Event
 
 from auto_listing.domain.task import TaskState
 from auto_listing.services.workflow_progress_coordinator import WorkflowProgressCoordinator
@@ -12,10 +13,12 @@ class FakeProgressService:
     """记录后端调度到的任务。"""
 
     def __init__(self, failing_task_id: str | None = None) -> None:
+        """保存需要模拟失败的任务标识。"""
         self.calls: list[str] = []
         self.failing_task_id = failing_task_id
 
     def refresh(self, task_id: str) -> WorkflowProgressReport:
+        """记录刷新并按配置返回成功或异常。"""
         self.calls.append(task_id)
         if task_id == self.failing_task_id:
             raise RuntimeError("模拟单任务查询失败")
@@ -25,6 +28,21 @@ class FakeProgressService:
         )
 
 
+class SignalingProgressService(FakeProgressService):
+    """用于确认后台线程启动后立即执行首轮恢复。"""
+
+    def __init__(self) -> None:
+        """初始化调用记录和可等待的刷新事件。"""
+        super().__init__()
+        self.refreshed = Event()
+
+    def refresh(self, task_id: str) -> WorkflowProgressReport:
+        """记录刷新并通知测试线程首轮已执行。"""
+        report = super().refresh(task_id)
+        self.refreshed.set()
+        return report
+
+
 def _task_in_state(
     repository: SQLiteTaskRepository,
     task_id: str,
@@ -32,6 +50,7 @@ def _task_in_state(
     *,
     last_error: str | None = None,
 ) -> None:
+    """通过合法迁移把测试任务推进到指定状态。"""
     created = repository.create(task_id)
     if state is TaskState.CREATED:
         return
@@ -89,3 +108,19 @@ def test_one_task_failure_does_not_block_other_active_tasks(tmp_path: Path) -> N
     WorkflowProgressCoordinator(repository, progress, interval_seconds=10).run_once()
 
     assert set(progress.calls) == {"FIRST", "SECOND"}
+
+
+def test_start_immediately_recovers_existing_active_tasks(tmp_path: Path) -> None:
+    """服务重启后协调器应立即扫描持久化的活动任务。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    _task_in_state(repository, "RECOVER", TaskState.WORKFLOWS_RUNNING)
+    progress = SignalingProgressService()
+    coordinator = WorkflowProgressCoordinator(repository, progress, interval_seconds=10)
+
+    coordinator.start()
+    try:
+        assert progress.refreshed.wait(timeout=1.0) is True
+    finally:
+        coordinator.stop()
+
+    assert progress.calls == ["RECOVER"]

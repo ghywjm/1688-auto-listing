@@ -74,6 +74,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
+        """随 Web 应用生命周期启停后端工作流协调器。"""
         coordinator = application.state.workflow_progress_coordinator
         if coordinator is not None:
             coordinator.start()

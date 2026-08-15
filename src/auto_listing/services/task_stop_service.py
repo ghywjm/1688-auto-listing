@@ -8,6 +8,7 @@ class TaskStopService:
     """通过任务状态和 revision 提供幂等的停止语义。"""
 
     def __init__(self, task_repository: TaskRepository) -> None:
+        """保存任务仓储以执行持久化状态迁移。"""
         self.task_repository = task_repository
 
     def stop(self, task_id: str, *, expected_revision: int) -> ListingTask:

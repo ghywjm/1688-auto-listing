@@ -140,11 +140,13 @@ def test_retry_guard_can_stop_before_a_second_remote_attempt() -> None:
     guard_count = 0
 
     def func() -> str:
+        """记录远程调用并始终模拟网络超时。"""
         nonlocal call_count
         call_count += 1
         raise ExternalWorkflowError("Network timeout")
 
     def before_attempt() -> None:
+        """在第二轮尝试前模拟任务已停止。"""
         nonlocal guard_count
         guard_count += 1
         if guard_count > 1:
