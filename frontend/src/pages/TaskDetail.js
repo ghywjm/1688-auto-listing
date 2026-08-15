@@ -31,6 +31,13 @@ function createTaskDetailApp() {
       const refreshTimer = ref(null);
       const workflowAction = ref(null);
       const assembling = ref(false);
+      const preparingPayload = ref(false);
+      const publishDialog = ref(false);
+      const publishing = ref(false);
+      const confirmation = ref('');
+      const validationIssues = ref([]);
+      const preparedPayload = ref(null);
+      const publishResult = ref(null);
       const intelligentDetailDialog = ref(false);
       const intelligentDetailLoading = ref(false);
       const intelligentDetailDowngrading = ref(false);
@@ -61,6 +68,10 @@ function createTaskDetailApp() {
 
       const canAssemble = computed(() => task.value?.state === 'RESULTS_READY');
       const canEditIntelligentDetail = computed(() => task.value?.state === 'DRAFT_READY');
+      const canPreparePayload = computed(() => ['DRAFT_READY', 'ASSET_PREPARING'].includes(task.value?.state));
+      const canPublish = computed(() => task.value?.state === 'READY_FOR_PUBLISH');
+      const expectedConfirmation = computed(() => `PUBLISH-${taskId}`);
+      const confirmationMatches = computed(() => confirmation.value.trim() === expectedConfirmation.value);
 
       // 加载任务详情
       async function loadTask() {
@@ -74,6 +85,9 @@ function createTaskDetailApp() {
           const taskData = await window.API.getTask(taskId);
           task.value = taskData;
           error.value = null;
+          if (['ASSET_PREPARING', 'READY_FOR_PUBLISH', 'PUBLISHING', 'PUBLISHED', 'PUBLISH_REJECTED', 'PUBLISH_UNKNOWN'].includes(taskData.state)) {
+            await loadValidation();
+          }
         } catch (err) {
           error.value = err.message;
         } finally {
@@ -173,9 +187,82 @@ function createTaskDetailApp() {
         }
       }
 
+      function normalizeIssue(issue) {
+        if (typeof issue === 'string') {
+          return { code: 'VALIDATION', field: '', message: issue, severity: 'error' };
+        }
+        return {
+          code: issue.code || 'VALIDATION',
+          field: issue.field || '',
+          message: issue.message || String(issue),
+          severity: issue.severity || 'error',
+        };
+      }
+
+      async function loadValidation() {
+        try {
+          validationIssues.value = (await window.API.getValidation(taskId)).map(normalizeIssue);
+        } catch (_) {
+          // 校验产物尚未生成时保持已有页面数据，不覆盖主任务加载结果。
+        }
+      }
+
+      async function preparePayload() {
+        preparingPayload.value = true;
+        validationIssues.value = [];
+        try {
+          preparedPayload.value = await window.API.preparePayload(taskId);
+          await loadTask();
+          ElementPlus.ElMessage.success('图片与视频已准备完成，发布参数校验通过');
+        } catch (err) {
+          if (Array.isArray(err.issues) && err.issues.length) {
+            validationIssues.value = err.issues.map(normalizeIssue);
+          } else if (Array.isArray(err.detail)) {
+            validationIssues.value = err.detail.map(normalizeIssue);
+          } else {
+            validationIssues.value = [normalizeIssue(err.message)];
+          }
+          await loadValidation();
+          await loadTask();
+          ElementPlus.ElMessage.error('发布参数准备失败，请按问题列表修正后续跑');
+        } finally {
+          preparingPayload.value = false;
+        }
+      }
+
+      function openPublishDialog() {
+        confirmation.value = '';
+        publishDialog.value = true;
+      }
+
+      async function publishTask() {
+        if (!confirmationMatches.value || !canPublish.value) return;
+        publishing.value = true;
+        try {
+          publishResult.value = await window.API.publishTask(taskId, confirmation.value);
+          publishDialog.value = false;
+          await loadTask();
+          ElementPlus.ElMessage.success('商品已发布');
+        } catch (err) {
+          publishDialog.value = false;
+          await loadTask();
+          if (task.value?.state === 'PUBLISH_UNKNOWN') {
+            ElementPlus.ElMessage.warning('发布结果未知，已禁止再次发布，请先到 1688 后台人工核查');
+          } else {
+            ElementPlus.ElMessage.error(`发布失败：${err.message}`);
+          }
+        } finally {
+          publishing.value = false;
+        }
+      }
+
       // 格式化属性列表
       const attributes = computed(() => {
-        return task.value?.draft?.attributes || [];
+        return Object.entries(task.value?.draft?.attributes || {}).map(([name, attribute]) => ({
+          ...attribute,
+          name,
+          displayValue: attribute.text || attribute.value,
+        }));
       });
 
       // 格式化 SKU 列表
@@ -187,15 +274,21 @@ function createTaskDetailApp() {
       const imageStats = computed(() => {
         const imgs = task.value?.draft?.images || {};
         return {
-          main: imgs.main || 0,
-          detail: imgs.detail || 0,
-          sku: imgs.sku || 0,
+          main: imgs.main_images?.length || 0,
+          detail: imgs.detail_images?.length || 0,
+          sku: imgs.sku_images?.length || 0,
         };
       });
 
       // 视频信息
       const videos = computed(() => {
-        return task.value?.draft?.videos || {};
+        const value = task.value?.draft?.videos || {};
+        const result = [];
+        const mainSource = value.main_video_local_path || value.main_video_url;
+        const introSource = value.intro_video_local_path || value.intro_video_url;
+        if (mainSource) result.push({ key: 'main', label: '主图视频', source: mainSource });
+        if (introSource) result.push({ key: 'intro', label: '介绍视频', source: introSource });
+        return result;
       });
 
       // 组件挂载
@@ -318,13 +411,27 @@ function createTaskDetailApp() {
         currentStep,
         isRunning,
         canAssemble,
+        canPreparePayload,
+        canPublish,
+        expectedConfirmation,
+        confirmationMatches,
         canEditIntelligentDetail,
         workflows,
         workflowStatusType,
         workflowAction,
         assembling,
+        preparingPayload,
+        publishDialog,
+        publishing,
+        confirmation,
+        validationIssues,
+        preparedPayload,
+        publishResult,
         retryWorkflow,
         assembleDraft,
+        preparePayload,
+        openPublishDialog,
+        publishTask,
         attributes,
         skus,
         imageStats,
@@ -364,6 +471,12 @@ function createTaskDetailApp() {
                 <el-button v-if="canAssemble" type="primary" @click="assembleDraft" :loading="assembling">
                   组装草稿
                 </el-button>
+                <el-button v-if="canPreparePayload" type="primary" @click="preparePayload" :loading="preparingPayload">
+                  {{ task?.state === 'ASSET_PREPARING' ? '继续准备发布参数' : '准备发布参数' }}
+                </el-button>
+                <el-button v-if="canPublish" type="danger" @click="openPublishDialog">
+                  正式发布
+                </el-button>
                 <el-button @click="refresh" :loading="loading">
                   <el-icon style="margin-right:5px"><Refresh /></el-icon>刷新
                 </el-button>
@@ -386,6 +499,19 @@ function createTaskDetailApp() {
             <template v-if="task">
               <el-alert v-if="task.last_error" type="error" :closable="false"
                         :title="task.last_error" style="margin-bottom:16px" />
+              <el-alert v-if="task.state === 'PUBLISH_UNKNOWN'" type="warning" :closable="false"
+                        title="发布结果未知：禁止再次发布。请先在 1688 卖家后台按任务和时间核查是否已生成商品，再人工处置。"
+                        style="margin-bottom:16px" />
+              <el-alert v-if="task.state === 'PUBLISH_REJECTED'" type="error" :closable="false"
+                        title="1688 已明确拒绝本次发布；请根据错误修正草稿或平台配置后再处理。"
+                        style="margin-bottom:16px" />
+              <el-alert v-if="task.state === 'PUBLISHED' && task.published_item_id" type="success" :closable="false"
+                        style="margin-bottom:16px">
+                <template #title>
+                  发布成功，商品 ID：{{ task.published_item_id }} ·
+                  <a :href="'https://detail.1688.com/offer/' + task.published_item_id + '.html'" target="_blank" rel="noopener noreferrer">查看商品</a>
+                </template>
+              </el-alert>
               <!-- 进度条 -->
               <el-card shadow="never" style="margin-bottom:16px">
                 <el-steps :active="currentStep" align-center>
@@ -451,11 +577,14 @@ function createTaskDetailApp() {
               <el-card shadow="never" v-if="task.draft" style="margin-bottom:16px">
                 <template #header><strong>草稿内容</strong></template>
 
+                <div class="subhead">商品标题</div>
+                <div>{{ task.draft.selected_title || '尚未选择标题' }}</div>
+
                 <!-- 属性 -->
                 <div class="subhead">属性</div>
                 <el-table :data="attributes" size="small">
                   <el-table-column label="属性名" prop="name" width="200" />
-                  <el-table-column label="值" prop="value" />
+                  <el-table-column label="值" prop="displayValue" />
                   <el-table-column label="必填" width="80" align="center">
                     <template #default="{row}">
                       <el-tag v-if="row.required" type="danger" size="small" effect="plain">必填</el-tag>
@@ -467,7 +596,7 @@ function createTaskDetailApp() {
                 <!-- SKU -->
                 <div class="subhead">SKU 列表</div>
                 <el-table :data="skus" size="small">
-                  <el-table-column label="规格" prop="key" />
+                  <el-table-column label="规格" prop="combination_key" />
                   <el-table-column label="价格" width="120">
                     <template #default="{row}">
                       <span class="mono">¥{{ row.price }}</span>
@@ -489,11 +618,15 @@ function createTaskDetailApp() {
                 </div>
 
                 <!-- 视频 -->
-                <div class="subhead" v-if="Object.keys(videos).length > 0">视频</div>
-                <div v-for="(video, key) in videos" :key="key" style="margin-bottom:8px">
-                  <strong>{{ key }}:</strong>
-                  <span class="mono" style="margin-left:8px">{{ video.videoId }}</span>
-                  <span style="color:var(--fg-muted);margin-left:8px">{{ video.source }}</span>
+                <div class="subhead">视频</div>
+                <div v-if="videos.length === 0" style="color:var(--fg-muted)">未配置视频</div>
+                <div v-for="video in videos" :key="video.key" style="margin-bottom:8px">
+                  <strong>{{ video.label }}:</strong>
+                  <span class="mono" style="color:var(--fg-muted);margin-left:8px;word-break:break-all">{{ video.source }}</span>
+                  <el-tag size="small" effect="plain" style="margin-left:8px"
+                          :type="['READY_FOR_PUBLISH','PUBLISHED'].includes(task.state) ? 'success' : 'info'">
+                    {{ ['READY_FOR_PUBLISH','PUBLISHED'].includes(task.state) ? '已准备' : '待准备时上传' }}
+                  </el-tag>
                 </div>
 
                 <!-- 智能详情页 -->
@@ -559,16 +692,40 @@ function createTaskDetailApp() {
                 </template>
               </el-dialog>
 
-              <!-- 错误信息 -->
-              <el-card shadow="never" v-if="task.payload?.issues?.length > 0">
-                <template #header><strong>问题</strong></template>
-                <el-alert v-for="(issue, index) in task.payload.issues"
+              <!-- 发布参数校验 -->
+              <el-card shadow="never" v-if="validationIssues.length > 0" style="margin-bottom:16px">
+                <template #header><strong>发布参数校验问题</strong></template>
+                <el-alert v-for="(issue, index) in validationIssues"
                           :key="index"
                           :type="issue.severity === 'error' ? 'error' : 'warning'"
-                          :title="issue.message"
                           :closable="false"
-                          style="margin-bottom:8px" />
+                          style="margin-bottom:8px">
+                  <template #title>{{ issue.message }}</template>
+                  <div class="mono" style="font-size:12px">{{ issue.code }}<span v-if="issue.field"> · {{ issue.field }}</span></div>
+                </el-alert>
               </el-card>
+
+              <el-card shadow="never" v-if="task.state === 'READY_FOR_PUBLISH'" style="margin-bottom:16px">
+                <template #header><strong>发布前确认</strong></template>
+                <div style="color:var(--fg-muted);font-size:14px">
+                  发布参数已绑定当前草稿、运营配置和 Schema 版本。正式发布是外部写操作，提交后不能自动撤销。
+                </div>
+                <div class="mono" style="margin-top:10px">Payload SHA-256：{{ task.active_payload_sha256 }}</div>
+              </el-card>
+
+              <el-dialog v-model="publishDialog" title="确认正式发布" width="520px" :close-on-click-modal="false">
+                <el-alert type="warning" :closable="false" style="margin-bottom:16px"
+                          title="该操作将向 1688 提交商品。若结果未知，系统会停止并禁止自动重发。" />
+                <div style="margin-bottom:8px">请输入确认词：</div>
+                <div class="mono" style="margin-bottom:8px">{{ expectedConfirmation }}</div>
+                <el-input v-model="confirmation" autocomplete="off" placeholder="输入完整确认词" />
+                <template #footer>
+                  <el-button @click="publishDialog = false" :disabled="publishing">取消</el-button>
+                  <el-button type="danger" @click="publishTask" :loading="publishing" :disabled="!confirmationMatches">
+                    确认并发布
+                  </el-button>
+                </template>
+              </el-dialog>
             </template>
           </div>
         </div>
