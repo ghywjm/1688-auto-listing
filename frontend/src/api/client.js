@@ -1,50 +1,95 @@
-// API 配置和请求工具
-// 基于 memory 中记录的后端配置：port 4060, API Key 147258
+// 生产 API 配置和请求工具：浏览器只访问同源地址，凭证由反向代理处理。
 
 const API_CONFIG = {
-  baseURL: 'http://localhost:4060',
-  apiKey: '147258',
+  baseURL: '',
   timeout: 30000,
 };
 
-// 通用请求函数
+class ApiError extends Error {
+  constructor(message, { status = 0, detail = null, issues = [], retryable = false } = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.detail = detail;
+    this.issues = issues;
+    this.retryable = retryable;
+  }
+}
+
+function apiUrl(path) {
+  return `${API_CONFIG.baseURL}${path}`;
+}
+
+async function readError(response) {
+  const payload = await response.json().catch(() => ({}));
+  const detail = payload.detail ?? null;
+  const issues = Array.isArray(detail) ? detail : [];
+  const message = typeof detail === 'string'
+    ? detail
+    : (issues.length ? '请求数据校验失败' : `HTTP ${response.status}: ${response.statusText}`);
+  return new ApiError(message, {
+    status: response.status,
+    detail,
+    issues,
+    retryable: response.status === 429 || response.status >= 500,
+  });
+}
+
+// 所有请求共享超时、取消、同源凭证和结构化错误语义。
 async function apiRequest(method, path, options = {}) {
-  const url = `${API_CONFIG.baseURL}${path}`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), options.timeout || API_CONFIG.timeout);
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort();
+    else options.signal.addEventListener('abort', () => controller.abort(), { once: true });
+  }
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const headers = {
-    'Content-Type': 'application/json',
-    'X-API-Key': API_CONFIG.apiKey,
+    Accept: 'application/json',
+    ...(isFormData || options.body == null ? {} : { 'Content-Type': 'application/json' }),
     ...options.headers,
   };
-
   const config = {
     method,
     headers,
-    ...options,
+    credentials: 'same-origin',
+    signal: controller.signal,
   };
-
-  if (options.body && typeof options.body === 'object') {
-    config.body = JSON.stringify(options.body);
+  if (options.body != null) {
+    config.body = isFormData ? options.body : JSON.stringify(options.body);
   }
 
   try {
-    const response = await fetch(url, config);
-
-    // 处理非 2xx 响应
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
-      throw new Error(errorData.detail || `HTTP ${response.status}: ${response.statusText}`);
-    }
-
-    // 204 No Content 返回 null
-    if (response.status === 204) {
-      return null;
-    }
-
-    return await response.json();
+    const response = await fetch(apiUrl(path), config);
+    if (!response.ok) throw await readError(response);
+    if (response.status === 204) return null;
+    if (options.responseType === 'blob') return response.blob();
+    return response.json();
   } catch (error) {
-    console.error(`API 请求失败 [${method} ${path}]:`, error);
-    throw error;
+    if (error instanceof ApiError) throw error;
+    if (error?.name === 'AbortError') {
+      throw new ApiError('请求超时或已取消', { retryable: true });
+    }
+    throw new ApiError('无法连接到服务，请检查网络后重试', {
+      detail: error instanceof Error ? error.message : String(error),
+      retryable: true,
+    });
+  } finally {
+    clearTimeout(timeoutId);
   }
+}
+
+function queryString(values) {
+  const query = new URLSearchParams();
+  Object.entries(values).forEach(([key, value]) => {
+    if (value !== null && value !== undefined && value !== '') query.set(key, String(value));
+  });
+  const text = query.toString();
+  return text ? `?${text}` : '';
+}
+
+function uploadForm(path, formData, options = {}) {
+  return apiRequest('POST', path, { ...options, body: formData });
 }
 
 // API 方法集合
@@ -55,6 +100,12 @@ const API = {
   createTask(input) {
     const body = typeof input === 'string' ? { task_id: input } : input;
     return apiRequest('POST', '/api/v2/tasks', { body });
+  },
+
+  // 服务端分页任务列表，浏览器不再维护任务 ID 清单。
+  listTasks({ taskId = '', state = '', page = 1, pageSize = 20, signal } = {}) {
+    const query = queryString({ task_id: taskId, state, page, page_size: pageSize });
+    return apiRequest('GET', `/api/v2/tasks${query}`, { signal });
   },
 
   // 获取任务详情
@@ -125,23 +176,7 @@ const API = {
     const formData = new FormData();
     formData.append('file', file);
 
-    const response = await fetch(
-      `${API_CONFIG.baseURL}/api/v2/tasks/${taskId}/images/upload-reference`,
-      {
-        method: 'POST',
-        headers: {
-          'X-API-Key': API_CONFIG.apiKey,
-        },
-        body: formData,
-      }
-    );
-
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
-      throw new Error(errorData.detail || `上传失败: ${response.statusText}`);
-    }
-
-    return await response.json();
+    return uploadForm(`/api/v2/tasks/${taskId}/images/upload-reference`, formData);
   },
 
   // ========== 发布流程 ==========
@@ -196,42 +231,14 @@ const API = {
     const formData = new FormData();
     formData.append('file', file);
 
-    const response = await fetch(
-      `${API_CONFIG.baseURL}/api/v2/operations-config/upload`,
-      {
-        method: 'POST',
-        headers: {
-          'X-API-Key': API_CONFIG.apiKey,
-        },
-        body: formData,
-      }
-    );
-
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
-      throw new Error(errorData.detail || `上传失败: ${response.statusText}`);
-    }
-
-    return await response.json();
+    return uploadForm('/api/v2/operations-config/upload', formData);
   },
 
   // 下载运营配置 Excel
   async downloadOperationsConfig() {
-    const response = await fetch(
-      `${API_CONFIG.baseURL}/api/v2/operations-config/download`,
-      {
-        method: 'GET',
-        headers: {
-          'X-API-Key': API_CONFIG.apiKey,
-        },
-      }
-    );
-
-    if (!response.ok) {
-      throw new Error(`下载失败: ${response.statusText}`);
-    }
-
-    return response.blob();
+    return apiRequest('GET', '/api/v2/operations-config/download', {
+      responseType: 'blob',
+    });
   },
 
   // ========== 全流程接口 ==========
@@ -246,17 +253,7 @@ const API = {
     for (const f of (detailImages || [])) formData.append('detail_images', f.raw, f.name);
     for (const f of (mainImages || [])) formData.append('main_images', f.raw, f.name);
 
-    const url = `${API_CONFIG.baseURL}/api/v2/inputs/upload`;
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'X-API-Key': API_CONFIG.apiKey },
-      body: formData,
-    });
-    if (!response.ok) {
-      const err = await response.json().catch(() => ({}));
-      throw new Error(err.detail || `HTTP ${response.status}`);
-    }
-    return response.json();
+    return uploadForm('/api/v2/inputs/upload', formData);
   },
 
   // 从目录提交三路工作流
@@ -292,3 +289,4 @@ const API = {
 // 导出供其他模块使用
 window.API = API;
 window.API_CONFIG = API_CONFIG;
+window.ApiError = ApiError;

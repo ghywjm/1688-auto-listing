@@ -23,7 +23,7 @@ from auto_listing.domain.payload import (
     UploadPlan,
     UploadedImageReference,
 )
-from auto_listing.domain.task import ListingTask, TaskStateEvent
+from auto_listing.domain.task import ListingTask, TaskState, TaskStateEvent
 from auto_listing.domain.video import VideoCenterGetResult
 
 
@@ -333,6 +333,17 @@ class TaskRepository(ExpiredTaskRepository, Protocol):
         """按提交顺序读取状态变化事件。"""
         ...
 
+    def list_tasks(
+        self,
+        *,
+        task_id_query: str | None = None,
+        state: TaskState | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[ListingTask], int]:
+        """按更新时间倒序分页读取任务，并返回筛选后的总数。"""
+        ...
+
 
 class ListingMapper(Protocol):
     """声明平台无关草稿到 1688 发布参数的可替换映射端口。"""
@@ -392,9 +403,7 @@ class IntelligentDetailGateway(Protocol):
         """
         ...
 
-    def get_intelligent_editor_url(
-        self, recognise_id: str, page_id: str | None = None
-    ) -> str:
+    def get_intelligent_editor_url(self, recognise_id: str, page_id: str | None = None) -> str:
         """获取智能详情页编辑器URL。
 
         Returns:

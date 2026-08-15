@@ -2,18 +2,22 @@
 
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
 from auto_listing.domain.errors import AssetValidationError, DraftNotFoundError
+from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
 from auto_listing.domain.draft import ProductDraft
 from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.domain.payload import PayloadValidationIssue, PublishPayload
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.services.task_cleanup_service import TaskCleanupService
+from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.draft_store import DraftStore
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
+from auto_listing.domain.task import TaskState
 from auto_listing.web.server import create_app
 from tests.unit.test_attribute_pipeline_service import (
     FakeAttributeGateway,
@@ -102,7 +106,9 @@ class FakeDraftVideoWorkflow:
         intro_video_local_path: str | None,
     ) -> ProductDraft:
         """记录本次写入请求并返回固定草稿。"""
-        self.calls.append((job_id, main_video_url, main_video_local_path, intro_video_url, intro_video_local_path))
+        self.calls.append(
+            (job_id, main_video_url, main_video_local_path, intro_video_url, intro_video_local_path)
+        )
         return self.draft
 
 
@@ -171,6 +177,92 @@ def test_v2_task_api_creates_reads_and_lists_events(tmp_path: Path) -> None:
     assert created.json()["retention_until"] is not None
     assert loaded.json()["task_id"] == "TASK-1"
     assert [event["to_state"] for event in events.json()] == ["CREATED"]
+
+
+def test_v2_lists_server_tasks_with_filters_pagination_and_workflow_budget(
+    tmp_path: Path,
+) -> None:
+    """任务列表必须来自 SQLite，并附带三路持久化执行摘要。"""
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    first = repository.create("TASK-A")
+    repository.create("OTHER")
+    repository.save(
+        first.model_copy(update={"state": TaskState.CONTEXT_READY}),
+        expected_revision=first.revision,
+    )
+    output_dir = tmp_path / "output"
+    budget = WorkflowExecutionBudget(ArtifactStore(output_dir))
+    budget.reserve("TASK-A", "title")
+    budget.mark_result(
+        "TASK-A",
+        "title",
+        RemoteRunResult(
+            remote_id="title-1",
+            status=RemoteRunStatus.RUNNING,
+            raw_response={},
+        ),
+    )
+    client = TestClient(
+        create_app(
+            task_repository=repository,
+            settings=SimpleNamespace(resolved_output_dir=output_dir),
+        )
+    )
+
+    response = client.get(
+        "/api/v2/tasks",
+        params={"task_id": "task", "state": "CONTEXT_READY", "page_size": 1},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 1
+    assert body["page"] == 1
+    assert body["page_size"] == 1
+    assert body["items"][0]["task_id"] == "TASK-A"
+    assert body["items"][0]["workflows"]["title"] == {
+        "status": "RUNNING",
+        "remote_id": "title-1",
+        "attempts_used": 1,
+        "remaining_attempts": 2,
+        "max_attempts": 3,
+        "last_error": None,
+    }
+    assert body["items"][0]["workflows"]["images"]["status"] == "NOT_STARTED"
+    assert body["items"][0]["workflows"]["attributes"]["attempts_used"] == 0
+
+
+def test_v2_task_detail_contains_same_three_workflow_summaries(tmp_path: Path) -> None:
+    """任务详情应与列表复用三路执行摘要，避免前端自行猜测次数。"""
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    repository.create("TASK-A")
+    output_dir = tmp_path / "output"
+    budget = WorkflowExecutionBudget(ArtifactStore(output_dir))
+    budget.reserve("TASK-A", "attributes")
+    budget.mark_result(
+        "TASK-A",
+        "attributes",
+        RemoteRunResult(
+            remote_id="attr-1",
+            status=RemoteRunStatus.FAILED,
+            raw_response={},
+            error_message="属性节点失败",
+        ),
+    )
+    client = TestClient(
+        create_app(
+            task_repository=repository,
+            settings=SimpleNamespace(resolved_output_dir=output_dir),
+        )
+    )
+
+    response = client.get("/api/v2/tasks/TASK-A")
+
+    assert response.status_code == 200
+    summary = response.json()["workflows"]["attributes"]
+    assert summary["status"] == "FAILED"
+    assert summary["remaining_attempts"] == 2
+    assert summary["last_error"] == "属性节点失败"
 
 
 def test_v2_assemble_draft_route_delegates_profile_request(tmp_path: Path) -> None:
@@ -295,13 +387,9 @@ def test_v2_set_task_videos_route_accepts_both_main_and_intro(tmp_path: Path) ->
     )
 
     assert response.status_code == 200
-    assert workflow.calls == [(
-        "TASK-1",
-        "https://example.com/main.mp4",
-        None,
-        "https://example.com/intro.mp4",
-        None
-    )]
+    assert workflow.calls == [
+        ("TASK-1", "https://example.com/main.mp4", None, "https://example.com/intro.mp4", None)
+    ]
 
 
 def test_v2_set_task_videos_route_rejects_intro_both_sources(tmp_path: Path) -> None:

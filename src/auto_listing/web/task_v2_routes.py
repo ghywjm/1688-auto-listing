@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Protocol, Self
 
-from fastapi import APIRouter, HTTPException, Request, UploadFile, status
-from pydantic import BaseModel, Field, model_validator
+from fastapi import APIRouter, HTTPException, Query, Request, UploadFile, status
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from auto_listing.application.ports import TaskRepository
 from auto_listing.domain.errors import (
@@ -28,13 +29,16 @@ from auto_listing.domain.errors import (
 )
 from auto_listing.domain.draft import IntelligentDetailPage, ProductDraft
 from auto_listing.domain.payload import PayloadValidationIssue, PublishPayload
-from auto_listing.domain.task import ListingTask, TaskStateEvent
+from auto_listing.domain.task import ListingTask, TaskState, TaskStateEvent
+from auto_listing.domain.workflow_attempts import WorkflowBranch
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.application.contracts import AttributeWorkflowInputV1
 from auto_listing.services.task_cleanup_service import (
     TaskCleanupReport,
     TaskCleanupService,
 )
+from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
+from auto_listing.storage.artifact_store import ArtifactStore
 
 DELETE_CONFIRMATION = "DELETE_EXPIRED_TASKS"
 
@@ -54,8 +58,14 @@ class SetTaskVideosRequest(BaseModel):
             raise ValueError("main_video_url 和 main_video_local_path 必须二选一")
         if self.intro_video_url and self.intro_video_local_path:
             raise ValueError("intro_video_url 和 intro_video_local_path 必须二选一")
-        if not any([self.main_video_url, self.main_video_local_path,
-                    self.intro_video_url, self.intro_video_local_path]):
+        if not any(
+            [
+                self.main_video_url,
+                self.main_video_local_path,
+                self.intro_video_url,
+                self.intro_video_local_path,
+            ]
+        ):
             raise ValueError("至少需要提供一个视频来源")
         return self
 
@@ -80,7 +90,7 @@ class ImageOptimizationTargetRequest(BaseModel):
 class SubmitImageOptimizationRequest(BaseModel):
     """声明提交图片优化请求所需的输入。"""
 
-    targets: list[ImageOptimizationTargetRequest] = Field(min_items=1)
+    targets: list[ImageOptimizationTargetRequest] = Field(min_length=1)
 
 
 class DraftVideoWorkflowProtocol(Protocol):
@@ -190,7 +200,45 @@ class TaskWithDraft(BaseModel):
     published_item_id: str | None
     last_error: str | None
     album_name: str | None
+    workflows: dict[str, "WorkflowExecutionSummary"]
     draft: ProductDraft | None = None
+
+
+class WorkflowExecutionSummary(BaseModel):
+    """返回一路远端工作流当前状态和严格三次执行预算。"""
+
+    status: str
+    remote_id: str | None = None
+    attempts_used: int = Field(ge=0, le=3)
+    remaining_attempts: int = Field(ge=0, le=3)
+    max_attempts: int = Field(default=3, ge=3, le=3)
+    last_error: str | None = None
+
+
+class TaskListItem(BaseModel):
+    """返回任务列表一行所需的服务端事实。"""
+
+    task_id: str
+    state: str
+    revision: int
+    created_at: str
+    updated_at: str
+    retention_until: str | None
+    active_payload_sha256: str | None
+    published_item_id: str | None
+    last_error: str | None
+    album_name: str | None
+    workflows: dict[str, WorkflowExecutionSummary]
+
+
+class TaskListResponse(BaseModel):
+    """返回服务端筛选后的稳定分页任务列表。"""
+
+    items: list[TaskListItem]
+    page: int = Field(ge=1)
+    page_size: int = Field(ge=1, le=100)
+    total: int = Field(ge=0)
+    total_pages: int = Field(ge=0)
 
 
 class CleanupRequest(BaseModel):
@@ -302,6 +350,78 @@ def _load_task(task_id: str, request: Request) -> ListingTask:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+def _execution_budget(request: Request) -> WorkflowExecutionBudget | None:
+    """从正式输出目录创建只读聚合所需的执行预算服务。"""
+    settings = request.app.state.settings
+    output_dir = getattr(settings, "resolved_output_dir", None)
+    if output_dir is None:
+        return None
+    return WorkflowExecutionBudget(ArtifactStore(Path(output_dir)))
+
+
+def _workflow_summaries(
+    task_id: str,
+    budget: WorkflowExecutionBudget | None,
+) -> dict[str, WorkflowExecutionSummary]:
+    """把三路持久化执行账本转换为前端可直接展示的摘要。"""
+    summaries: dict[str, WorkflowExecutionSummary] = {}
+    for branch in ("title", "images", "attributes"):
+        typed_branch: WorkflowBranch = branch
+        if budget is None:
+            summaries[branch] = WorkflowExecutionSummary(
+                status="NOT_STARTED",
+                attempts_used=0,
+                remaining_attempts=3,
+            )
+            continue
+        try:
+            ledger = budget.load(task_id, typed_branch)
+        except (OSError, ValueError, ValidationError) as exc:
+            summaries[branch] = WorkflowExecutionSummary(
+                status="INVALID",
+                attempts_used=0,
+                remaining_attempts=0,
+                last_error=f"执行账本无法读取：{exc}",
+            )
+            continue
+        if not ledger.attempts:
+            summaries[branch] = WorkflowExecutionSummary(
+                status="NOT_STARTED",
+                attempts_used=0,
+                remaining_attempts=3,
+            )
+            continue
+        latest = ledger.attempts[-1]
+        summaries[branch] = WorkflowExecutionSummary(
+            status=latest.status,
+            remote_id=latest.remote_id,
+            attempts_used=ledger.attempts_used,
+            remaining_attempts=ledger.remaining_attempts,
+            last_error=latest.error_message,
+        )
+    return summaries
+
+
+def _task_list_item(
+    task: ListingTask,
+    budget: WorkflowExecutionBudget | None,
+) -> TaskListItem:
+    """把任务聚合转换成列表与详情共享的序列化字段。"""
+    return TaskListItem(
+        task_id=task.task_id,
+        state=task.state.value,
+        revision=task.revision,
+        created_at=task.created_at.isoformat(),
+        updated_at=task.updated_at.isoformat(),
+        retention_until=task.retention_until.isoformat() if task.retention_until else None,
+        active_payload_sha256=task.active_payload_sha256,
+        published_item_id=task.published_item_id,
+        last_error=task.last_error,
+        album_name=task.album_name,
+        workflows=_workflow_summaries(task.task_id, budget),
+    )
+
+
 def _read_payload(task_id: str, request: Request) -> PublishPayload:
     """读取任务已生成的最终发布参数。"""
     _load_task(task_id, request)
@@ -359,6 +479,33 @@ def create_task_v2_router() -> APIRouter:
         except TaskAlreadyExistsError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    @router.get("/tasks", response_model=TaskListResponse)
+    def list_tasks(
+        request: Request,
+        task_id: str | None = Query(default=None, max_length=200),
+        state: TaskState | None = Query(default=None),
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=20, ge=1, le=100),
+    ) -> TaskListResponse:
+        """按任务 ID 和状态筛选服务端任务，并返回稳定分页结果。"""
+        try:
+            tasks, total = _task_repository(request).list_tasks(
+                task_id_query=task_id,
+                state=state,
+                limit=page_size,
+                offset=(page - 1) * page_size,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        budget = _execution_budget(request)
+        return TaskListResponse(
+            items=[_task_list_item(task, budget) for task in tasks],
+            page=page,
+            page_size=page_size,
+            total=total,
+            total_pages=(total + page_size - 1) // page_size,
+        )
+
     @router.get("/tasks/{task_id}", response_model=TaskWithDraft)
     def get_task(task_id: str, request: Request) -> TaskWithDraft:
         """读取结构化任务当前状态，包含草稿内容（如果存在）。"""
@@ -367,8 +514,8 @@ def create_task_v2_router() -> APIRouter:
         # 尝试加载 draft 数据
         draft = None
         try:
-            from pathlib import Path
             from auto_listing.storage.draft_store import DraftStore
+
             # 从 settings 获取 output 目录
             settings = request.app.state.settings
             if settings:
@@ -390,6 +537,7 @@ def create_task_v2_router() -> APIRouter:
             published_item_id=task.published_item_id,
             last_error=task.last_error,
             album_name=task.album_name,
+            workflows=_workflow_summaries(task.task_id, _execution_budget(request)),
             draft=draft,
         )
 
@@ -536,6 +684,7 @@ def create_task_v2_router() -> APIRouter:
         """提交图片优化请求，标记需要重新生成的槽位。"""
         try:
             from auto_listing.domain.draft import ImageOptimizationTarget
+
             targets = [
                 ImageOptimizationTarget(
                     slot=t.slot,

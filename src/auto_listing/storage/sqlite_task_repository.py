@@ -194,6 +194,47 @@ class SQLiteTaskRepository:
             for row in rows
         ]
 
+    def list_tasks(
+        self,
+        *,
+        task_id_query: str | None = None,
+        state: TaskState | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[ListingTask], int]:
+        """按筛选条件分页读取任务，更新时间相同则按任务 ID 稳定排序。"""
+        if not 1 <= limit <= 100:
+            raise ValueError("任务分页大小必须在 1 到 100 之间")
+        if offset < 0:
+            raise ValueError("任务分页偏移量不能小于零")
+        clauses: list[str] = []
+        parameters: list[object] = []
+        normalized_query = (task_id_query or "").strip()
+        if normalized_query:
+            escaped = normalized_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            clauses.append("task_id LIKE ? ESCAPE '\\' COLLATE NOCASE")
+            parameters.append(f"%{escaped}%")
+        if state is not None:
+            clauses.append("state = ?")
+            parameters.append(state.value)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with closing(self._connect()) as connection:
+            total_row = connection.execute(
+                f"SELECT COUNT(*) FROM listing_tasks {where_sql}",  # noqa: S608
+                parameters,
+            ).fetchone()
+            rows = connection.execute(
+                f"""
+                SELECT * FROM listing_tasks
+                {where_sql}
+                ORDER BY updated_at DESC, task_id ASC
+                LIMIT ? OFFSET ?
+                """,  # noqa: S608
+                [*parameters, limit, offset],
+            ).fetchall()
+        total = int(total_row[0]) if total_row is not None else 0
+        return [self._task_from_row(row) for row in rows], total
+
     def list_expired(self, now: datetime, *, limit: int = 100) -> list[ListingTask]:
         """按最早截止时间读取可清理任务，并排除发布保护状态。"""
         if not 1 <= limit <= 1000:

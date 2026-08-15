@@ -1,0 +1,27 @@
+"""验证第一版前端不会在浏览器保存任务事实或生产凭证。"""
+
+from pathlib import Path
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_frontend_api_client_uses_same_origin_timeout_and_structured_errors() -> None:
+    """统一请求层必须同源访问、支持超时，并保留 HTTP 错误结构。"""
+    source = (PROJECT_ROOT / "frontend/src/api/client.js").read_text(encoding="utf-8")
+
+    assert "http://localhost:4060" not in source
+    assert "147258" not in source
+    assert "AbortController" in source
+    assert "class ApiError" in source
+    assert "listTasks" in source
+
+
+def test_task_list_reads_server_page_without_local_task_storage() -> None:
+    """任务列表不得再从 localStorage 枚举任务或因请求失败删除任务。"""
+    source = (PROJECT_ROOT / "frontend/src/pages/TaskList.js").read_text(encoding="utf-8")
+
+    assert "API.listTasks" in source
+    assert "TaskStorage" not in source
+    assert "localStorage" not in source
+    assert "Promise.allSettled" not in source

@@ -1,7 +1,20 @@
-// 任务列表页逻辑
-// 从后端 API 加载任务列表并显示
+// 任务列表页：服务端筛选、稳定分页和三路工作流执行摘要。
 
-const { createApp, ref, computed, onMounted } = Vue;
+const { createApp, ref, computed, onMounted, onBeforeUnmount } = Vue;
+
+const RUNNING_STATES = new Set([
+  'CONTEXT_READY',
+  'WORKFLOWS_RUNNING',
+  'RESULTS_READY',
+  'ASSET_PREPARING',
+  'PUBLISHING',
+]);
+
+const WORKFLOW_LABELS = {
+  title: '标题',
+  images: '图片',
+  attributes: '属性',
+};
 
 function createTaskListApp() {
   return {
@@ -9,185 +22,247 @@ function createTaskListApp() {
     setup() {
       const loading = ref(false);
       const tasks = ref([]);
+      const query = ref('');
+      const stateFilter = ref('');
+      const page = ref(1);
+      const pageSize = ref(20);
+      const total = ref(0);
+      let requestController = null;
+
+      const stateOptions = computed(() => Object.entries(window.STATE_META).map(
+        ([value, meta]) => ({ value, label: meta.label })
+      ));
 
       const counts = computed(() => ({
-        total: tasks.value.length,
-        running: tasks.value.filter(t =>
-          ['WORKFLOWS_RUNNING','ASSET_PREPARING','PUBLISHING','RESULTS_READY','CONTEXT_READY'].includes(t.state)
-        ).length,
-        published: tasks.value.filter(t => t.state === 'PUBLISHED').length,
-        needsAttention: tasks.value.filter(t => t.state === 'PUBLISH_UNKNOWN').length,
+        total: total.value,
+        running: tasks.value.filter(task => RUNNING_STATES.has(task.state)).length,
+        published: tasks.value.filter(task => task.state === 'PUBLISHED').length,
+        needsAttention: tasks.value.filter(task => task.state === 'PUBLISH_UNKNOWN').length,
       }));
 
-      // 加载任务列表
-      async function loadTasks() {
+      function stateMeta(state) {
+        return window.STATE_META[state] || { label: state || '未知状态', type: 'info' };
+      }
+
+      function workflowRows(workflows = {}) {
+        return Object.entries(WORKFLOW_LABELS).map(([key, label]) => {
+          const summary = workflows[key] || {};
+          return {
+            key,
+            label,
+            status: summary.status || 'NOT_STARTED',
+            attempts: Number(summary.attempts_used || 0),
+            maxAttempts: Number(summary.max_attempts || 3),
+          };
+        });
+      }
+
+      function mapTask(task) {
+        return {
+          id: task.task_id,
+          state: task.state,
+          item: task.published_item_id || '—',
+          created: window.formatTime(task.created_at),
+          updated: window.formatTime(task.updated_at),
+          revision: task.revision,
+          lastError: task.last_error,
+          workflows: workflowRows(task.workflows),
+        };
+      }
+
+      async function loadTasks({ resetPage = false } = {}) {
+        if (resetPage) page.value = 1;
+        if (requestController) requestController.abort();
+        const activeController = new AbortController();
+        requestController = activeController;
         loading.value = true;
+
         try {
-          const taskIds = window.TaskStorage.getAll();
-
-          if (taskIds.length === 0) {
-            tasks.value = [];
-            return;
-          }
-
-          // 并发获取所有任务详情
-          const results = await Promise.allSettled(
-            taskIds.map(id => window.API.getTask(id))
-          );
-
-          // 过滤成功的任务，失败的从存储中移除
-          const validTasks = [];
-          results.forEach((result, index) => {
-            if (result.status === 'fulfilled') {
-              const task = result.value;
-              validTasks.push({
-                id: task.task_id,
-                state: task.state,
-                item: task.published_item_id || '—',
-                created: window.formatTime(task.created_at),
-                updated: window.formatTime(task.updated_at),
-                revision: task.revision,
-              });
-            } else {
-              // 任务不存在或出错，从存储中移除
-              console.warn(`任务 ${taskIds[index]} 加载失败:`, result.reason);
-              window.TaskStorage.remove(taskIds[index]);
-            }
+          const response = await window.API.listTasks({
+            taskId: query.value.trim(),
+            state: stateFilter.value,
+            page: page.value,
+            pageSize: pageSize.value,
+            signal: activeController.signal,
           });
-
-          tasks.value = validTasks;
+          tasks.value = response.items.map(mapTask);
+          total.value = response.total;
         } catch (error) {
-          ElementPlus.ElMessage.error(`加载任务列表失败: ${error.message}`);
+          if (!activeController.signal.aborted) {
+            ElementPlus.ElMessage.error(`加载任务列表失败：${error.message}`);
+          }
         } finally {
-          loading.value = false;
+          if (requestController === activeController) {
+            requestController = null;
+            loading.value = false;
+          }
         }
       }
 
       function openTask(id) {
-        location.href = `task.html?id=${id}`;
+        location.href = `task.html?id=${encodeURIComponent(id)}`;
       }
 
-      function refresh() {
+      function applyFilters() {
+        loadTasks({ resetPage: true });
+      }
+
+      function clearFilters() {
+        query.value = '';
+        stateFilter.value = '';
+        loadTasks({ resetPage: true });
+      }
+
+      function changePage(nextPage) {
+        page.value = nextPage;
         loadTasks();
       }
 
-      // 组件挂载时加载
-      onMounted(() => {
-        loadTasks();
-      });
+      onMounted(loadTasks);
+      onBeforeUnmount(() => requestController?.abort());
 
       return {
-        STATE_META: window.STATE_META,
         loading,
         tasks,
+        query,
+        stateFilter,
+        stateOptions,
+        page,
+        pageSize,
+        total,
         counts,
+        stateMeta,
         openTask,
-        refresh
+        applyFilters,
+        clearFilters,
+        changePage,
+        refresh: loadTasks,
       };
     },
     template: `
       <div class="app-shell">
         <app-sidebar active="tasks" />
-        <div class="main-area">
+        <main class="main-area">
           <div class="container">
-            <div style="display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:20px">
+            <header class="task-list-header">
               <div>
-                <div class="page-title">任务列表</div>
-                <div class="page-sub">标题 / 图片 / 属性三路工作流并行执行，全部完成后汇合草稿并发布</div>
+                <h1 class="page-title">任务列表</h1>
+                <p class="page-sub">服务端记录全部任务；标题、图片、属性三路工作流每路最多执行 3 次</p>
               </div>
-              <div style="display:flex;gap:10px">
-                <el-button @click="refresh" :loading="loading">
+              <div class="task-list-actions">
+                <el-button class="touch-target" @click="refresh" :loading="loading" aria-label="刷新任务列表">
                   <el-icon style="margin-right:5px"><Refresh /></el-icon>刷新
                 </el-button>
-                <el-button type="primary" @click="location.href='new-task.html'">
+                <el-button class="touch-target" type="primary" @click="location.href='new-task.html'">
                   <el-icon style="margin-right:5px"><Plus /></el-icon>新建任务
                 </el-button>
               </div>
-            </div>
+            </header>
 
-            <el-row :gutter="14" style="margin-bottom:24px">
-              <el-col :span="6">
+            <el-row :gutter="14" class="task-stat-grid">
+              <el-col :xs="12" :sm="6">
                 <el-card shadow="never" :body-style="{padding:'16px 18px'}">
-                  <div style="font-size:12px;color:var(--fg-muted)">全部任务</div>
-                  <div class="mono" style="font-size:26px;font-weight:600;margin-top:6px">{{ counts.total }}</div>
+                  <div class="task-stat-label">全部任务</div>
+                  <div class="task-stat-value mono">{{ counts.total }}</div>
                 </el-card>
               </el-col>
-              <el-col :span="6">
+              <el-col :xs="12" :sm="6">
                 <el-card shadow="never" :body-style="{padding:'16px 18px'}">
-                  <div style="font-size:12px;color:var(--fg-muted);display:flex;align-items:center;gap:6px">
-                    <el-icon><Clock /></el-icon>进行中
-                  </div>
-                  <div class="mono" style="font-size:26px;font-weight:600;margin-top:6px;color:var(--s-blue)">
-                    {{ counts.running }}
-                  </div>
+                  <div class="task-stat-label"><el-icon><Clock /></el-icon>当前页进行中</div>
+                  <div class="task-stat-value mono" style="color:var(--s-blue)">{{ counts.running }}</div>
                 </el-card>
               </el-col>
-              <el-col :span="6">
+              <el-col :xs="12" :sm="6">
                 <el-card shadow="never" :body-style="{padding:'16px 18px'}">
-                  <div style="font-size:12px;color:var(--fg-muted)">已发布</div>
-                  <div class="mono" style="font-size:26px;font-weight:600;margin-top:6px;color:var(--s-green)">
-                    {{ counts.published }}
-                  </div>
+                  <div class="task-stat-label">当前页已发布</div>
+                  <div class="task-stat-value mono" style="color:var(--s-green)">{{ counts.published }}</div>
                 </el-card>
               </el-col>
-              <el-col :span="6">
+              <el-col :xs="12" :sm="6">
                 <el-card shadow="never" :body-style="{padding:'16px 18px'}">
-                  <div style="font-size:12px;color:var(--fg-muted);display:flex;align-items:center;gap:6px">
-                    <el-icon><Warning /></el-icon>需人工介入
-                  </div>
-                  <div class="mono" style="font-size:26px;font-weight:600;margin-top:6px;color:var(--s-red)">
-                    {{ counts.needsAttention }}
-                  </div>
+                  <div class="task-stat-label"><el-icon><Warning /></el-icon>当前页需介入</div>
+                  <div class="task-stat-value mono" style="color:var(--s-red)">{{ counts.needsAttention }}</div>
                 </el-card>
               </el-col>
             </el-row>
 
             <el-card shadow="never" :body-style="{padding:'0'}" v-loading="loading">
-              <el-table :data="tasks" @row-click="row => openTask(row.id)" style="cursor:pointer">
-                <el-table-column label="任务 ID" min-width="200">
+              <form class="task-filter-bar" @submit.prevent="applyFilters">
+                <el-input
+                  v-model="query"
+                  clearable
+                  aria-label="按任务 ID 搜索"
+                  placeholder="搜索任务 ID"
+                  style="width:260px"
+                  @clear="applyFilters"
+                />
+                <el-select
+                  v-model="stateFilter"
+                  clearable
+                  aria-label="按任务状态筛选"
+                  placeholder="全部状态"
+                  style="width:200px"
+                  @clear="applyFilters"
+                >
+                  <el-option v-for="option in stateOptions" :key="option.value" :label="option.label" :value="option.value" />
+                </el-select>
+                <el-button class="touch-target" type="primary" native-type="submit">查询</el-button>
+                <el-button class="touch-target" @click="clearFilters">重置</el-button>
+                <span class="task-filter-result">共 {{ total }} 条服务端记录</span>
+              </form>
+
+              <el-table :data="tasks" @row-click="row => openTask(row.id)" style="cursor:pointer" row-key="id">
+                <el-table-column label="任务 ID" min-width="190">
                   <template #default="{row}">
                     <span class="mono" style="font-weight:500">{{ row.id }}</span>
                   </template>
                 </el-table-column>
-                <el-table-column label="状态" width="200">
+                <el-table-column label="状态" width="170">
                   <template #default="{row}">
-                    <el-tag :type="STATE_META[row.state].type" effect="light" size="small">
-                      <el-icon v-if="row.state==='PUBLISH_UNKNOWN'" style="margin-right:3px;vertical-align:-2px">
-                        <Warning />
-                      </el-icon>
-                      {{ STATE_META[row.state].label }}
+                    <el-tag :type="stateMeta(row.state).type" effect="light" size="small">
+                      <el-icon v-if="row.state==='PUBLISH_UNKNOWN'" style="margin-right:3px;vertical-align:-2px"><Warning /></el-icon>
+                      {{ stateMeta(row.state).label }}
                     </el-tag>
                   </template>
                 </el-table-column>
-                <el-table-column label="已发布商品" width="160">
+                <el-table-column label="工作流执行次数" min-width="245">
                   <template #default="{row}">
-                    <span class="mono" style="color:var(--fg-subtle)">{{ row.item }}</span>
+                    <div class="workflow-attempts" aria-label="三路工作流执行次数">
+                      <span v-for="workflow in row.workflows" :key="workflow.key" class="workflow-attempt-item">
+                        {{ workflow.label }} <strong class="mono">{{ workflow.attempts }}/{{ workflow.maxAttempts }}</strong>
+                      </span>
+                    </div>
                   </template>
                 </el-table-column>
-                <el-table-column label="创建时间" width="140">
-                  <template #default="{row}">
-                    <span class="mono" style="color:var(--fg-subtle);font-size:12.5px">{{ row.created }}</span>
-                  </template>
+                <el-table-column label="已发布商品" width="145">
+                  <template #default="{row}"><span class="mono task-muted">{{ row.item }}</span></template>
                 </el-table-column>
-                <el-table-column label="更新时间" width="140">
-                  <template #default="{row}">
-                    <span class="mono" style="color:var(--fg-subtle);font-size:12.5px">{{ row.updated }}</span>
-                  </template>
+                <el-table-column label="更新时间" width="150">
+                  <template #default="{row}"><span class="mono task-muted">{{ row.updated }}</span></template>
                 </el-table-column>
                 <el-table-column width="110" align="right">
                   <template #default="{row}">
-                    <el-button size="small" @click.stop="openTask(row.id)">查看详情</el-button>
+                    <el-button class="touch-target" size="small" @click.stop="openTask(row.id)" :aria-label="'查看任务 ' + row.id + ' 详情'">查看详情</el-button>
                   </template>
                 </el-table-column>
               </el-table>
-              <el-empty v-if="!loading && tasks.length === 0" description="暂无任务，点击右上角新建任务" />
+              <el-empty v-if="!loading && tasks.length === 0" description="没有找到任务，可调整筛选条件或新建任务" />
+              <div v-if="total > pageSize" class="task-pagination">
+                <el-pagination
+                  background
+                  layout="total, prev, pager, next"
+                  :current-page="page"
+                  :page-size="pageSize"
+                  :total="total"
+                  @current-change="changePage"
+                />
+              </div>
             </el-card>
           </div>
-        </div>
+        </main>
       </div>
     `,
   };
 }
 
-// 导出供 HTML 使用
 window.createTaskListApp = createTaskListApp;
