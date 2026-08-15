@@ -265,3 +265,18 @@ git commit -m "docs: record directory title retry verification"
 
 实际修复 `output/blm001` 属于运行时数据操作，不纳入 Git 源码提交；必须在用户确认
 dry-run 结果后单独执行，并且不重启后端。
+
+## 实际验证记录
+
+执行日期：2026-08-15。
+
+- 本次变更文件 Ruff：通过，`All checks passed!`。
+- 5 个核心源文件 mypy：通过，`Success: no issues found in 5 source files`。
+- 单元测试：除运营模板仓库契约测试外全部通过。被排除测试读取用户当前未提交的
+  `config/operations.xlsx`，其中运费模板为“3.8运费 原（纸箱装）”，测试固定提供
+  “运费模版-气泡袋”，与本次标题重试修改无关。
+- 全仓库 Ruff 仍存在 11 个既有未使用导入或变量错误，集中在图片优化测试和旧
+  `full_pipeline_routes.py`，本次未越界修改。
+- `blm001` dry-run 返回“title 工作流不存在可修复的重试尝试”；当前
+  `output/blm001` 已无执行账本。修复后的 dry-run 未创建任何运行时文件。
+- 验证及实现全程未重启后端。
