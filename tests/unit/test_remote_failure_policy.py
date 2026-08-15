@@ -57,3 +57,13 @@ def test_unknown_platform_failure_remains_retryable() -> None:
     result = _failed("模型调度暂时失败")
 
     assert ai_workflows.is_retryable_remote_failure(result) is True
+
+
+def test_quota_failure_is_not_retryable() -> None:
+    """明确的免费额度耗尽必须等待配置恢复，不能消耗远程重试次数。"""
+    result = _failed(
+        "AllocationQuota.FreeTierOnly",
+        {"message": "free quota exhausted"},
+    )
+
+    assert ai_workflows.is_retryable_remote_failure(result) is False

@@ -38,6 +38,10 @@ _DETERMINISTIC_FAILURE_MARKERS = (
     "authentication",
     "permission denied",
     "forbidden",
+    "allocationquota.freetieronly",
+    "free quota exhausted",
+    "quota exceeded",
+    "billing",
 )
 
 
