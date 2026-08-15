@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from auto_listing.application.ports import DraftRepository, TaskRepository
 from auto_listing.domain.draft import IntelligentDetailPage, ProductDraft
 from auto_listing.services.intelligent_detail_service import IntelligentDetailPageService
@@ -26,7 +28,15 @@ class IntelligentDetailWorkflow:
         self._task_repository.load(job_id)
         draft = self._draft_repository.load(job_id)
 
-        intelligent_detail = self._service.initialize_for_new_product(draft)
+        try:
+            intelligent_detail = self._service.initialize_for_new_product(draft)
+        except Exception as exc:
+            # 智能详情是增强能力。外部初始化失败时记录降级，但保留原异常供调用方展示。
+            try:
+                self._save_downgrade(draft, f"初始化失败: {exc}")
+            except Exception:
+                pass
+            raise
 
         updated = draft.model_copy(update={"intelligent_detail": intelligent_detail})
         self._draft_repository.save(updated, expected_revision=draft.revision)
@@ -51,5 +61,25 @@ class IntelligentDetailWorkflow:
             page_content,
         )
 
+        updated = draft.model_copy(update={"intelligent_detail": intelligent_detail})
+        return self._draft_repository.save(updated, expected_revision=draft.revision)
+
+    def downgrade(self, job_id: str, reason: str) -> ProductDraft:
+        """记录智能详情降级，并继续使用传统详情图发布。"""
+        self._task_repository.load(job_id)
+        draft = self._draft_repository.load(job_id)
+        return self._save_downgrade(draft, reason)
+
+    def _save_downgrade(self, draft: ProductDraft, reason: str) -> ProductDraft:
+        current = draft.intelligent_detail or IntelligentDetailPage()
+        intelligent_detail = current.model_copy(
+            update={
+                "status": "downgraded",
+                "render_mode": "traditional_images",
+                "downgrade_reason": reason.strip(),
+                "downgraded_at": datetime.now(UTC),
+                "last_updated": datetime.now(UTC),
+            }
+        )
         updated = draft.model_copy(update={"intelligent_detail": intelligent_detail})
         return self._draft_repository.save(updated, expected_revision=draft.revision)

@@ -78,6 +78,12 @@ class SubmitIntelligentDetailRequest(BaseModel):
     page_content: str = Field(min_length=1)
 
 
+class DowngradeIntelligentDetailRequest(BaseModel):
+    """声明智能详情页降级的可审计原因。"""
+
+    reason: str = Field(min_length=1, max_length=1000)
+
+
 class ImageOptimizationTargetRequest(BaseModel):
     """声明一个需要优化的图片槽位及其原因。"""
 
@@ -124,6 +130,10 @@ class IntelligentDetailProtocol(Protocol):
         page_content: str,
     ) -> ProductDraft:
         """接收编辑器PostMessage并更新草稿中的智能详情页内容。"""
+        ...
+
+    def downgrade(self, job_id: str, reason: str) -> ProductDraft:
+        """记录降级原因并切换为传统图文详情。"""
         ...
 
 
@@ -665,6 +675,27 @@ def create_task_v2_router() -> APIRouter:
                 value.recognise_id,
                 value.page_content,
             )
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except DraftNotFoundError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except InvalidStateTransitionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post(
+        "/tasks/{task_id}/intelligent-detail/downgrade",
+        response_model=ProductDraft,
+    )
+    def downgrade_intelligent_detail(
+        task_id: str,
+        value: DowngradeIntelligentDetailRequest,
+        request: Request,
+    ) -> ProductDraft:
+        """将智能详情显式降级为传统图文详情，不阻断后续发布。"""
+        try:
+            return _intelligent_detail_workflow(request).downgrade(task_id, value.reason)
         except TaskNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except DraftNotFoundError as exc:

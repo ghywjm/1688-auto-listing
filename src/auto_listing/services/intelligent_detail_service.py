@@ -35,6 +35,8 @@ class IntelligentDetailPageService:
         editor_url = self._client.get_intelligent_editor_url(recognise_id=recognise_id)
 
         return IntelligentDetailPage(
+            status="initialized",
+            render_mode="intelligent",
             recognise_id=recognise_id,
             page_id=None,
             page_content=None,
@@ -66,6 +68,8 @@ class IntelligentDetailPageService:
         )
 
         return IntelligentDetailPage(
+            status="initialized",
+            render_mode="intelligent",
             recognise_id=recognise_id,
             page_id=page_id,
             page_content=None,
@@ -91,6 +95,13 @@ class IntelligentDetailPageService:
         Returns:
             更新后的智能详情页对象
         """
+        if (
+            draft.intelligent_detail is not None
+            and draft.intelligent_detail.recognise_id
+            and draft.intelligent_detail.recognise_id != recognise_id
+        ):
+            raise ValueError("recognise_id 与当前任务初始化结果不一致")
+
         if draft.intelligent_detail is None:
             intelligent_detail = IntelligentDetailPage()
         else:
@@ -99,6 +110,10 @@ class IntelligentDetailPageService:
         intelligent_detail.page_id = page_id
         intelligent_detail.recognise_id = recognise_id
         intelligent_detail.page_content = page_content
+        intelligent_detail.status = "completed"
+        intelligent_detail.render_mode = "intelligent"
+        intelligent_detail.downgrade_reason = None
+        intelligent_detail.downgraded_at = None
         intelligent_detail.last_updated = datetime.now(UTC)
 
         return intelligent_detail

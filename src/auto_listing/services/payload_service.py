@@ -73,7 +73,12 @@ def _build_description(
     url_mapping: Mapping[str, str],
 ) -> dict[str, object]:
     """构造商品详情页内容：优先使用智能详情页HTML，否则使用详情图。"""
-    if draft.intelligent_detail and draft.intelligent_detail.page_content:
+    if (
+        draft.intelligent_detail
+        and draft.intelligent_detail.status == "completed"
+        and draft.intelligent_detail.render_mode == "intelligent"
+        and draft.intelligent_detail.page_content
+    ):
         # 使用智能详情页的HTML内容
         return {
             "detailList": [

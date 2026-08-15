@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
 
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import BaseModel, Field, JsonValue, model_validator
 
 from auto_listing.domain.marketplace import SchemaOption
 from auto_listing.domain.operations import QuantityPriceRange
@@ -132,11 +132,22 @@ class DraftImageReview(BaseModel):
 class IntelligentDetailPage(BaseModel):
     """保存智能详情页的元数据和编辑器返回的HTML内容。"""
 
+    status: str = "pending"
+    render_mode: str = "intelligent"
     recognise_id: str | None = None
     page_id: str | None = None
     page_content: str | None = None
     editor_url: str | None = None
     last_updated: datetime | None = None
+    downgrade_reason: str | None = None
+    downgraded_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def infer_legacy_completed_status(self) -> "IntelligentDetailPage":
+        """兼容旧草稿：已有 HTML 但没有状态字段时视为已完成。"""
+        if self.page_content and self.status == "pending":
+            self.status = "completed"
+        return self
 
 
 class ProductDraft(BaseModel):

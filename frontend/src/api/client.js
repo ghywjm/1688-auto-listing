@@ -164,6 +164,12 @@ const API = {
     });
   },
 
+  downgradeIntelligentDetail(taskId, reason) {
+    return apiRequest('POST', `/api/v2/tasks/${taskId}/intelligent-detail/downgrade`, {
+      body: { reason },
+    });
+  },
+
   // ========== 图片优化 ==========
 
   // 提交图片优化请求

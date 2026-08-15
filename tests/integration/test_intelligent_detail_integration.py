@@ -1,7 +1,7 @@
 """测试智能详情页功能是否完美融入草稿组装和发布流程。"""
 
 import pytest
-from unittest.mock import Mock, MagicMock
+from unittest.mock import Mock
 from datetime import UTC, datetime
 
 from auto_listing.domain.draft import ProductDraft, IntelligentDetailPage, DraftCategory, DraftImages
@@ -210,6 +210,65 @@ class TestIntelligentDetailIntegration:
         # 验证包含详情图的URL
         assert "O1CN01ghi789" in detail_list[0]["content"]
         assert "O1CN01jkl012" in detail_list[0]["content"]
+
+    def test_downgrade_is_persisted_and_payload_uses_detail_images(
+        self,
+        mock_alibaba_client,
+        mock_task_repository,
+        mock_draft_repository,
+        sample_draft,
+    ):
+        """保存失败或主动跳过后保留原因，并明确使用传统详情图。"""
+        sample_draft.intelligent_detail = IntelligentDetailPage(
+            recognise_id="RECOG-123456",
+            page_content="<p>尚未确认的内容</p>",
+        )
+        mock_draft_repository.load.return_value = sample_draft
+        mock_draft_repository.save.side_effect = lambda draft, expected_revision: draft
+        workflow = IntelligentDetailWorkflow(
+            mock_task_repository,
+            mock_draft_repository,
+            IntelligentDetailPageService(mock_alibaba_client),
+        )
+
+        updated = workflow.downgrade("JOB-2026-0801-TEST", "编辑器保存失败")
+
+        assert updated.intelligent_detail.status == "downgraded"
+        assert updated.intelligent_detail.render_mode == "traditional_images"
+        assert updated.intelligent_detail.downgrade_reason == "编辑器保存失败"
+        assert updated.intelligent_detail.downgraded_at is not None
+        description = _build_description(
+            updated,
+            {
+                "detail1.jpg": "img/ibank/detail1.jpg",
+                "detail2.jpg": "img/ibank/detail2.jpg",
+            },
+        )
+        assert description["detailList"][0]["title"] == "图文详情"
+
+    def test_initialize_failure_records_downgrade_before_raising(
+        self,
+        mock_alibaba_client,
+        mock_task_repository,
+        mock_draft_repository,
+        sample_draft,
+    ):
+        """1688 初始化失败时不丢失降级审计信息。"""
+        mock_alibaba_client.generate_recognise_id.side_effect = RuntimeError("1688 unavailable")
+        mock_draft_repository.load.return_value = sample_draft
+        mock_draft_repository.save.side_effect = lambda draft, expected_revision: draft
+        workflow = IntelligentDetailWorkflow(
+            mock_task_repository,
+            mock_draft_repository,
+            IntelligentDetailPageService(mock_alibaba_client),
+        )
+
+        with pytest.raises(RuntimeError, match="1688 unavailable"):
+            workflow.initialize_for_new_product("JOB-2026-0801-TEST")
+
+        saved = mock_draft_repository.save.call_args.args[0]
+        assert saved.intelligent_detail.status == "downgraded"
+        assert "初始化失败" in saved.intelligent_detail.downgrade_reason
 
     def test_intelligent_detail_persists_through_draft_revisions(
         self,

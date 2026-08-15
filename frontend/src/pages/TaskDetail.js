@@ -33,8 +33,11 @@ function createTaskDetailApp() {
       const assembling = ref(false);
       const intelligentDetailDialog = ref(false);
       const intelligentDetailLoading = ref(false);
+      const intelligentDetailDowngrading = ref(false);
       const editorUrl = ref(null);
       const editorWindow = ref(null);
+      const editorOrigin = ref(null);
+      const expectedRecogniseId = ref(null);
 
       // SPA 使用路由参数；查询参数仅作为旧链接兼容回退。
       const taskId = window.__APP_ROUTER__.currentRoute.value.params.taskId
@@ -57,6 +60,7 @@ function createTaskDetailApp() {
       });
 
       const canAssemble = computed(() => task.value?.state === 'RESULTS_READY');
+      const canEditIntelligentDetail = computed(() => task.value?.state === 'DRAFT_READY');
 
       // 加载任务详情
       async function loadTask() {
@@ -207,6 +211,8 @@ function createTaskDetailApp() {
         try {
           const result = await window.API.initIntelligentDetail(taskId);
           editorUrl.value = result.editor_url;
+          editorOrigin.value = new URL(result.editor_url).origin;
+          expectedRecogniseId.value = result.recognise_id;
           intelligentDetailDialog.value = true;
 
           // 在新窗口打开编辑器
@@ -214,7 +220,8 @@ function createTaskDetailApp() {
 
           ElementPlus.ElMessage.success('已打开编辑器，编辑完成后请点击"保存并提交"');
         } catch (err) {
-          ElementPlus.ElMessage.error('初始化失败: ' + err.message);
+          await downgradeIntelligentDetail(`初始化失败: ${err.message}`, false);
+          ElementPlus.ElMessage.warning('智能详情页初始化失败，已降级使用传统图文详情');
         } finally {
           intelligentDetailLoading.value = false;
         }
@@ -222,10 +229,12 @@ function createTaskDetailApp() {
 
       // 监听编辑器 PostMessage（从 1688 编辑器返回 HTML）
       function handleEditorMessage(event) {
-        // 这里接收来自 1688 编辑器的 PostMessage
-        if (event.data && event.data.type === 'intelligent-detail-content') {
-          submitIntelligentDetail(event.data.pageId, event.data.recogniseId, event.data.content);
-        }
+        if (!editorWindow.value || event.source !== editorWindow.value) return;
+        if (!editorOrigin.value || event.origin !== editorOrigin.value) return;
+        if (!event.data || event.data.type !== 'intelligent-detail-content') return;
+        if (event.data.recogniseId !== expectedRecogniseId.value) return;
+        if (!event.data.pageId || !event.data.content) return;
+        submitIntelligentDetail(event.data.pageId, event.data.recogniseId, event.data.content);
       }
 
       // 手动提交智能详情页内容
@@ -244,8 +253,34 @@ function createTaskDetailApp() {
           }
           await loadTask();
         } catch (err) {
-          ElementPlus.ElMessage.error('保存失败: ' + err.message);
+          await downgradeIntelligentDetail(`保存失败: ${err.message}`, false);
+          ElementPlus.ElMessage.warning('智能详情页保存失败，已降级使用传统图文详情');
         }
+      }
+
+      async function downgradeIntelligentDetail(reason = '运营人员主动跳过', notify = true) {
+        intelligentDetailDowngrading.value = true;
+        try {
+          await window.API.downgradeIntelligentDetail(taskId, reason);
+          closeIntelligentDetail();
+          await loadTask();
+          if (notify) ElementPlus.ElMessage.success('已改用传统图文详情，不影响正常发布');
+        } catch (err) {
+          ElementPlus.ElMessage.error(`记录降级失败：${err.message}`);
+        } finally {
+          intelligentDetailDowngrading.value = false;
+        }
+      }
+
+      async function confirmDowngrade() {
+        try {
+          await ElementPlus.ElMessageBox.confirm(
+            '将跳过智能详情页并使用现有详情图，仍可继续准备和发布商品。',
+            '确认降级',
+            { type: 'warning', confirmButtonText: '使用传统图文详情' },
+          );
+          await downgradeIntelligentDetail();
+        } catch (_) {}
       }
 
       // 关闭弹窗
@@ -283,6 +318,7 @@ function createTaskDetailApp() {
         currentStep,
         isRunning,
         canAssemble,
+        canEditIntelligentDetail,
         workflows,
         workflowStatusType,
         workflowAction,
@@ -298,9 +334,11 @@ function createTaskDetailApp() {
         formatDateTime: window.formatDateTime,
         intelligentDetailDialog,
         intelligentDetailLoading,
+        intelligentDetailDowngrading,
         editorUrl,
         openIntelligentDetail,
         closeIntelligentDetail,
+        confirmDowngrade,
         goToTasks,
       };
     },
@@ -460,24 +498,41 @@ function createTaskDetailApp() {
 
                 <!-- 智能详情页 -->
                 <div class="subhead">智能详情页</div>
-                <div style="display:flex;align-items:center;gap:16px">
-                  <div v-if="task.draft.intelligent_detail?.page_content">
+                <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">
+                  <div v-if="task.draft.intelligent_detail?.status === 'completed' && task.draft.intelligent_detail?.page_content">
                     <el-tag type="success" effect="plain">已配置</el-tag>
                     <span style="margin-left:8px;color:var(--fg-muted)">
                       更新时间: {{ formatDateTime(task.draft.intelligent_detail.last_updated) }}
                     </span>
                   </div>
+                  <div v-else-if="task.draft.intelligent_detail?.status === 'downgraded'">
+                    <el-tag type="warning" effect="plain">已降级</el-tag>
+                    <span style="margin-left:8px;color:var(--fg-muted)">
+                      使用传统图文详情 · {{ task.draft.intelligent_detail.downgrade_reason }} ·
+                      {{ formatDateTime(task.draft.intelligent_detail.downgraded_at) }}
+                    </span>
+                  </div>
                   <div v-else>
                     <el-tag type="info" effect="plain">未配置</el-tag>
-                    <span style="margin-left:8px;color:var(--fg-muted)">将使用传统图文详情</span>
+                    <span style="margin-left:8px;color:var(--fg-muted)">可配置智能详情，也可使用传统图文详情</span>
                   </div>
                   <el-button
                     size="small"
                     type="primary"
                     @click="openIntelligentDetail"
                     :loading="intelligentDetailLoading"
+                    :disabled="!canEditIntelligentDetail || intelligentDetailDowngrading"
                   >
                     {{ task.draft.intelligent_detail?.page_content ? '重新编辑' : '配置智能详情页' }}
+                  </el-button>
+                  <el-button
+                    v-if="task.draft.intelligent_detail?.status !== 'downgraded'"
+                    size="small"
+                    @click="confirmDowngrade"
+                    :loading="intelligentDetailDowngrading"
+                    :disabled="!canEditIntelligentDetail || intelligentDetailLoading"
+                  >
+                    跳过，使用传统图文详情
                   </el-button>
                 </div>
               </el-card>

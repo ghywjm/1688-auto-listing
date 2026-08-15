@@ -410,3 +410,7 @@ class IntelligentDetailGateway(Protocol):
             编辑器URL字符串
         """
         ...
+
+    def get_product_detail_extendinfo(self, product_id: int) -> dict[str, str]:
+        """查询已发布商品绑定的 pageId 和 recogniseId。"""
+        ...
