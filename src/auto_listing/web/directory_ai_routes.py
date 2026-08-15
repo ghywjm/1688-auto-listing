@@ -31,6 +31,14 @@ class DirectoryAiWorkflowProtocol(Protocol):
         """从目录提交图片任务。"""
         ...
 
+    def retry_title(
+        self,
+        task_id: str,
+        failed: RemoteRunResult,
+    ) -> RemoteRunResult:
+        """从已锁定目录输入安全重提失败的标题执行。"""
+        ...
+
     def submit_attributes(
         self,
         task_id: str,

@@ -8,7 +8,11 @@ from typing import Protocol
 from pydantic import BaseModel, Field
 
 from auto_listing.application.ports import TaskRepository
-from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
+from auto_listing.domain.ai_workflows import (
+    RemoteRunResult,
+    RemoteRunStatus,
+    is_retryable_remote_failure,
+)
 from auto_listing.domain.errors import (
     ExternalConfigurationError,
     WorkflowExecutionLimitError,
@@ -36,6 +40,18 @@ class AttributeWorkflowRefreshProtocol(Protocol):
 
     def refresh(self, job_id: str) -> RemoteRunResult:
         """查询属性工作流状态。"""
+        ...
+
+
+class TitleWorkflowRetryProtocol(Protocol):
+    """声明目录标题失败后重建输入并重提的能力。"""
+
+    def retry_title(
+        self,
+        task_id: str,
+        failed: RemoteRunResult,
+    ) -> RemoteRunResult:
+        """为指定失败标题执行创建一次安全重提。"""
         ...
 
 
@@ -69,11 +85,14 @@ class WorkflowProgressService:
         task_repository: TaskRepository,
         ai_workflow: AiWorkflowRefreshProtocol,
         attribute_ai_workflow: AttributeWorkflowRefreshProtocol,
+        *,
+        title_retry: TitleWorkflowRetryProtocol | None = None,
     ) -> None:
         """保存任务仓储与三路查询依赖。"""
         self.task_repository = task_repository
         self.ai_workflow = ai_workflow
         self.attribute_ai_workflow = attribute_ai_workflow
+        self.title_retry = title_retry
 
     def refresh(self, task_id: str) -> WorkflowProgressReport:
         """查询每一路，三路完成则就绪，任意一路终态失败则停止任务。"""
@@ -102,7 +121,14 @@ class WorkflowProgressService:
         pending_submissions: dict[str, str] = {}
         for branch, refresher in refreshers.items():
             try:
-                results[branch] = refresher(task_id)
+                result = refresher(task_id)
+                if (
+                    branch == "title"
+                    and self.title_retry is not None
+                    and is_retryable_remote_failure(result)
+                ):
+                    result = self.title_retry.retry_title(task_id, result)
+                results[branch] = result
             except WorkflowNotSubmittedError as exc:
                 refresh_errors[branch] = str(exc)
                 pending_submissions[branch] = str(exc)

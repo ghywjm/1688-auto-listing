@@ -56,6 +56,22 @@ class FakeAttributeWorkflow:
         return self.result
 
 
+class FakeTitleRetry:
+    """记录目录标题重试并返回预置的新执行。"""
+
+    def __init__(self, result: RemoteRunResult) -> None:
+        self.result = result
+        self.calls: list[tuple[str, str]] = []
+
+    def retry_title(
+        self,
+        task_id: str,
+        failed: RemoteRunResult,
+    ) -> RemoteRunResult:
+        self.calls.append((task_id, failed.remote_id))
+        return self.result
+
+
 def _repository(tmp_path: Path) -> SQLiteTaskRepository:
     """创建已进入上下文就绪状态的真实任务仓储。"""
     repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
@@ -86,6 +102,58 @@ def test_any_terminal_branch_failure_stops_the_whole_task(tmp_path: Path) -> Non
     assert report.task_state is TaskState.WORKFLOW_FAILED
     assert ai.calls == ["title", "images"]
     assert attributes.calls == 1
+
+
+def test_retryable_title_failure_uses_directory_retry_coordinator(
+    tmp_path: Path,
+) -> None:
+    """标题临时失败必须先回到目录层重建输入，再继续显示运行中。"""
+    repository = _repository(tmp_path)
+    ai = FakeAiWorkflow(
+        _result("title", RemoteRunStatus.FAILED, "模型调度暂时失败"),
+        _result("images", RemoteRunStatus.RUNNING),
+    )
+    attributes = FakeAttributeWorkflow(
+        _result("attributes", RemoteRunStatus.RUNNING)
+    )
+    retry = FakeTitleRetry(_result("title-retry", RemoteRunStatus.QUEUED))
+
+    report = WorkflowProgressService(
+        repository,
+        ai,
+        attributes,
+        title_retry=retry,
+    ).refresh("TASK-1")
+
+    assert retry.calls == [("TASK-1", "title-remote")]
+    assert report.workflows["title"].remote_id == "title-retry-remote"
+    assert report.task_state is TaskState.WORKFLOWS_RUNNING
+    assert repository.load("TASK-1").last_error is None
+
+
+def test_deterministic_title_failure_does_not_call_retry_coordinator(
+    tmp_path: Path,
+) -> None:
+    """额度类标题失败需要人工处理，不能进入目录自动重试。"""
+    repository = _repository(tmp_path)
+    ai = FakeAiWorkflow(
+        _result("title", RemoteRunStatus.FAILED, "AllocationQuota.FreeTierOnly"),
+        _result("images", RemoteRunStatus.RUNNING),
+    )
+    attributes = FakeAttributeWorkflow(
+        _result("attributes", RemoteRunStatus.RUNNING)
+    )
+    retry = FakeTitleRetry(_result("title-retry", RemoteRunStatus.QUEUED))
+
+    report = WorkflowProgressService(
+        repository,
+        ai,
+        attributes,
+        title_retry=retry,
+    ).refresh("TASK-1")
+
+    assert retry.calls == []
+    assert report.task_state is TaskState.WORKFLOW_FAILED
 
 
 def test_all_completed_branches_advance_to_results_ready(tmp_path: Path) -> None:

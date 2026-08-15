@@ -77,7 +77,12 @@ def create_app(
     app.state.ai_workflow = ai_workflow
     app.state.attribute_ai_workflow = attribute_ai_workflow
     app.state.workflow_progress_service = (
-        WorkflowProgressService(task_repository, ai_workflow, attribute_ai_workflow)
+        WorkflowProgressService(
+            task_repository,
+            ai_workflow,
+            attribute_ai_workflow,
+            title_retry=directory_ai_workflow,
+        )
         if ai_workflow is not None and attribute_ai_workflow is not None
         else None
     )
