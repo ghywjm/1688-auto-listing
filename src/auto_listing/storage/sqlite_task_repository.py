@@ -11,6 +11,7 @@ from pathlib import Path
 from auto_listing.domain.errors import (
     RevisionConflictError,
     TaskAlreadyExistsError,
+    TaskDeletionNotAllowedError,
     TaskNotFoundError,
 )
 from auto_listing.domain.identifiers import validate_task_id
@@ -20,6 +21,7 @@ from auto_listing.domain.task import (
     TaskState,
     TaskStateEvent,
     create_listing_task,
+    manual_task_delete_block_reason,
     transition_task_state,
 )
 
@@ -282,6 +284,40 @@ class SQLiteTaskRepository:
                     ),
                 )
         return cursor.rowcount == 1
+
+    def delete_manual(self, task_id: str, *, expected_revision: int) -> ListingTask:
+        """按 revision 和允许状态原子删除任务，事件由外键级联清理。"""
+        self._validate_task_id(task_id)
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM listing_tasks WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+            if row is None:
+                raise TaskNotFoundError(f"任务 {task_id} 不存在")
+            current = self._task_from_row(row)
+            if current.revision != expected_revision:
+                raise RevisionConflictError(
+                    f"任务 revision 已变化：期望 {expected_revision}，实际 {current.revision}"
+                )
+            block_reason = manual_task_delete_block_reason(current.state)
+            if block_reason is not None:
+                raise TaskDeletionNotAllowedError(f"{block_reason}（{current.state.value}）")
+            cursor = connection.execute(
+                "DELETE FROM listing_tasks WHERE task_id = ? AND revision = ? AND state = ?",
+                (task_id, expected_revision, current.state.value),
+            )
+            if cursor.rowcount != 1:
+                raise RevisionConflictError("任务在删除期间发生变化")
+            connection.commit()
+            return current
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
 
     def _initialize(self) -> None:
         """幂等创建 schema v1，并启用外键和 WAL。"""

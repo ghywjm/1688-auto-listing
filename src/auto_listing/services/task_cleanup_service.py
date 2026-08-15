@@ -6,7 +6,8 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
 
-from auto_listing.application.ports import ExpiredTaskRepository, TaskArtifactCleaner
+from auto_listing.application.ports import TaskArtifactCleaner, TaskRepository
+from auto_listing.domain.task import ListingTask
 
 
 class TaskCleanupReport(BaseModel):
@@ -25,7 +26,7 @@ class TaskCleanupService:
 
     def __init__(
         self,
-        task_repository: ExpiredTaskRepository,
+        task_repository: TaskRepository,
         artifact_repository: TaskArtifactCleaner,
     ) -> None:
         """保存结构化任务仓储和文件产物仓储。"""
@@ -59,3 +60,12 @@ class TaskCleanupService:
             except Exception as exc:
                 report.artifact_errors[task.task_id] = str(exc)
         return report
+
+    def delete_manual(self, task_id: str, *, expected_revision: int) -> ListingTask:
+        """删除已确认的静止未发布任务，并幂等清理其本地产物。"""
+        deleted = self.task_repository.delete_manual(
+            task_id,
+            expected_revision=expected_revision,
+        )
+        self.artifact_repository.delete_task_artifacts(task_id)
+        return deleted

@@ -26,6 +26,39 @@ class TaskState(StrEnum):
     PUBLISH_UNKNOWN = "PUBLISH_UNKNOWN"
 
 
+MANUAL_TASK_DELETION_STATES = frozenset(
+    {
+        TaskState.CREATED,
+        TaskState.DRAFT_READY,
+        TaskState.READY_FOR_PUBLISH,
+        TaskState.PUBLISH_REJECTED,
+    }
+)
+
+RUNNING_TASK_STATES = frozenset(
+    {
+        TaskState.CONTEXT_READY,
+        TaskState.WORKFLOWS_RUNNING,
+        TaskState.RESULTS_READY,
+        TaskState.ASSET_PREPARING,
+        TaskState.PUBLISHING,
+    }
+)
+
+
+def manual_task_delete_block_reason(state: TaskState) -> str | None:
+    """返回任务不能手动删除的服务端原因；可删除时返回空值。"""
+    if state in MANUAL_TASK_DELETION_STATES:
+        return None
+    if state in RUNNING_TASK_STATES:
+        return "任务运行中，禁止删除"
+    if state is TaskState.PUBLISH_UNKNOWN:
+        return "发布结果未知，必须先人工核查"
+    if state is TaskState.PUBLISHED:
+        return "已发布任务禁止删除，本地删除不会删除 1688 商品"
+    return f"任务状态 {state.value} 不允许删除"
+
+
 TASK_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
     TaskState.CREATED: frozenset({TaskState.CONTEXT_READY}),
     TaskState.CONTEXT_READY: frozenset({TaskState.WORKFLOWS_RUNNING}),

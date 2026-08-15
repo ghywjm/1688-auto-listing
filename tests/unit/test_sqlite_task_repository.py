@@ -8,6 +8,8 @@ import pytest
 from auto_listing.domain.errors import (
     InvalidJobIdError,
     RevisionConflictError,
+    TaskDeletionNotAllowedError,
+    TaskNotFoundError,
 )
 from auto_listing.domain.task import TaskState, transition_task_state
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
@@ -115,3 +117,88 @@ def test_sqlite_task_repository_paginates_with_stable_newest_first_order(
     assert total == 3
     assert [task.task_id for task in first] == ["TASK-C", "TASK-A"]
     assert [task.task_id for task in second] == ["TASK-B"]
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        TaskState.CREATED,
+        TaskState.DRAFT_READY,
+        TaskState.READY_FOR_PUBLISH,
+        TaskState.PUBLISH_REJECTED,
+    ],
+)
+def test_sqlite_task_repository_manually_deletes_only_quiescent_unpublished_states(
+    tmp_path: Path,
+    state: TaskState,
+) -> None:
+    """手动删除必须原子删除允许状态的任务及其审计事件。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    task = repository.create("TASK-DELETE")
+    with repository._connect() as connection:
+        connection.execute(
+            "UPDATE listing_tasks SET state = ? WHERE task_id = ?",
+            (state.value, task.task_id),
+        )
+        connection.commit()
+
+    deleted = repository.delete_manual(task.task_id, expected_revision=task.revision)
+
+    assert deleted.state is state
+    with pytest.raises(TaskNotFoundError):
+        repository.load(task.task_id)
+    with repository._connect() as connection:
+        event_count = connection.execute(
+            "SELECT COUNT(*) FROM task_state_events WHERE task_id = ?",
+            (task.task_id,),
+        ).fetchone()[0]
+    assert event_count == 0
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        TaskState.CONTEXT_READY,
+        TaskState.WORKFLOWS_RUNNING,
+        TaskState.RESULTS_READY,
+        TaskState.ASSET_PREPARING,
+        TaskState.PUBLISHING,
+        TaskState.PUBLISH_UNKNOWN,
+        TaskState.PUBLISHED,
+    ],
+)
+def test_sqlite_task_repository_rejects_manual_delete_for_protected_states(
+    tmp_path: Path,
+    state: TaskState,
+) -> None:
+    """运行中、发布未知和已发布状态必须在仓储层阻断删除。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    task = repository.create("TASK-PROTECTED")
+    with repository._connect() as connection:
+        connection.execute(
+            "UPDATE listing_tasks SET state = ? WHERE task_id = ?",
+            (state.value, task.task_id),
+        )
+        connection.commit()
+
+    with pytest.raises(TaskDeletionNotAllowedError, match=state.value):
+        repository.delete_manual(task.task_id, expected_revision=task.revision)
+
+    assert repository.load(task.task_id).state is state
+
+
+def test_sqlite_task_repository_rejects_stale_manual_delete_revision(tmp_path: Path) -> None:
+    """确认删除后任务若已变化，旧 revision 不得删除新事实。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    task = repository.create("TASK-CHANGED")
+    with repository._connect() as connection:
+        connection.execute(
+            "UPDATE listing_tasks SET revision = 1 WHERE task_id = ?",
+            (task.task_id,),
+        )
+        connection.commit()
+
+    with pytest.raises(RevisionConflictError, match="期望 0，实际 1"):
+        repository.delete_manual(task.task_id, expected_revision=task.revision)
+
+    assert repository.load(task.task_id).revision == 1

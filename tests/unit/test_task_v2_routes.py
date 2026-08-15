@@ -433,6 +433,72 @@ def test_v2_cleanup_requires_explicit_confirmation_for_deletion(tmp_path: Path) 
     assert response.status_code == 422
 
 
+def test_v2_task_list_exposes_server_delete_policy(tmp_path: Path) -> None:
+    """列表必须由服务端返回可删除事实，避免前端复制安全规则。"""
+    client = _client(tmp_path)
+    client.post("/api/v2/tasks", json={"task_id": "TASK-CREATED"})
+    client.post("/api/v2/tasks", json={"task_id": "TASK-RUNNING"})
+    repository = client.app.state.task_repository
+    running = repository.load("TASK-RUNNING")
+    repository.save(
+        running.model_copy(update={"state": TaskState.CONTEXT_READY}),
+        expected_revision=running.revision,
+    )
+
+    items = {item["task_id"]: item for item in client.get("/api/v2/tasks").json()["items"]}
+
+    assert items["TASK-CREATED"]["can_delete"] is True
+    assert items["TASK-CREATED"]["delete_block_reason"] is None
+    assert items["TASK-RUNNING"]["can_delete"] is False
+    assert "运行中" in items["TASK-RUNNING"]["delete_block_reason"]
+
+
+def test_v2_manually_deletes_confirmed_task_and_artifacts(tmp_path: Path) -> None:
+    """确认值和 revision 正确时删除任务、事件及本地产物。"""
+    client = _client(tmp_path)
+    created = client.post("/api/v2/tasks", json={"task_id": "TASK-DELETE"}).json()
+    artifacts = client.app.state.task_cleanup_service.artifact_repository
+    artifacts.write_json("TASK-DELETE", "draft.json", {"ok": True})
+
+    response = client.request(
+        "DELETE",
+        "/api/v2/tasks/TASK-DELETE",
+        json={"confirmation": "TASK-DELETE", "expected_revision": created["revision"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"deleted_task_id": "TASK-DELETE"}
+    assert client.get("/api/v2/tasks/TASK-DELETE").status_code == 404
+    assert (tmp_path / "TASK-DELETE").exists() is False
+
+
+def test_v2_manual_delete_rejects_wrong_confirmation_and_protected_state(tmp_path: Path) -> None:
+    """确认词错误或任务已经运行时均不得删除。"""
+    client = _client(tmp_path)
+    created = client.post("/api/v2/tasks", json={"task_id": "TASK-SAFE"}).json()
+
+    wrong_confirmation = client.request(
+        "DELETE",
+        "/api/v2/tasks/TASK-SAFE",
+        json={"confirmation": "WRONG", "expected_revision": created["revision"]},
+    )
+    repository = client.app.state.task_repository
+    task = repository.load("TASK-SAFE")
+    running = repository.save(
+        task.model_copy(update={"state": TaskState.CONTEXT_READY}),
+        expected_revision=task.revision,
+    )
+    protected = client.request(
+        "DELETE",
+        "/api/v2/tasks/TASK-SAFE",
+        json={"confirmation": "TASK-SAFE", "expected_revision": running.revision},
+    )
+
+    assert wrong_confirmation.status_code == 422
+    assert protected.status_code == 409
+    assert "运行中" in protected.json()["detail"]
+
+
 def test_v2_attribute_workflow_endpoint_builds_draft_without_edit_wait(
     tmp_path: Path,
 ) -> None:

@@ -344,6 +344,10 @@ class TaskRepository(ExpiredTaskRepository, Protocol):
         """按更新时间倒序分页读取任务，并返回筛选后的总数。"""
         ...
 
+    def delete_manual(self, task_id: str, *, expected_revision: int) -> ListingTask:
+        """按 revision 和服务端状态规则原子删除单个任务。"""
+        ...
+
 
 class ListingMapper(Protocol):
     """声明平台无关草稿到 1688 发布参数的可替换映射端口。"""

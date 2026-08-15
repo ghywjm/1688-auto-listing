@@ -31,6 +31,10 @@ class TaskAlreadyExistsError(AutoListingError):
     """表示新流水线中已经存在相同任务标识。"""
 
 
+class TaskDeletionNotAllowedError(AutoListingError):
+    """表示任务当前状态受保护，不允许手动删除。"""
+
+
 class AlibabaApiError(AutoListingError):
     """表示 1688 开放平台返回了明确的接口或业务失败。"""
 

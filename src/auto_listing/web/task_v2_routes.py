@@ -18,7 +18,9 @@ from auto_listing.domain.errors import (
     ExternalWorkflowError,
     InvalidJobIdError,
     InvalidStateTransitionError,
+    RevisionConflictError,
     TaskAlreadyExistsError,
+    TaskDeletionNotAllowedError,
     TaskNotFoundError,
     PayloadValidationError,
     PublishPreconditionError,
@@ -29,7 +31,12 @@ from auto_listing.domain.errors import (
 )
 from auto_listing.domain.draft import IntelligentDetailPage, ProductDraft
 from auto_listing.domain.payload import PayloadValidationIssue, PublishPayload
-from auto_listing.domain.task import ListingTask, TaskState, TaskStateEvent
+from auto_listing.domain.task import (
+    ListingTask,
+    TaskState,
+    TaskStateEvent,
+    manual_task_delete_block_reason,
+)
 from auto_listing.domain.workflow_attempts import WorkflowBranch
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.application.contracts import AttributeWorkflowInputV1
@@ -239,6 +246,8 @@ class TaskListItem(BaseModel):
     last_error: str | None
     album_name: str | None
     workflows: dict[str, WorkflowExecutionSummary]
+    can_delete: bool
+    delete_block_reason: str | None
 
 
 class TaskListResponse(BaseModel):
@@ -264,6 +273,19 @@ class CleanupRequest(BaseModel):
         if not self.dry_run and self.confirmation != DELETE_CONFIRMATION:
             raise ValueError(f"实际清理必须提供 confirmation={DELETE_CONFIRMATION}")
         return self
+
+
+class DeleteTaskRequest(BaseModel):
+    """声明手动删除所需的精确任务确认值和列表 revision。"""
+
+    confirmation: str = Field(min_length=1, max_length=200)
+    expected_revision: int = Field(ge=0)
+
+
+class DeleteTaskResponse(BaseModel):
+    """返回已经完成本地删除的任务 ID。"""
+
+    deleted_task_id: str
 
 
 class PublishTaskRequest(BaseModel):
@@ -417,6 +439,7 @@ def _task_list_item(
     budget: WorkflowExecutionBudget | None,
 ) -> TaskListItem:
     """把任务聚合转换成列表与详情共享的序列化字段。"""
+    block_reason = manual_task_delete_block_reason(task.state)
     return TaskListItem(
         task_id=task.task_id,
         state=task.state.value,
@@ -429,6 +452,8 @@ def _task_list_item(
         last_error=task.last_error,
         album_name=task.album_name,
         workflows=_workflow_summaries(task.task_id, budget),
+        can_delete=block_reason is None,
+        delete_block_reason=block_reason,
     )
 
 
@@ -550,6 +575,28 @@ def create_task_v2_router() -> APIRouter:
             workflows=_workflow_summaries(task.task_id, _execution_budget(request)),
             draft=draft,
         )
+
+    @router.delete("/tasks/{task_id}", response_model=DeleteTaskResponse)
+    def delete_task(
+        task_id: str,
+        value: DeleteTaskRequest,
+        request: Request,
+    ) -> DeleteTaskResponse:
+        """二次确认后删除静止未发布任务及其本地产物。"""
+        if value.confirmation != task_id:
+            raise HTTPException(status_code=422, detail="请输入完整任务 ID 以确认删除")
+        try:
+            _cleanup_service(request).delete_manual(
+                task_id,
+                expected_revision=value.expected_revision,
+            )
+        except InvalidJobIdError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (RevisionConflictError, TaskDeletionNotAllowedError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return DeleteTaskResponse(deleted_task_id=task_id)
 
     @router.get("/tasks/{task_id}/events", response_model=list[TaskStateEvent])
     def list_task_events(task_id: str, request: Request) -> list[TaskStateEvent]:
