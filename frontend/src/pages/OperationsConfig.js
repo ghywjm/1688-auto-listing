@@ -1,7 +1,7 @@
 // 运营配置页逻辑
 // 管理物流配置和数量报价规则
 
-const { createApp, ref, reactive, computed } = Vue;
+const { ref, watch, onMounted, onBeforeUnmount } = Vue;
 
 function createOperationsConfigApp() {
   return {
@@ -9,6 +9,11 @@ function createOperationsConfigApp() {
     setup() {
       const loading = ref(false);
       const saving = ref(false);
+      const importing = ref(false);
+      const downloading = ref(false);
+      const importInput = ref(null);
+      const dirty = ref(false);
+      const trackingChanges = ref(false);
 
       // 物流配置表格数据
       const logisticsData = ref([]);
@@ -20,21 +25,8 @@ function createOperationsConfigApp() {
       async function loadConfig() {
         loading.value = true;
         try {
-          // TODO: 从后端加载配置
-          // const config = await window.API.getOperationsConfig();
-          // logisticsData.value = config.logistics_profiles || [];
-          // pricingData.value = config.pricing_rules || [];
-
-          // 临时示例数据
-          logisticsData.value = [
-            { style_code: '贝雷帽', freight_template_name: '运费模版-气泡袋' },
-            { style_code: '黑胶贝壳帽', freight_template_name: '指导运费-纸箱' },
-          ];
-          pricingData.value = [
-            { style_code: '贝雷帽', begin_amount: 1, unit_price: 8.24 },
-            { style_code: '贝雷帽', begin_amount: 500, unit_price: 8.0 },
-            { style_code: '黑胶贝壳帽', begin_amount: 1, unit_price: 12.5 },
-          ];
+          const config = await window.API.getOperationsConfig();
+          applyConfig(config);
         } catch (error) {
           ElementPlus.ElMessage.error(`加载配置失败: ${error.message}`);
         } finally {
@@ -50,13 +42,11 @@ function createOperationsConfigApp() {
 
         saving.value = true;
         try {
-          // TODO: 保存到后端
-          // await window.API.saveOperationsConfig({
-          //   logistics_profiles: logisticsData.value,
-          //   pricing_rules: pricingData.value,
-          // });
-
-          await new Promise(resolve => setTimeout(resolve, 500));
+          const config = await window.API.updateOperationsConfig({
+            logistics_profiles: normalizedLogistics(),
+            pricing_rules: normalizedPricing(),
+          });
+          applyConfig(config);
           ElementPlus.ElMessage.success('配置已保存');
         } catch (error) {
           ElementPlus.ElMessage.error(`保存失败: ${error.message}`);
@@ -102,6 +92,11 @@ function createOperationsConfigApp() {
 
       // 校验物流配置
       function validateLogistics() {
+        if (logisticsData.value.length === 0) {
+          ElementPlus.ElMessage.error('至少需要一条物流配置');
+          return false;
+        }
+        const seen = new Set();
         for (let i = 0; i < logisticsData.value.length; i++) {
           const row = logisticsData.value[i];
           if (!row.style_code || !row.style_code.trim()) {
@@ -112,12 +107,23 @@ function createOperationsConfigApp() {
             ElementPlus.ElMessage.error(`物流配置第 ${i + 1} 行：运费模板名称不能为空`);
             return false;
           }
+          const styleCode = row.style_code.trim();
+          if (seen.has(styleCode)) {
+            ElementPlus.ElMessage.error(`物流配置第 ${i + 1} 行：款式编码重复`);
+            return false;
+          }
+          seen.add(styleCode);
         }
         return true;
       }
 
       // 校验数量报价
       function validatePricing() {
+        if (pricingData.value.length === 0) {
+          ElementPlus.ElMessage.error('至少需要一条数量报价规则');
+          return false;
+        }
+        const seen = new Set();
         for (let i = 0; i < pricingData.value.length; i++) {
           const row = pricingData.value[i];
           if (!row.style_code || !row.style_code.trim()) {
@@ -132,30 +138,107 @@ function createOperationsConfigApp() {
             ElementPlus.ElMessage.error(`数量报价第 ${i + 1} 行：单价必须大于 0`);
             return false;
           }
+          const key = `${row.style_code.trim()}::${Number(row.begin_amount)}`;
+          if (seen.has(key)) {
+            ElementPlus.ElMessage.error(`数量报价第 ${i + 1} 行：同一款式的起订量重复`);
+            return false;
+          }
+          seen.add(key);
         }
         return true;
       }
 
-      // 导出为 Excel（模拟）
-      function exportExcel() {
-        ElementPlus.ElMessage.info('Excel 导出功能待实现');
-        // TODO: 实现 Excel 导出
+      function applyConfig(config) {
+        trackingChanges.value = false;
+        logisticsData.value = (config.logistics_profiles || []).map(row => ({ ...row }));
+        pricingData.value = (config.pricing_rules || []).map(row => ({ ...row }));
+        dirty.value = false;
+        Vue.nextTick(() => { trackingChanges.value = true; });
       }
 
-      // 从 Excel 导入（模拟）
+      function normalizedLogistics() {
+        return logisticsData.value.map(row => ({
+          style_code: row.style_code.trim(),
+          freight_template_name: row.freight_template_name.trim(),
+        }));
+      }
+
+      function normalizedPricing() {
+        return pricingData.value.map(row => ({
+          style_code: row.style_code.trim(),
+          begin_amount: Number(row.begin_amount),
+          unit_price: Number(row.unit_price),
+        }));
+      }
+
+      async function exportExcel() {
+        downloading.value = true;
+        try {
+          const blob = await window.API.downloadOperationsConfig();
+          const url = URL.createObjectURL(blob);
+          const anchor = document.createElement('a');
+          anchor.href = url;
+          anchor.download = 'operations.xlsx';
+          document.body.appendChild(anchor);
+          anchor.click();
+          anchor.remove();
+          URL.revokeObjectURL(url);
+          ElementPlus.ElMessage.success('运营配置已导出');
+        } catch (error) {
+          ElementPlus.ElMessage.error(`导出失败: ${error.message}`);
+        } finally {
+          downloading.value = false;
+        }
+      }
+
       function importExcel() {
-        ElementPlus.ElMessage.info('Excel 导入功能待实现');
-        // TODO: 实现 Excel 导入
+        importInput.value?.click();
       }
 
-      // 组件挂载时加载
-      Vue.onMounted(() => {
+      async function handleImportFile(event) {
+        const input = event.target;
+        const file = input.files?.[0];
+        input.value = '';
+        if (!file) return;
+        if (!file.name.toLowerCase().endsWith('.xlsx')) {
+          ElementPlus.ElMessage.error('只支持 .xlsx 格式的运营配置文件');
+          return;
+        }
+        importing.value = true;
+        try {
+          const config = await window.API.uploadOperationsConfig(file);
+          applyConfig(config);
+          ElementPlus.ElMessage.success('Excel 已校验并导入，配置已生效');
+        } catch (error) {
+          ElementPlus.ElMessage.error(`导入失败: ${error.message}`);
+        } finally {
+          importing.value = false;
+        }
+      }
+
+      function handleBeforeUnload(event) {
+        if (!dirty.value) return;
+        event.preventDefault();
+        event.returnValue = '';
+      }
+
+      watch([logisticsData, pricingData], () => {
+        if (trackingChanges.value) dirty.value = true;
+      }, { deep: true });
+
+      onMounted(() => {
+        window.addEventListener('beforeunload', handleBeforeUnload);
         loadConfig();
       });
+      onBeforeUnmount(() => window.removeEventListener('beforeunload', handleBeforeUnload));
 
       return {
         loading,
         saving,
+        importing,
+        downloading,
+        importInput,
+        dirty,
         logisticsData,
         pricingData,
         addLogistics,
@@ -165,6 +248,7 @@ function createOperationsConfigApp() {
         saveConfig,
         exportExcel,
         importExcel,
+        handleImportFile,
       };
     },
     template: `
@@ -178,12 +262,13 @@ function createOperationsConfigApp() {
                 <div class="page-sub">管理物流配置和数量报价规则，应用于草稿组装阶段</div>
               </div>
               <div style="display:flex;gap:10px">
-                <el-button @click="exportExcel">
+                <el-button @click="exportExcel" :loading="downloading" :disabled="loading || importing">
                   <el-icon style="margin-right:5px"><Download /></el-icon>导出 Excel
                 </el-button>
-                <el-button @click="importExcel">
+                <el-button @click="importExcel" :loading="importing" :disabled="loading || saving">
                   <el-icon style="margin-right:5px"><Upload /></el-icon>导入 Excel
                 </el-button>
+                <input ref="importInput" type="file" accept=".xlsx" hidden @change="handleImportFile" />
               </div>
             </div>
 
@@ -265,9 +350,9 @@ function createOperationsConfigApp() {
               <div class="action-bar-inner">
                 <div class="action-bar-hint">
                   <el-icon><InfoFilled /></el-icon>
-                  配置修改后需保存才能生效
+                  {{ dirty ? '存在未保存修改' : '当前页面与服务器配置一致' }}
                 </div>
-                <el-button type="primary" @click="saveConfig" :loading="saving">
+                <el-button type="primary" @click="saveConfig" :loading="saving" :disabled="loading || importing || !dirty">
                   <el-icon style="margin-right:5px"><Check /></el-icon>保存配置
                 </el-button>
               </div>
