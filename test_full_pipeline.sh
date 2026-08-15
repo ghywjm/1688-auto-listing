@@ -6,7 +6,7 @@ set -euo pipefail
 
 # ==================== 配置 ====================
 BASE_URL="http://127.0.0.1:4060"
-API_KEY="147258"
+API_KEY="${AUTO_LISTING_API_KEY:?请先设置 AUTO_LISTING_API_KEY}"
 TASK_ID="TEST-$(date +%Y%m%d-%H%M%S)"
 INPUT_REF="TEST-001-images"
 # product_code 用于查询1688类目Schema，与任务ID相同即可

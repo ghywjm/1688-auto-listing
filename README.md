@@ -1,5 +1,18 @@
 # 1688 商品自动上架服务
 
+## 生产部署
+
+首版生产环境使用 Docker Compose：Nginx 提供 Vue 页面并在服务端注入 API Key，FastAPI
+只暴露在容器内网，SQLite、任务输入、任务产物和运营工作簿均挂载到宿主机。完整步骤见
+[阿里云 ECS 首版部署](docs/deployment-aliyun.md)。
+
+```bash
+cp .env.example .env
+# 填写 .env 后
+docker compose build
+docker compose up -d
+```
+
 ## 快速测试
 
 ./test_full_pipeline.sh
@@ -45,14 +58,14 @@ python -m auto_listing.app serve
   TASK_ID="TEST-TITLE-002"
 
   curl -X POST "http://127.0.0.1:4060/api/v2/tasks" \
-    -H "X-API-Key: 147258" \
+    -H "X-API-Key: $AUTO_LISTING_API_KEY" \
     -H "Content-Type: application/json" \
     -d "{\"task_id\": \"$TASK_ID\"}" | jq '.'
 
   2. 提交标题工作流
 
   curl -X POST "http://127.0.0.1:4060/api/v2/tasks/$TASK_ID/workflows/title/submit-from-directory" \
-    -H "X-API-Key: 147258" \
+    -H "X-API-Key: $AUTO_LISTING_API_KEY" \
     -H "Content-Type: application/json" \
     -d '{"input_ref": "TEST-001-images"}' | jq '.'
 
@@ -60,7 +73,7 @@ python -m auto_listing.app serve
 
   # 等待 30-60 秒后查询
   curl -X POST "http://127.0.0.1:4060/api/jobs/$TASK_ID/workflows/title/refresh" \
-    -H "X-API-Key: 147258" | jq '.'
+    -H "X-API-Key: $AUTO_LISTING_API_KEY" | jq '.'
 
   4. 查看标题结果
 
@@ -75,14 +88,14 @@ python -m auto_listing.app serve
   TASK_ID="TEST-ATTR-002"
 
   curl -X POST "http://127.0.0.1:4060/api/v2/tasks" \
-    -H "X-API-Key: 147258" \
+    -H "X-API-Key: $AUTO_LISTING_API_KEY" \
     -H "Content-Type: application/json" \
     -d "{\"task_id\": \"$TASK_ID\"}" | jq '.'
 
   2. 提交属性工作流（从目录）
 
   curl -X POST "http://127.0.0.1:4060/api/v2/tasks/$TASK_ID/workflows/attributes/submit-from-directory" \
-    -H "X-API-Key: 147258" \
+    -H "X-API-Key: $AUTO_LISTING_API_KEY" \
     -H "Content-Type: application/json" \
     -d "{
       \"input_ref\": \"TEST-001-images\",
@@ -92,7 +105,7 @@ python -m auto_listing.app serve
   3. 查询属性状态（每30秒查询一次）
 
   curl -X POST "http://127.0.0.1:4060/api/v2/tasks/$TASK_ID/workflows/attributes/refresh" \
-    -H "X-API-Key: 147258" | jq '.'
+    -H "X-API-Key: $AUTO_LISTING_API_KEY" | jq '.'
 
   4. 查看属性结果
 
@@ -104,7 +117,7 @@ python -m auto_listing.app serve
 
   # 直接重新提交（幂等操作）
   curl -X POST "http://127.0.0.1:4060/api/v2/tasks/$TASK_ID/workflows/images/submit-from-directory" \
-    -H "X-API-Key: 147258" \
+    -H "X-API-Key: $AUTO_LISTING_API_KEY" \
     -H "Content-Type: application/json" \
     -d '{"input_ref": "TEST-001-images"}' | jq '.'
 
@@ -112,7 +125,7 @@ python -m auto_listing.app serve
 
   # 每30秒查询一次
   curl -X POST "http://127.0.0.1:4060/api/jobs/$TASK_ID/workflows/images/refresh" \
-    -H "X-API-Key: 147258" | jq '.'
+    -H "X-API-Key: $AUTO_LISTING_API_KEY" | jq '.'
 
 
 
@@ -254,14 +267,12 @@ V2 草稿汇合只有在标题、图片、属性和 1688 凭证全部装配时�
 
 ## 运营 Excel
 
-`AUTO_LISTING_OPERATIONS_WORKBOOK` 指向一份固定三表工作簿：
+`AUTO_LISTING_OPERATIONS_WORKBOOK` 指向一份固定两表工作簿，前端“运营配置”页可直接维护：
 
 - `pricing_rules`：数量报价阶梯，数量递增时单价不得上升；
-- `logistics_profiles`：发货地址、运费类型和运费模板；
-- `common_defaults`：计量单位、起订量、库存扣减等通用交易值。
+- `logistics_profiles`：按款式编码匹配 1688 店铺中的运费模板名称。
 
-可复制 [运营配置模板](config/operations.template.xlsx) 为 `config/operations.xlsx` 后填写；如需
-重新生成模板，运行 `node scripts/build_operations_template.mjs`。
+生产部署挂载并持久化 `config/operations.xlsx`。工作簿必须且只能包含上述两张表。
 
 表头必须完全匹配，未知列会阻断。运营表不允许保存重量、长度、宽度或高度；这些值始终来自
 属性结果 `sku_table`，并被解释为每个 SKU 最终打包后的发货件重尺。匹配成功后会锁定工作簿

@@ -1,7 +1,6 @@
 """创建暴露 v2、核心兼容路径和外部工作流接口的 FastAPI 应用。"""
 
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 
 from auto_listing.application.ports import TaskRepository
 from auto_listing.config import DEFAULT_MAX_REQUEST_BODY_BYTES
@@ -101,15 +100,6 @@ def create_app(
     app.include_router(create_operations_config_router())
     app.include_router(create_full_pipeline_router())
     app.include_router(create_input_upload_router())
-
-    # 添加 CORS 支持，允许前端访问
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],  # 生产环境应该指定具体域名
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
 
     app.add_middleware(SecurityHeadersMiddleware)
     if api_key:

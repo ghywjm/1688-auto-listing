@@ -5,14 +5,13 @@
     python test_continue_from_workflows.py TEST-20260812-091728
 """
 
+import os
 import sys
-import time
-from pathlib import Path
 
 import httpx
 
 API_BASE = "http://localhost:4060/api/v2"
-API_KEY = "147258"
+API_KEY = os.environ.get("AUTO_LISTING_API_KEY", "").strip()
 
 
 def api_request(method: str, path: str, **kwargs):
@@ -32,6 +31,9 @@ def api_request(method: str, path: str, **kwargs):
 
 
 def main():
+    if not API_KEY:
+        print("请先设置 AUTO_LISTING_API_KEY")
+        sys.exit(2)
     if len(sys.argv) < 2:
         print("用法: python test_continue_from_workflows.py <TASK_ID>")
         print("示例: python test_continue_from_workflows.py TEST-20260812-091728")
