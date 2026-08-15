@@ -31,6 +31,7 @@ function createTaskDetailApp() {
       const refreshTimer = ref(null);
       const workflowRefreshInFlight = ref(false);
       const workflowAction = ref(null);
+      const stopping = ref(false);
       const assembling = ref(false);
       const preparingPayload = ref(false);
       const publishDialog = ref(false);
@@ -74,6 +75,9 @@ function createTaskDetailApp() {
       });
 
       const canAssemble = computed(() => task.value?.state === 'RESULTS_READY');
+      const canStop = computed(() => (
+        ['CONTEXT_READY', 'WORKFLOWS_RUNNING', 'WORKFLOW_FAILED'].includes(task.value?.state)
+      ));
       const canEditIntelligentDetail = computed(() => task.value?.state === 'DRAFT_READY');
       const canPreparePayload = computed(() => ['DRAFT_READY', 'ASSET_PREPARING'].includes(task.value?.state));
       const canPublish = computed(() => task.value?.state === 'READY_FOR_PUBLISH');
@@ -149,6 +153,27 @@ function createTaskDetailApp() {
 
       function handleVisibilityChange() {
         scheduleAutoRefresh();
+      }
+
+      async function confirmStop() {
+        try {
+          await ElementPlus.ElMessageBox.confirm(
+            '停止后后端将不再查询或重试该任务；已提交到外部平台的执行可能仍会完成，但迟到结果不会写回。',
+            '确认停止任务',
+            { type: 'warning', confirmButtonText: '停止任务' },
+          );
+          stopping.value = true;
+          await window.API.stopTask(taskId, task.value.revision);
+          stopAutoRefresh();
+          await loadTask();
+          ElementPlus.ElMessage.success('任务已停止');
+        } catch (err) {
+          if (err !== 'cancel' && err !== 'close') {
+            ElementPlus.ElMessage.error(`停止任务失败：${err.message || err}`);
+          }
+        } finally {
+          stopping.value = false;
+        }
       }
 
       // 三路执行事实直接来自 v2 任务响应。
@@ -446,6 +471,7 @@ function createTaskDetailApp() {
         currentStep,
         isRunning,
         canAssemble,
+        canStop,
         canPreparePayload,
         canPublish,
         expectedConfirmation,
@@ -454,6 +480,7 @@ function createTaskDetailApp() {
         workflows,
         workflowStatusType,
         workflowAction,
+        stopping,
         assembling,
         preparingPayload,
         publishDialog,
@@ -472,6 +499,7 @@ function createTaskDetailApp() {
         imageStats,
         videos,
         refresh,
+        confirmStop,
         formatTime: window.formatTime,
         formatDateTime: window.formatDateTime,
         intelligentDetailDialog,
@@ -511,6 +539,9 @@ function createTaskDetailApp() {
                 </el-button>
                 <el-button v-if="canPublish" type="danger" @click="openPublishDialog">
                   正式发布
+                </el-button>
+                <el-button v-if="canStop" type="warning" plain @click="confirmStop" :loading="stopping">
+                  停止任务
                 </el-button>
                 <el-button @click="refresh" :loading="loading">
                   <el-icon style="margin-right:5px"><Refresh /></el-icon>刷新

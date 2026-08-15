@@ -16,13 +16,16 @@ from auto_listing.domain.directory_workflows import (
 )
 from auto_listing.domain.errors import (
     ExternalWorkflowError,
+    TaskExecutionStoppedError,
     TaskNotFoundError,
     WorkflowExecutionLimitError,
     WorkflowInputError,
     WorkflowOutputError,
 )
+from auto_listing.domain.task import TaskState
 from auto_listing.orchestration.attribute_ai_workflow import AttributeAiWorkflow
 from auto_listing.services.task_cleanup_service import TaskCleanupService
+from auto_listing.services.task_stop_service import TaskStopService
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 
@@ -137,6 +140,28 @@ def test_refresh_attribute_does_not_recreate_deleted_task_artifacts(tmp_path: Pa
         service.refresh("TASK-1")
 
     assert (artifacts.root / "TASK-1").exists() is False
+
+
+def test_refresh_attribute_discards_late_result_after_task_is_stopped(tmp_path: Path) -> None:
+    """属性查询期间停止后，迟到结果不得改写任务产物。"""
+    gateway = FakeAttributeGateway()
+    service, artifacts = _service(tmp_path, gateway)
+    service.submit("TASK-1", _input())
+    created = service.task_repository.load("TASK-1")
+    running = service.task_repository.save(
+        created.model_copy(update={"state": TaskState.CONTEXT_READY}),
+        expected_revision=created.revision,
+    )
+    gateway.on_retrieve = lambda: TaskStopService(service.task_repository).stop(
+        "TASK-1",
+        expected_revision=running.revision,
+    )
+
+    with pytest.raises(TaskExecutionStoppedError):
+        service.refresh("TASK-1")
+
+    assert artifacts.exists("TASK-1", "attributes/status.json") is True
+    assert artifacts.read_json("TASK-1", "attributes/status.json")["status"] == "QUEUED"
 
 
 def test_submit_prepared_uses_remote_mapping_without_persisting_base64(

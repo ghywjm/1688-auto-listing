@@ -499,6 +499,48 @@ def test_v2_manual_delete_rejects_wrong_confirmation_and_protected_state(tmp_pat
     assert "运行中" in protected.json()["detail"]
 
 
+def test_v2_stop_task_is_persistent_idempotent_and_makes_task_deletable(tmp_path: Path) -> None:
+    """停止操作必须落库，重复请求不能反复增加 revision。"""
+    client = _client(tmp_path)
+    client.post("/api/v2/tasks", json={"task_id": "TASK-STOP"})
+    repository = client.app.state.task_repository
+    created = repository.load("TASK-STOP")
+    running = repository.save(
+        created.model_copy(update={"state": TaskState.CONTEXT_READY}),
+        expected_revision=created.revision,
+    )
+
+    stopped = client.post(
+        "/api/v2/tasks/TASK-STOP/stop",
+        json={"expected_revision": running.revision},
+    )
+    repeated = client.post(
+        "/api/v2/tasks/TASK-STOP/stop",
+        json={"expected_revision": running.revision},
+    )
+
+    assert stopped.status_code == 200
+    assert stopped.json()["state"] == "WORKFLOW_STOPPED"
+    assert stopped.json()["last_error"] == "用户已停止任务"
+    assert repeated.status_code == 200
+    assert repeated.json()["revision"] == stopped.json()["revision"]
+    item = client.get("/api/v2/tasks", params={"task_id": "TASK-STOP"}).json()["items"][0]
+    assert item["can_delete"] is True
+
+
+def test_v2_stop_rejects_non_workflow_state(tmp_path: Path) -> None:
+    """尚未进入三路工作流的任务不允许伪造停止终态。"""
+    client = _client(tmp_path)
+    created = client.post("/api/v2/tasks", json={"task_id": "TASK-NOT-RUNNING"}).json()
+
+    response = client.post(
+        "/api/v2/tasks/TASK-NOT-RUNNING/stop",
+        json={"expected_revision": created["revision"]},
+    )
+
+    assert response.status_code == 409
+
+
 def test_v2_attribute_workflow_endpoint_builds_draft_without_edit_wait(
     tmp_path: Path,
 ) -> None:

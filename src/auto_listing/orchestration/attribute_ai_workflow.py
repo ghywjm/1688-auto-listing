@@ -19,10 +19,12 @@ from auto_listing.domain.attribute_workflows import (
 from auto_listing.domain.directory_workflows import DirectoryInputManifest
 from auto_listing.domain.errors import (
     ExternalWorkflowError,
+    TaskExecutionStoppedError,
     WorkflowInputError,
     WorkflowNotSubmittedError,
     WorkflowOutputError,
 )
+from auto_listing.domain.task import TaskState
 from auto_listing.services.attribute_workflow_output_service import (
     AttributeWorkflowBusinessFailure,
     parse_attribute_outcome,
@@ -94,7 +96,7 @@ class AttributeAiWorkflow:
         manifest: DirectoryInputManifest,
     ) -> RemoteRunResult:
         """在目录参数完整重建后，为指定失败属性执行安全创建一次重提。"""
-        self.task_repository.load(job_id)
+        self._ensure_task_active(job_id)
         if value.job_id != job_id:
             raise WorkflowInputError("属性工作流输入 job_id 与路径任务标识不一致")
         if not is_retryable_remote_failure(failed):
@@ -142,7 +144,7 @@ class AttributeAiWorkflow:
         )
         result = self.gateway.submit(self.prompt, biz_params)
         # 远程提交期间任务可能被人工删除；此时丢弃迟到结果。
-        self.task_repository.load(job_id)
+        self._ensure_task_active(job_id)
         self.execution_budget.mark_result(job_id, "attributes", result)
         self.artifact_repository.write_json(
             job_id,
@@ -163,7 +165,7 @@ class AttributeAiWorkflow:
 
     def load_input_snapshot(self, job_id: str) -> object:
         """读取属性分支已锁定的 V2 输入快照，供目录适配层恢复。"""
-        self.task_repository.load(job_id)
+        self._ensure_task_active(job_id)
         return self.artifact_repository.read_json(job_id, INPUT_PATH)
 
     def _submit(
@@ -175,7 +177,7 @@ class AttributeAiWorkflow:
         manifest: DirectoryInputManifest | None,
     ) -> RemoteRunResult:
         """共享直接提交与目录提交的幂等事务边界。"""
-        self.task_repository.load(job_id)
+        self._ensure_task_active(job_id)
         if value.job_id != job_id:
             raise WorkflowInputError("属性工作流输入 job_id 与路径任务标识不一致")
         self._save_or_verify_input(job_id, value)
@@ -197,7 +199,7 @@ class AttributeAiWorkflow:
             biz_params,
         )
         # 远程提交期间任务可能被人工删除；此时丢弃迟到结果。
-        self.task_repository.load(job_id)
+        self._ensure_task_active(job_id)
         self.execution_budget.mark_result(job_id, "attributes", result)
         self.artifact_repository.write_json(
             job_id,
@@ -221,7 +223,7 @@ class AttributeAiWorkflow:
 
     def refresh(self, job_id: str) -> RemoteRunResult:
         """查询一次远程状态，完成时保存并严格规范化结果。"""
-        self.task_repository.load(job_id)
+        self._ensure_task_active(job_id)
         completed = self._load_completed_result(job_id)
         if completed is not None:
             print(f"[属性工作流] job_id={job_id} 已完成，跳过轮询")
@@ -236,7 +238,7 @@ class AttributeAiWorkflow:
         result = self.gateway.retrieve(submission.remote_id)
 
         # 远程查询期间任务可能被人工删除；迟到状态不得重建本地产物。
-        self.task_repository.load(job_id)
+        self._ensure_task_active(job_id)
 
         print(f"[属性工作流] 当前状态: {result.status.value}, job_id={job_id}")
 
@@ -311,6 +313,12 @@ class AttributeAiWorkflow:
             PARSE_ERROR_PATH,
             {"error": result.error_message or "属性工作流输出失败"},
         )
+
+    def _ensure_task_active(self, job_id: str) -> None:
+        """确认任务未被用户停止，避免迟到结果改写产物。"""
+        task = self.task_repository.load(job_id)
+        if task.state is TaskState.WORKFLOW_STOPPED:
+            raise TaskExecutionStoppedError(f"任务 {job_id} 已被用户停止")
 
     def has_result(self, job_id: str) -> bool:
         """返回属性结果是否已经完成规范化。"""

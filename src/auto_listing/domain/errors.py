@@ -35,6 +35,10 @@ class TaskDeletionNotAllowedError(AutoListingError):
     """表示任务当前状态受保护，不允许手动删除。"""
 
 
+class TaskExecutionStoppedError(AutoListingError):
+    """表示用户已持久停止任务，禁止迟到请求继续写入。"""
+
+
 class AlibabaApiError(AutoListingError):
     """表示 1688 开放平台返回了明确的接口或业务失败。"""
 

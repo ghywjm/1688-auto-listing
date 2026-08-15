@@ -120,6 +120,28 @@ def test_any_terminal_branch_failure_stops_the_whole_task(tmp_path: Path) -> Non
     assert attributes.calls == 1
 
 
+def test_stopped_task_never_queries_remote_workflows(tmp_path: Path) -> None:
+    """已停止任务必须保持终态，不再请求任何远程分支。"""
+    repository = _repository(tmp_path)
+    active = repository.load("TASK-1")
+    stopped = repository.save(
+        active.model_copy(update={"state": TaskState.WORKFLOW_STOPPED}),
+        expected_revision=active.revision,
+    )
+    ai = FakeAiWorkflow(
+        _result("title", RemoteRunStatus.RUNNING),
+        _result("images", RemoteRunStatus.RUNNING),
+    )
+    attributes = FakeAttributeWorkflow(_result("attributes", RemoteRunStatus.RUNNING))
+
+    report = WorkflowProgressService(repository, ai, attributes).refresh("TASK-1")
+
+    assert report.task_state is TaskState.WORKFLOW_STOPPED
+    assert repository.load("TASK-1").revision == stopped.revision
+    assert ai.calls == []
+    assert attributes.calls == 0
+
+
 def test_retryable_title_failure_uses_directory_retry_coordinator(
     tmp_path: Path,
 ) -> None:

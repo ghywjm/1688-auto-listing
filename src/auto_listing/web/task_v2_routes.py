@@ -44,6 +44,7 @@ from auto_listing.services.task_cleanup_service import (
     TaskCleanupReport,
     TaskCleanupService,
 )
+from auto_listing.services.task_stop_service import TaskStopService
 from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
 from auto_listing.services.workflow_progress_service import (
     WorkflowProgressReport,
@@ -286,6 +287,12 @@ class DeleteTaskRequest(BaseModel):
     expected_revision: int = Field(ge=0)
 
 
+class StopTaskRequest(BaseModel):
+    """声明停止任务所需的服务端 revision。"""
+
+    expected_revision: int = Field(ge=0)
+
+
 class DeleteTaskResponse(BaseModel):
     """返回已经完成本地删除的任务 ID。"""
 
@@ -317,6 +324,14 @@ def _cleanup_service(request: Request) -> TaskCleanupService:
     service = request.app.state.task_cleanup_service
     if service is None:
         raise HTTPException(status_code=503, detail="任务清理服务尚未配置")
+    return service
+
+
+def _task_stop_service(request: Request) -> TaskStopService:
+    """取得任务停止服务。"""
+    service = request.app.state.task_stop_service
+    if service is None:
+        raise HTTPException(status_code=503, detail="任务停止服务尚未配置")
     return service
 
 
@@ -599,6 +614,25 @@ def create_task_v2_router() -> APIRouter:
         except TaskNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except RevisionConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/tasks/{task_id}/stop", response_model=ListingTask)
+    def stop_task(
+        task_id: str,
+        value: StopTaskRequest,
+        request: Request,
+    ) -> ListingTask:
+        """持久停止三路工作流，阻止调度器和迟到请求再写入。"""
+        try:
+            return _task_stop_service(request).stop(
+                task_id,
+                expected_revision=value.expected_revision,
+            )
+        except InvalidJobIdError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (InvalidStateTransitionError, RevisionConflictError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.delete("/tasks/{task_id}", response_model=DeleteTaskResponse)

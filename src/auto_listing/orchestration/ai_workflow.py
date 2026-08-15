@@ -26,10 +26,12 @@ from auto_listing.domain.ai_workflows import (
 from auto_listing.domain.errors import (
     ExternalConfigurationError,
     ExternalWorkflowError,
+    TaskExecutionStoppedError,
     WorkflowInputError,
     WorkflowNotSubmittedError,
     WorkflowOutputError,
 )
+from auto_listing.domain.task import TaskState
 from auto_listing.domain.workflow_attempts import WorkflowBranch
 from auto_listing.services.artifact_sanitization_service import (
     sanitize_artifact_value,
@@ -93,12 +95,12 @@ class AiWorkflow:
 
     def has_title_result(self, job_id: str) -> bool:
         """判断标题规范化结果是否存在。"""
-        self._ensure_task(job_id)
+        self._ensure_task_active(job_id)
         return self.artifact_store.exists(job_id, "title/normalized.json")
 
     def has_image_groups(self, job_id: str) -> bool:
         """判断图片规范化分组是否存在。"""
-        self._ensure_task(job_id)
+        self._ensure_task_active(job_id)
         return self.artifact_store.exists(job_id, "images/groups.json")
 
     def submit_title(
@@ -129,7 +131,7 @@ class AiWorkflow:
         prepare: Callable[[], tuple[TitleWorkflowInput, BaseModel]],
     ) -> RemoteRunResult:
         """在目录输入完整重建后，为指定失败执行安全创建一次远程重提。"""
-        self._ensure_task(job_id)
+        self._ensure_task_active(job_id)
         if not is_retryable_remote_failure(failed):
             raise WorkflowOutputError("百炼标题执行不是可自动重试的失败状态")
         submission = self._require_submission(
@@ -213,7 +215,7 @@ class AiWorkflow:
         prepare: Callable[[], tuple[TitleWorkflowInput, BaseModel | None]],
     ) -> RemoteRunResult:
         """共享直接输入与延迟目录输入的标题提交事务边界。"""
-        self._ensure_task(job_id)
+        self._ensure_task_active(job_id)
         input_is_locked = self._verify_input_if_present(
             job_id,
             "title/input.json",
@@ -257,7 +259,7 @@ class AiWorkflow:
 
     def refresh_title(self, job_id: str) -> RemoteRunResult:
         """查询一次百炼任务，完成时保存标题候选。支持网络重试。"""
-        self._ensure_task(job_id)
+        self._ensure_task_active(job_id)
         completed = self._load_completed_result(
             job_id,
             "title/normalized.json",
@@ -286,7 +288,7 @@ class AiWorkflow:
             )
 
             # 远程调用期间任务可能被人工删除；迟到结果不得重建本地产物。
-            self._ensure_task(job_id)
+            self._ensure_task_active(job_id)
 
             print(f"[标题工作流] 当前状态: {result.status.value}, job_id={job_id}")
 
@@ -342,7 +344,7 @@ class AiWorkflow:
         prepare: Callable[[], tuple[ImageWorkflowInput, BaseModel | None]],
     ) -> RemoteRunResult:
         """共享直接输入与延迟目录输入的 Coze 提交事务边界。"""
-        self._ensure_task(job_id)
+        self._ensure_task_active(job_id)
         input_is_locked = self._verify_input_if_present(
             job_id,
             "images/input.json",
@@ -397,7 +399,7 @@ class AiWorkflow:
 
     def refresh_images(self, job_id: str) -> RemoteRunResult:
         """查询一次 Coze 任务，完成时保存主图、详情图和 SKU 图。支持网络重试。"""
-        self._ensure_task(job_id)
+        self._ensure_task_active(job_id)
         completed = self._load_completed_result(
             job_id,
             "images/groups.json",
@@ -429,7 +431,7 @@ class AiWorkflow:
             )
 
             # 远程调用期间任务可能被人工删除；迟到结果不得重建本地产物。
-            self._ensure_task(job_id)
+            self._ensure_task_active(job_id)
 
             print(f"[图片工作流] 当前状态: {result.status.value}, job_id={job_id}")
 
@@ -508,6 +510,12 @@ class AiWorkflow:
     def _ensure_task(self, job_id: str) -> None:
         """确认任务存在并触发统一任务标识校验。"""
         self.task_repository.load(job_id)
+
+    def _ensure_task_active(self, job_id: str) -> None:
+        """确认任务仍允许远程工作流写入。"""
+        task = self.task_repository.load(job_id)
+        if task.state is TaskState.WORKFLOW_STOPPED:
+            raise TaskExecutionStoppedError(f"任务 {job_id} 已被用户停止")
 
     def _save_or_verify_input(
         self,
@@ -589,7 +597,7 @@ class AiWorkflow:
         result: RemoteRunResult,
     ) -> None:
         """保存远程任务 ID 并把提交意图更新为已确认。"""
-        self._ensure_task(job_id)
+        self._ensure_task_active(job_id)
         branch = submission_path.split("/", 1)[0]
         if branch not in {"title", "images"}:
             raise WorkflowOutputError("远端提交产物路径缺少有效工作流分支")

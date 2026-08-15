@@ -13,6 +13,7 @@ from auto_listing.domain.ai_workflows import (
     RemoteRunStatus,
     TitleWorkflowInput,
 )
+from auto_listing.domain.task import TaskState
 from auto_listing.domain.directory_workflows import (
     DirectoryInputFile,
     DirectoryInputManifest,
@@ -21,6 +22,7 @@ from auto_listing.domain.directory_workflows import (
 )
 from auto_listing.domain.errors import (
     ExternalWorkflowError,
+    TaskExecutionStoppedError,
     TaskNotFoundError,
     WorkflowExecutionLimitError,
     WorkflowInputError,
@@ -29,6 +31,7 @@ from auto_listing.orchestration.ai_workflow import AiWorkflow
 from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
+from auto_listing.services.task_stop_service import TaskStopService
 
 
 class FakeBailianClient:
@@ -177,6 +180,27 @@ def test_refresh_title_does_not_recreate_deleted_task_artifacts(tmp_path: Path) 
         workflow.refresh_title("JOB-1")
 
     assert (workflow.artifact_store.root / "JOB-1").exists() is False
+
+
+def test_refresh_title_discards_late_result_after_task_is_stopped(tmp_path: Path) -> None:
+    """远程查询期间停止任务后，迟到状态不得写入本地。"""
+    workflow, bailian, _ = _workflow(tmp_path)
+    workflow.submit_title("JOB-1", _title_input())
+    created = workflow.task_repository.load("JOB-1")
+    running = workflow.task_repository.save(
+        created.model_copy(update={"state": TaskState.CONTEXT_READY}),
+        expected_revision=created.revision,
+    )
+
+    bailian.on_retrieve = lambda: TaskStopService(workflow.task_repository).stop(
+        "JOB-1",
+        expected_revision=running.revision,
+    )
+
+    with pytest.raises(TaskExecutionStoppedError):
+        workflow.refresh_title("JOB-1")
+
+    assert workflow.artifact_store.read_json("JOB-1", "title/status.json")["status"] == "QUEUED"
 
 def test_refresh_title_without_submission_reports_pending_state(tmp_path: Path) -> None:
     """远程 ID 尚未落盘时应返回可等待异常，不能当成输出失败。"""

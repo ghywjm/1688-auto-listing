@@ -125,6 +125,13 @@ const API = {
     });
   },
 
+  // 持久停止三路工作流，并用 revision 防止覆盖新状态。
+  stopTask(taskId, expectedRevision) {
+    return apiRequest('POST', `/api/v2/tasks/${encodeURIComponent(taskId)}/stop`, {
+      body: { expected_revision: expectedRevision },
+    });
+  },
+
   // 获取任务详情
   getTask(taskId) {
     return apiRequest('GET', `/api/v2/tasks/${taskId}`);

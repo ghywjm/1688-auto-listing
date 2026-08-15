@@ -3,7 +3,11 @@
 import pytest
 
 from auto_listing.domain.errors import InvalidStateTransitionError
-from auto_listing.domain.task import TaskState, transition_task_state
+from auto_listing.domain.task import (
+    TaskState,
+    manual_task_delete_block_reason,
+    transition_task_state,
+)
 
 
 def test_new_task_state_machine_has_no_waiting_editor_state() -> None:
@@ -53,3 +57,23 @@ def test_false_workflow_failure_can_be_reconciled_to_running() -> None:
         transition_task_state(TaskState.WORKFLOW_FAILED, TaskState.WORKFLOWS_RUNNING)
         is TaskState.WORKFLOWS_RUNNING
     )
+
+
+@pytest.mark.parametrize(
+    "current",
+    [
+        TaskState.CONTEXT_READY,
+        TaskState.WORKFLOWS_RUNNING,
+        TaskState.WORKFLOW_FAILED,
+    ],
+)
+def test_active_workflow_task_can_be_stopped_and_then_deleted(current: TaskState) -> None:
+    """用户停止必须落为可持久终态，且之后允许清理本地任务。"""
+    assert transition_task_state(current, TaskState.WORKFLOW_STOPPED) is TaskState.WORKFLOW_STOPPED
+    assert manual_task_delete_block_reason(TaskState.WORKFLOW_STOPPED) is None
+
+
+def test_stopped_workflow_cannot_be_resumed_implicitly() -> None:
+    """第一版停止后不能被调度器或旧请求暗中恢复。"""
+    with pytest.raises(InvalidStateTransitionError, match="WORKFLOW_STOPPED.*WORKFLOWS_RUNNING"):
+        transition_task_state(TaskState.WORKFLOW_STOPPED, TaskState.WORKFLOWS_RUNNING)
