@@ -552,8 +552,38 @@ def test_remote_failure_status_is_persisted_for_recovery(tmp_path: Path) -> None
     assert status["error_message"] == "标题节点失败"
 
 
-def test_title_remote_execution_is_strictly_limited_to_three(tmp_path: Path) -> None:
-    """标题分支连续远端失败时不得创建第四个执行。"""
+def test_refresh_title_preserves_retryable_failure_without_resubmitting(
+    tmp_path: Path,
+) -> None:
+    """刷新只同步失败事实，不能在缺少目录上下文时自行创建第二次执行。"""
+    workflow, bailian, _ = _workflow(tmp_path)
+    workflow.submit_title("JOB-1", _title_input())
+    bailian.result = RemoteRunResult(
+        remote_id="resp-1",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"id": "resp-1", "status": "failed"},
+        error_message="模型调度暂时失败",
+    )
+
+    result = workflow.refresh_title("JOB-1")
+
+    assert result.status is RemoteRunStatus.FAILED
+    assert len(bailian.submit_calls) == 1
+    assert workflow.artifact_store.read_json(
+        "JOB-1", "title/submission.json"
+    )["remote_id"] == "resp-1"
+    assert workflow.artifact_store.read_json(
+        "JOB-1", "title/status.json"
+    )["status"] == "FAILED"
+    ledger = workflow.artifact_store.read_json(
+        "JOB-1", "title/execution_attempts.v1.json"
+    )
+    assert len(ledger["attempts"]) == 1
+    assert ledger["attempts"][0]["status"] == "FAILED"
+
+
+def test_repeated_title_refresh_does_not_consume_execution_budget(tmp_path: Path) -> None:
+    """重复查询同一个失败执行不能被误算成新的远程执行。"""
     workflow, bailian, _ = _workflow(tmp_path)
     workflow.submit_title("JOB-1", _title_input())
     bailian.result = RemoteRunResult(
@@ -565,15 +595,14 @@ def test_title_remote_execution_is_strictly_limited_to_three(tmp_path: Path) -> 
 
     workflow.refresh_title("JOB-1")
     workflow.refresh_title("JOB-1")
-    with pytest.raises(WorkflowExecutionLimitError, match="3/3"):
-        workflow.refresh_title("JOB-1")
+    workflow.refresh_title("JOB-1")
 
-    assert len(bailian.submit_calls) == 3
+    assert len(bailian.submit_calls) == 1
     ledger = workflow.artifact_store.read_json(
         "JOB-1",
         "title/execution_attempts.v1.json",
     )
-    assert len(ledger["attempts"]) == 3
+    assert len(ledger["attempts"]) == 1
 
 
 def test_image_remote_execution_is_strictly_limited_to_three(tmp_path: Path) -> None:
