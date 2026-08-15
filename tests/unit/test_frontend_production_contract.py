@@ -25,3 +25,18 @@ def test_task_list_reads_server_page_without_local_task_storage() -> None:
     assert "TaskStorage" not in source
     assert "localStorage" not in source
     assert "Promise.allSettled" not in source
+
+
+def test_task_list_uses_server_policy_and_requires_typed_confirmation_for_delete() -> None:
+    """删除按钮必须服从服务端事实，并要求输入任务 ID 后携带 revision 提交。"""
+    client_source = (PROJECT_ROOT / "frontend/src/api/client.js").read_text(encoding="utf-8")
+    page_source = (PROJECT_ROOT / "frontend/src/pages/TaskList.js").read_text(encoding="utf-8")
+
+    assert "deleteTask(taskId" in client_source
+    assert "apiRequest('DELETE'" in client_source
+    assert "expected_revision" in client_source
+    assert "can_delete" in page_source
+    assert "delete_block_reason" in page_source
+    assert "ElMessageBox.prompt" in page_source
+    assert "只删除本地记录" in page_source
+    assert "@click.stop" in page_source

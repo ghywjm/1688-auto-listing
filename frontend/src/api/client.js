@@ -115,6 +115,16 @@ const API = {
     return apiRequest('GET', `/api/v2/tasks${query}`, { signal });
   },
 
+  // 按服务端状态规则和 revision 安全删除单个本地任务。
+  deleteTask(taskId, { confirmation, expectedRevision }) {
+    return apiRequest('DELETE', `/api/v2/tasks/${encodeURIComponent(taskId)}`, {
+      body: {
+        confirmation,
+        expected_revision: expectedRevision,
+      },
+    });
+  },
+
   // 获取任务详情
   getTask(taskId) {
     return apiRequest('GET', `/api/v2/tasks/${taskId}`);

@@ -27,6 +27,7 @@ function createTaskListApp() {
       const page = ref(1);
       const pageSize = ref(20);
       const total = ref(0);
+      const deletingIds = ref(new Set());
       let requestController = null;
 
       const stateOptions = computed(() => Object.entries(window.STATE_META).map(
@@ -67,6 +68,8 @@ function createTaskListApp() {
           revision: task.revision,
           lastError: task.last_error,
           workflows: workflowRows(task.workflows),
+          canDelete: task.can_delete,
+          deleteBlockReason: task.delete_block_reason,
         };
       }
 
@@ -107,6 +110,46 @@ function createTaskListApp() {
         window.__APP_ROUTER__.push({ name: 'create' });
       }
 
+      function setDeleting(id, deleting) {
+        const next = new Set(deletingIds.value);
+        if (deleting) next.add(id);
+        else next.delete(id);
+        deletingIds.value = next;
+      }
+
+      async function confirmDelete(row) {
+        if (!row.canDelete || deletingIds.value.has(row.id)) return;
+        try {
+          const { value } = await ElementPlus.ElMessageBox.prompt(
+            `该操作只删除本地记录和产物，不会删除 1688 店铺商品。请输入任务 ID：${row.id}`,
+            '确认删除任务',
+            {
+              confirmButtonText: '删除',
+              cancelButtonText: '取消',
+              confirmButtonClass: 'el-button--danger',
+              inputPlaceholder: row.id,
+              inputValidator: input => input === row.id || '请输入完整任务 ID',
+              type: 'warning',
+              closeOnClickModal: false,
+            },
+          );
+          setDeleting(row.id, true);
+          await window.API.deleteTask(row.id, {
+            confirmation: value,
+            expectedRevision: row.revision,
+          });
+          ElementPlus.ElMessage.success(`任务 ${row.id} 已删除`);
+          if (tasks.value.length === 1 && page.value > 1) page.value -= 1;
+          await loadTasks();
+        } catch (error) {
+          if (error === 'cancel' || error === 'close') return;
+          ElementPlus.ElMessage.error(`删除任务失败：${error.message || error}`);
+          if (error?.status === 409) await loadTasks();
+        } finally {
+          setDeleting(row.id, false);
+        }
+      }
+
       function applyFilters() {
         loadTasks({ resetPage: true });
       }
@@ -134,10 +177,12 @@ function createTaskListApp() {
         page,
         pageSize,
         total,
+        deletingIds,
         counts,
         stateMeta,
         openTask,
         createTask,
+        confirmDelete,
         applyFilters,
         clearFilters,
         changePage,
@@ -245,9 +290,25 @@ function createTaskListApp() {
                 <el-table-column label="更新时间" width="150">
                   <template #default="{row}"><span class="mono task-muted">{{ row.updated }}</span></template>
                 </el-table-column>
-                <el-table-column width="110" align="right">
+                <el-table-column label="操作" width="205" align="right">
                   <template #default="{row}">
                     <el-button class="touch-target" size="small" @click.stop="openTask(row.id)" :aria-label="'查看任务 ' + row.id + ' 详情'">查看详情</el-button>
+                    <span
+                      @click.stop
+                      :title="row.deleteBlockReason || '删除本地任务记录'"
+                      style="display:inline-block;margin-left:8px"
+                    >
+                      <el-button
+                        class="touch-target"
+                        size="small"
+                        type="danger"
+                        plain
+                        :disabled="!row.canDelete"
+                        :loading="deletingIds.has(row.id)"
+                        :aria-label="row.deleteBlockReason || ('删除任务 ' + row.id)"
+                        @click.stop="confirmDelete(row)"
+                      >删除</el-button>
+                    </span>
                   </template>
                 </el-table-column>
               </el-table>
