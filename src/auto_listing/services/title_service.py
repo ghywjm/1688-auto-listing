@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 
 from auto_listing.domain.ai_workflows import TitleResult, TitleWorkflowInput
 from auto_listing.domain.errors import WorkflowOutputError
@@ -56,7 +57,7 @@ def parse_title_candidates(raw_text: str) -> TitleResult:
     """兼容 JSON 和纯文本输出，稳定提取并去重标题候选。"""
     parsed_candidates = _extract_json_candidates(raw_text)
     if parsed_candidates is not None:
-        candidates: list[object] = parsed_candidates
+        candidates: Sequence[object] = parsed_candidates
     else:
         structured = _extract_structured_candidates(raw_text)
         candidates = structured if structured else list(raw_text.splitlines())

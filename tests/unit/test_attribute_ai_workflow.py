@@ -14,6 +14,7 @@ from auto_listing.domain.directory_workflows import (
 )
 from auto_listing.domain.errors import (
     ExternalWorkflowError,
+    WorkflowExecutionLimitError,
     WorkflowInputError,
     WorkflowOutputError,
 )
@@ -173,6 +174,34 @@ def test_submit_rejects_unknown_result_when_only_intent_exists(tmp_path: Path) -
         service.submit("TASK-1", _input())
 
     assert gateway.submit_calls == []
+
+
+def test_attribute_remote_execution_is_strictly_limited_to_three(
+    tmp_path: Path,
+) -> None:
+    """属性 V2 连续远端失败时不得创建第四个执行。"""
+    gateway = FakeAttributeGateway()
+    service, artifacts = _service(tmp_path, gateway)
+    service.submit("TASK-1", _input())
+    gateway.refreshed = RemoteRunResult(
+        remote_id="resp-attr-1",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"id": "resp-attr-1", "status": "failed"},
+        error_message="属性节点失败",
+    )
+    gateway.submission = gateway.refreshed
+
+    service.refresh("TASK-1")
+    service.refresh("TASK-1")
+    with pytest.raises(WorkflowExecutionLimitError, match="3/3"):
+        service.refresh("TASK-1")
+
+    assert len(gateway.submit_calls) == 3
+    ledger = artifacts.read_json(
+        "TASK-1",
+        "attributes/execution_attempts.v1.json",
+    )
+    assert len(ledger["attempts"]) == 3
 
 
 def test_refresh_completed_result_saves_raw_and_normalized_output(tmp_path: Path) -> None:

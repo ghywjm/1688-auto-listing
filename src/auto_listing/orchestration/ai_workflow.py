@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import cast
 
 import httpx
 from pydantic import BaseModel
@@ -27,6 +28,7 @@ from auto_listing.domain.errors import (
     WorkflowInputError,
     WorkflowOutputError,
 )
+from auto_listing.domain.workflow_attempts import WorkflowBranch
 from auto_listing.services.artifact_sanitization_service import (
     sanitize_artifact_value,
 )
@@ -38,6 +40,7 @@ from auto_listing.services.title_service import (
     extract_bailian_output_text,
     parse_title_candidates,
 )
+from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
 from auto_listing.services.retry_service import (
     RetryConfig,
     RetryExhaustedError,
@@ -74,6 +77,7 @@ class AiWorkflow:
             initial_delay=2.0,
             max_delay=60.0,
         )
+        self.execution_budget = WorkflowExecutionBudget(artifact_store)
 
     @property
     def title_enabled(self) -> bool:
@@ -134,7 +138,8 @@ class AiWorkflow:
                 raise WorkflowOutputError("百炼标题提交缺少对应输入快照")
             return existing
         self._reject_unknown_submission(job_id, "title/submission_intent.json", "百炼标题")
-        if self.bailian_client is None:
+        bailian_client = self.bailian_client
+        if bailian_client is None:
             raise ExternalConfigurationError("百炼标题工作流尚未配置")
         value, manifest = prepare()
         if not input_is_locked:
@@ -150,7 +155,8 @@ class AiWorkflow:
                 manifest,
             )
         self._write_submission_intent(job_id, "title/submission_intent.json")
-        result = self.bailian_client.submit(
+        self.execution_budget.reserve(job_id, "title")
+        result = bailian_client.submit(
             self.bailian_prompt,
             build_bailian_biz_params(value),
         )
@@ -174,7 +180,9 @@ class AiWorkflow:
             print(f"[标题工作流] job_id={job_id} 已完成，跳过轮询")
             return completed
         submission = self._require_submission(job_id, "title/submission.json", "百炼标题")
-        if self.bailian_client is None:
+        self._track_existing_submission(job_id, "title", submission)
+        bailian_client = self.bailian_client
+        if bailian_client is None:
             raise ExternalConfigurationError("百炼标题工作流尚未配置")
 
         print(f"[标题工作流] 轮询状态: job_id={job_id}, remote_id={submission.remote_id}")
@@ -185,7 +193,7 @@ class AiWorkflow:
         try:
             # 使用重试机制查询远程状态
             result, final_state = retry_with_backoff(
-                func=lambda: self.bailian_client.retrieve(submission.remote_id),
+                func=lambda: bailian_client.retrieve(submission.remote_id),
                 config=self.retry_config,
                 retry_state=retry_state,
             )
@@ -201,17 +209,22 @@ class AiWorkflow:
 
             # 百炼平台侧失败（如模型调度异常），清除旧提交并重新提交
             if result.status is RemoteRunStatus.FAILED or result.status is RemoteRunStatus.CANCELLED:
+                self.execution_budget.reserve_retry(
+                    job_id,
+                    "title",
+                    result.remote_id,
+                )
                 print(f"[标题工作流] 检测到 {result.status.value} 状态，准备自动重试")
                 print(f"[标题工作流] 删除旧提交记录: job_id={job_id}")
                 for path in ("title/submission.json", "title/submission_intent.json", "title/status.json"):
                     if self.artifact_store.exists(job_id, path):
                         self.artifact_store.delete(job_id, path)
-                input_data = self.artifact_store.read_json(job_id, "title/input.json")
-                if not isinstance(input_data, dict):
-                    raise WorkflowOutputError("百炼标题输入快照必须是 JSON 对象")
+                input_data = TitleWorkflowInput.model_validate(
+                    self.artifact_store.read_json(job_id, "title/input.json")
+                )
                 print(f"[标题工作流] 重新提交工作流: job_id={job_id}")
                 self._write_submission_intent(job_id, "title/submission_intent.json")
-                new_result = self.bailian_client.submit(
+                new_result = bailian_client.submit(
                     self.bailian_prompt,
                     build_bailian_biz_params(input_data),
                 )
@@ -280,7 +293,8 @@ class AiWorkflow:
             if not input_is_locked:
                 raise WorkflowOutputError("Coze 图片提交缺少对应输入快照")
             return existing
-        if self.coze_client is None or not self.coze_workflow_id:
+        coze_client = self.coze_client
+        if coze_client is None or not self.coze_workflow_id:
             raise ExternalConfigurationError("Coze 图片工作流尚未配置")
         self._reject_unknown_submission(
             job_id,
@@ -308,10 +322,11 @@ class AiWorkflow:
                     "images/input_manifest.json",
                     manifest,
                 )
-            uploaded = self.coze_client.upload_parameters(build_coze_parameters(value))
+            uploaded = coze_client.upload_parameters(build_coze_parameters(value))
             self._write_artifact(job_id, uploaded_path, uploaded)
         self._write_submission_intent(job_id, "images/submission_intent.json")
-        result = self.coze_client.submit(self.coze_workflow_id, uploaded)
+        self.execution_budget.reserve(job_id, "images")
+        result = coze_client.submit(self.coze_workflow_id, uploaded)
         self._persist_submission(
             job_id,
             "images/submission.json",
@@ -332,7 +347,9 @@ class AiWorkflow:
             print(f"[图片工作流] job_id={job_id} 已完成，跳过轮询")
             return completed
         submission = self._require_submission(job_id, "images/submission.json", "Coze 图片")
-        if self.coze_client is None or not self.coze_workflow_id:
+        self._track_existing_submission(job_id, "images", submission)
+        coze_client = self.coze_client
+        if coze_client is None or not self.coze_workflow_id:
             raise ExternalConfigurationError("Coze 图片工作流尚未配置")
 
         print(f"[图片工作流] 轮询状态: job_id={job_id}, remote_id={submission.remote_id}")
@@ -343,7 +360,10 @@ class AiWorkflow:
         try:
             # 使用重试机制查询远程状态
             result, final_state = retry_with_backoff(
-                func=lambda: self.coze_client.retrieve(self.coze_workflow_id, submission.remote_id),
+                func=lambda: coze_client.retrieve(
+                    self.coze_workflow_id,
+                    submission.remote_id,
+                ),
                 config=self.retry_config,
                 retry_state=retry_state,
             )
@@ -358,6 +378,11 @@ class AiWorkflow:
             self._clear_retry_state(job_id, "images/retry_state.json")
 
             if result.status is RemoteRunStatus.FAILED or result.status is RemoteRunStatus.CANCELLED:
+                self.execution_budget.reserve_retry(
+                    job_id,
+                    "images",
+                    result.remote_id,
+                )
                 # Coze 平台侧失败（如沙箱网络不可达），清除旧提交并重新提交
                 print(f"[图片工作流] 检测到 {result.status.value} 状态，准备自动重试")
                 print(f"[图片工作流] 删除旧提交记录: job_id={job_id}")
@@ -369,7 +394,7 @@ class AiWorkflow:
                     raise WorkflowOutputError("Coze 已上传参数快照必须是 JSON 对象")
                 print(f"[图片工作流] 重新提交工作流: job_id={job_id}")
                 self._write_submission_intent(job_id, "images/submission_intent.json")
-                new_result = self.coze_client.submit(self.coze_workflow_id, uploaded)
+                new_result = coze_client.submit(self.coze_workflow_id, uploaded)
                 self._persist_submission(job_id, "images/submission.json", "images/submission_intent.json", new_result)
                 print(f"[图片工作流] 重新提交成功，新执行ID: {new_result.remote_id}")
                 return new_result
@@ -384,7 +409,11 @@ class AiWorkflow:
                     groups.model_dump(mode="json"),
                 )
                 self._localize_image_groups(job_id, groups)
-                print(f"[图片工作流] 完成，主图 {len(groups.main or [])} 张，详情图 {len(groups.detail or [])} 张，SKU图 {len(groups.sku or [])} 张")
+                print(
+                    f"[图片工作流] 完成，主图 {len(groups.main_images)} 张，"
+                    f"详情图 {len(groups.detail_images)} 张，"
+                    f"SKU图 {len(groups.sku_images)} 张"
+                )
             return result
 
         except RetryExhaustedError as exc:
@@ -491,9 +520,22 @@ class AiWorkflow:
         result: RemoteRunResult,
     ) -> None:
         """保存远程任务 ID 并把提交意图更新为已确认。"""
+        branch = submission_path.split("/", 1)[0]
+        if branch not in {"title", "images"}:
+            raise WorkflowOutputError("远端提交产物路径缺少有效工作流分支")
+        self.execution_budget.mark_result(
+            job_id,
+            cast(WorkflowBranch, branch),
+            result,
+        )
         self._write_artifact(
             job_id,
             submission_path,
+            result.model_dump(mode="json"),
+        )
+        self._write_artifact(
+            job_id,
+            f"{branch}/status.json",
             result.model_dump(mode="json"),
         )
         self._write_artifact(
@@ -512,6 +554,13 @@ class AiWorkflow:
         result: RemoteRunResult,
     ) -> None:
         """保存最新远程状态及原始响应证据。"""
+        if directory not in {"title", "images"}:
+            raise WorkflowOutputError("远端状态产物路径缺少有效工作流分支")
+        self.execution_budget.mark_status(
+            job_id,
+            cast(WorkflowBranch, directory),
+            result,
+        )
         self._write_artifact(
             job_id,
             f"{directory}/raw_response.json",
@@ -522,6 +571,21 @@ class AiWorkflow:
             f"{directory}/status.json",
             result.model_dump(mode="json"),
         )
+
+    def _track_existing_submission(
+        self,
+        job_id: str,
+        branch: WorkflowBranch,
+        submission: RemoteRunResult,
+    ) -> None:
+        """为升级前已存在的远程提交补建一次保守执行记录。"""
+        if branch not in {"title", "images"}:
+            raise WorkflowOutputError("既有提交缺少有效工作流分支")
+        ledger = self.execution_budget.load(job_id, branch)
+        if ledger.attempts:
+            return
+        self.execution_budget.reserve(job_id, branch)
+        self.execution_budget.mark_result(job_id, branch, submission)
 
     def _localize_image_groups(self, job_id: str, groups: ImageGroups) -> None:
         """下载临时图片 URL，保存到产物目录并写入 local_groups.json。"""

@@ -17,7 +17,11 @@ from auto_listing.domain.directory_workflows import (
     DirectoryImageWorkflowInput,
     DirectoryTitleWorkflowInput,
 )
-from auto_listing.domain.errors import ExternalWorkflowError, WorkflowInputError
+from auto_listing.domain.errors import (
+    ExternalWorkflowError,
+    WorkflowExecutionLimitError,
+    WorkflowInputError,
+)
 from auto_listing.orchestration.ai_workflow import AiWorkflow
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
@@ -94,8 +98,6 @@ def _image_input() -> ImageWorkflowInput:
     """创建最小合法图片输入。"""
     return ImageWorkflowInput(
         main_image=["input/main.jpg"],
-        Product_Name="保温杯",
-        filename="cup-1",
         moban="input/template.jpg",
     )
 
@@ -538,3 +540,51 @@ def test_remote_failure_status_is_persisted_for_recovery(tmp_path: Path) -> None
     status = workflow.artifact_store.read_json("JOB-1", "title/status.json")
     assert status["status"] == "FAILED"
     assert status["error_message"] == "标题节点失败"
+
+
+def test_title_remote_execution_is_strictly_limited_to_three(tmp_path: Path) -> None:
+    """标题分支连续远端失败时不得创建第四个执行。"""
+    workflow, bailian, _ = _workflow(tmp_path)
+    workflow.submit_title("JOB-1", _title_input())
+    bailian.result = RemoteRunResult(
+        remote_id="resp-1",
+        status=RemoteRunStatus.FAILED,
+        raw_response={"id": "resp-1", "status": "failed"},
+        error_message="标题节点失败",
+    )
+
+    workflow.refresh_title("JOB-1")
+    workflow.refresh_title("JOB-1")
+    with pytest.raises(WorkflowExecutionLimitError, match="3/3"):
+        workflow.refresh_title("JOB-1")
+
+    assert len(bailian.submit_calls) == 3
+    ledger = workflow.artifact_store.read_json(
+        "JOB-1",
+        "title/execution_attempts.v1.json",
+    )
+    assert len(ledger["attempts"]) == 3
+
+
+def test_image_remote_execution_is_strictly_limited_to_three(tmp_path: Path) -> None:
+    """图片分支连续远端失败时不得创建第四个执行。"""
+    workflow, _, coze = _workflow(tmp_path)
+    workflow.submit_images("JOB-1", _image_input())
+    coze.result = RemoteRunResult(
+        remote_id="exec-1",
+        status=RemoteRunStatus.CANCELLED,
+        raw_response={"execute_id": "exec-1", "status": "cancelled"},
+        error_message="图片节点取消",
+    )
+
+    workflow.refresh_images("JOB-1")
+    workflow.refresh_images("JOB-1")
+    with pytest.raises(WorkflowExecutionLimitError, match="3/3"):
+        workflow.refresh_images("JOB-1")
+
+    assert len(coze.submit_calls) == 3
+    ledger = workflow.artifact_store.read_json(
+        "JOB-1",
+        "images/execution_attempts.v1.json",
+    )
+    assert len(ledger["attempts"]) == 3

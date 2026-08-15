@@ -46,6 +46,14 @@ def test_retry_config_exponential_backoff():
     assert config.calculate_delay(4) == 10.0  # min(16.0, 10.0)
 
 
+def test_retry_config_rejects_any_attempt_limit_other_than_three() -> None:
+    """传输层重试上限必须固定为三次，禁止调用方放宽。"""
+    with pytest.raises(ValueError, match="固定为 3"):
+        RetryConfig(max_attempts=5)
+    with pytest.raises(ValueError, match="固定为 3"):
+        RetryConfig(max_attempts=2)
+
+
 def test_is_retryable_error_network_errors():
     """测试网络相关错误可重试。"""
     assert is_retryable_error(ExternalWorkflowError("Connection timeout"))
@@ -62,6 +70,8 @@ def test_is_retryable_error_non_retryable():
     assert not is_retryable_error(ExternalWorkflowError("Bad request"))
     assert not is_retryable_error(ExternalWorkflowError("Not found"))
     assert not is_retryable_error(ExternalWorkflowError("参数错误"))
+    assert not is_retryable_error(ExternalWorkflowError("Authentication failed"))
+    assert not is_retryable_error(ExternalWorkflowError("Unexpected workflow error"))
 
 
 def test_retry_with_backoff_success_first_attempt():
@@ -69,6 +79,7 @@ def test_retry_with_backoff_success_first_attempt():
     call_count = 0
 
     def func():
+        """记录首次成功函数的调用次数。"""
         nonlocal call_count
         call_count += 1
         return "success"
@@ -87,13 +98,14 @@ def test_retry_with_backoff_success_after_retries():
     call_count = 0
 
     def func():
+        """前两次模拟网络失败，第三次返回成功。"""
         nonlocal call_count
         call_count += 1
         if call_count < 3:
             raise ExternalWorkflowError("Network timeout")
         return "success"
 
-    config = RetryConfig(max_attempts=5, strategy=RetryStrategy.IMMEDIATE)
+    config = RetryConfig(max_attempts=3, strategy=RetryStrategy.IMMEDIATE)
     result, state = retry_with_backoff(func, config)
 
     assert result == "success"
@@ -107,6 +119,7 @@ def test_retry_with_backoff_max_attempts_exceeded():
     call_count = 0
 
     def func():
+        """每次调用都模拟可重试网络失败。"""
         nonlocal call_count
         call_count += 1
         raise ExternalWorkflowError("Network timeout")
@@ -126,6 +139,7 @@ def test_retry_with_backoff_non_retryable_error():
     call_count = 0
 
     def func():
+        """每次调用都模拟确定性输入错误。"""
         nonlocal call_count
         call_count += 1
         raise ValueError("Invalid input")
@@ -143,6 +157,7 @@ def test_retry_with_backoff_resume_from_state():
     call_count = 0
 
     def func():
+        """模拟恢复后先失败一次再成功。"""
         nonlocal call_count
         call_count += 1
         if call_count < 2:
@@ -160,23 +175,47 @@ def test_retry_with_backoff_resume_from_state():
     assert state.attempt == 2  # 最终停在attempt=2
 
 
+def test_retry_with_backoff_reports_persisted_exhaustion_without_new_call() -> None:
+    """重启后读取到三次已耗尽状态时，不得再次访问远端或抛出运行时错误。"""
+    call_count = 0
+
+    def func() -> str:
+        """记录不应在预算耗尽后发生的额外调用。"""
+        nonlocal call_count
+        call_count += 1
+        return "unexpected"
+
+    state = RetryState(attempt=3, last_error="Connection timeout")
+
+    with pytest.raises(RetryExhaustedError, match="3/3") as exc_info:
+        retry_with_backoff(
+            func,
+            RetryConfig(strategy=RetryStrategy.IMMEDIATE),
+            state,
+        )
+
+    assert call_count == 0
+    assert "Connection timeout" in str(exc_info.value.original_error)
+
+
 def test_retry_state_tracking():
     """测试重试状态跟踪。"""
     call_count = 0
 
     def func():
+        """模拟两次网络失败后成功并记录状态。"""
         nonlocal call_count
         call_count += 1
         if call_count < 3:
-            raise ExternalWorkflowError(f"Error {call_count}")
+            raise ExternalWorkflowError(f"Network error {call_count}")
         return "success"
 
-    config = RetryConfig(max_attempts=5, strategy=RetryStrategy.IMMEDIATE)
+    config = RetryConfig(max_attempts=3, strategy=RetryStrategy.IMMEDIATE)
     result, state = retry_with_backoff(func, config)
 
     assert result == "success"
     assert state.attempt == 2  # 成功时的attempt（0-based）
-    assert "Error 2" in state.last_error
+    assert "Network error 2" in state.last_error
     assert state.last_attempt_at is not None
 
 
@@ -185,13 +224,14 @@ def test_exponential_backoff_delays():
     attempts = []
 
     def func():
+        """模拟指数退避期间两次网络失败后成功。"""
         attempts.append(len(attempts))
         if len(attempts) < 3:
             raise ExternalWorkflowError("Network timeout")
         return "success"
 
     config = RetryConfig(
-        max_attempts=5,
+        max_attempts=3,
         strategy=RetryStrategy.EXPONENTIAL_BACKOFF,
         initial_delay=0.001,  # 使用很小的延迟以加快测试
         backoff_multiplier=2.0,

@@ -15,6 +15,7 @@ from auto_listing.domain.errors import (
     InvalidJobIdError,
     RevisionConflictError,
     TaskNotFoundError,
+    WorkflowExecutionLimitError,
     WorkflowInputError,
     WorkflowOutputError,
 )
@@ -63,6 +64,8 @@ def raise_ai_workflow_http_error(exc: Exception) -> None:
     """把核心工作流领域错误转换成稳定 HTTP 状态。"""
     if isinstance(exc, TaskNotFoundError):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if isinstance(exc, WorkflowExecutionLimitError):
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if isinstance(exc, (InvalidJobIdError, WorkflowInputError, ValueError)):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if isinstance(exc, ExternalConfigurationError):

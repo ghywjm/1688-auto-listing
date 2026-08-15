@@ -109,8 +109,6 @@ def _complete_images(workflow: AiWorkflow, client: FakeCozeClient) -> None:
         "JOB-1",
         ImageWorkflowInput(
             main_image=["input/sku.jpg"],
-            Product_Name="按动橡皮擦",
-            filename="ADXPC",
             moban="input/template.jpg",
         ),
     )

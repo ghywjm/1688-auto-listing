@@ -21,6 +21,7 @@ from auto_listing.domain.errors import (
 from auto_listing.services.attribute_workflow_output_service import (
     parse_attribute_response,
 )
+from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
 
 INPUT_PATH = "attributes/input.v2.json"
 INTENT_PATH = "attributes/submission_intent.json"
@@ -48,6 +49,7 @@ class AttributeAiWorkflow:
         self.artifact_repository = artifact_repository
         self.gateway = gateway
         self.prompt = prompt
+        self.execution_budget = WorkflowExecutionBudget(artifact_repository)
 
     def submit(
         self,
@@ -102,13 +104,20 @@ class AttributeAiWorkflow:
             INTENT_PATH,
             {"status": "SUBMISSION_STARTED"},
         )
+        self.execution_budget.reserve(job_id, "attributes")
         result = self.gateway.submit(
             self.prompt,
             biz_params,
         )
+        self.execution_budget.mark_result(job_id, "attributes", result)
         self.artifact_repository.write_json(
             job_id,
             SUBMISSION_PATH,
+            result.model_dump(mode="json"),
+        )
+        self.artifact_repository.write_json(
+            job_id,
+            STATUS_PATH,
             result.model_dump(mode="json"),
         )
         self.artifact_repository.write_json(
@@ -131,6 +140,7 @@ class AttributeAiWorkflow:
         submission = self._load_optional_run(job_id, SUBMISSION_PATH)
         if submission is None:
             raise WorkflowOutputError("属性工作流任务尚未提交")
+        self._track_existing_submission(job_id, submission)
 
         print(f"[属性工作流] 轮询状态: job_id={job_id}, remote_id={submission.remote_id}")
 
@@ -140,6 +150,7 @@ class AttributeAiWorkflow:
 
         if result.remote_id != submission.remote_id:
             raise WorkflowOutputError("属性工作流查询结果的远程任务 ID 不一致")
+        self.execution_budget.mark_status(job_id, "attributes", result)
         self.artifact_repository.write_json(
             job_id,
             RAW_RESPONSE_PATH,
@@ -153,6 +164,11 @@ class AttributeAiWorkflow:
 
         # 百炼平台侧失败（如模型调度异常），清除旧提交并重新提交
         if result.status is RemoteRunStatus.FAILED or result.status is RemoteRunStatus.CANCELLED:
+            self.execution_budget.reserve_retry(
+                job_id,
+                "attributes",
+                result.remote_id,
+            )
             print(f"[属性工作流] 检测到 {result.status.value} 状态，准备自动重试")
             print(f"[属性工作流] 删除旧提交记录: job_id={job_id}")
             for path in (SUBMISSION_PATH, INTENT_PATH, STATUS_PATH):
@@ -171,12 +187,25 @@ class AttributeAiWorkflow:
                 self.prompt,
                 input_data.model_dump(mode="json"),
             )
+            self.execution_budget.mark_result(job_id, "attributes", new_result)
             self.artifact_repository.write_json(
                 job_id,
                 SUBMISSION_PATH,
                 new_result.model_dump(mode="json"),
             )
-            self.artifact_repository.delete(job_id, INTENT_PATH)
+            self.artifact_repository.write_json(
+                job_id,
+                STATUS_PATH,
+                new_result.model_dump(mode="json"),
+            )
+            self.artifact_repository.write_json(
+                job_id,
+                INTENT_PATH,
+                {
+                    "status": "SUBMITTED",
+                    "remote_id": new_result.remote_id,
+                },
+            )
             print(f"[属性工作流] 重新提交成功，新执行ID: {new_result.remote_id}")
             return new_result
 
@@ -189,7 +218,10 @@ class AttributeAiWorkflow:
                     NORMALIZED_PATH,
                     normalized.model_dump(mode="json", by_alias=True),
                 )
-                print(f"[属性工作流] 完成，生成 {len(normalized.attributes)} 个属性")
+                print(
+                    f"[属性工作流] 完成，生成 "
+                    f"{len(normalized.cat_prop) + len(normalized.sale_prop)} 个属性"
+                )
             except WorkflowOutputError as exc:
                 print(f"[属性工作流] 解析失败: {exc}")
                 self.artifact_repository.write_json(
@@ -210,8 +242,13 @@ class AttributeAiWorkflow:
         if not self.artifact_repository.exists(job_id, NORMALIZED_PATH):
             if self.artifact_repository.exists(job_id, PARSE_ERROR_PATH):
                 error_data = self.artifact_repository.read_json(job_id, PARSE_ERROR_PATH)
+                error_message = (
+                    error_data.get("error", "未知错误")
+                    if isinstance(error_data, dict)
+                    else "未知错误"
+                )
                 raise WorkflowOutputError(
-                    f"属性工作流输出解析失败：{error_data.get('error', '未知错误')}"
+                    f"属性工作流输出解析失败：{error_message}"
                 )
             raise WorkflowOutputError("属性工作流结果尚未完成")
         return AttributeWorkflowOutputV2.model_validate(
@@ -233,6 +270,18 @@ class AttributeAiWorkflow:
         )
         if existing != value:
             raise WorkflowInputError("属性工作流输入与任务已锁定快照不一致")
+
+    def _track_existing_submission(
+        self,
+        job_id: str,
+        submission: RemoteRunResult,
+    ) -> None:
+        """为升级前已经保存的属性提交补建第一次执行记录。"""
+        ledger = self.execution_budget.load(job_id, "attributes")
+        if ledger.attempts:
+            return
+        self.execution_budget.reserve(job_id, "attributes")
+        self.execution_budget.mark_result(job_id, "attributes", submission)
 
     def _save_or_verify_manifest(
         self,

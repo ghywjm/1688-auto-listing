@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
-from auto_listing.domain.errors import TaskNotFoundError
+from auto_listing.domain.errors import TaskNotFoundError, WorkflowExecutionLimitError
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 from auto_listing.web.server import create_app
 
@@ -46,6 +46,14 @@ class MissingTaskAiWorkflow(FakeAiWorkflow):
         raise TaskNotFoundError(f"任务 {job_id} 不存在")
 
 
+class ExhaustedAiWorkflow(FakeAiWorkflow):
+    """模拟标题分支已经耗尽三次远端执行。"""
+
+    def refresh_title(self, job_id: str) -> RemoteRunResult:
+        """查询标题时抛出执行次数耗尽。"""
+        raise WorkflowExecutionLimitError("title 工作流远端执行次数已耗尽（3/3）")
+
+
 def _result(remote_id: str) -> RemoteRunResult:
     """创建稳定排队结果。"""
     return RemoteRunResult(
@@ -77,8 +85,6 @@ def test_legacy_ai_workflow_paths_remain_callable(tmp_path: Path) -> None:
     }
     image_body = {
         "main_image": ["input/main.jpg"],
-        "Product_Name": "保温杯",
-        "filename": "cup-1",
         "moban": "input/template.jpg",
     }
 
@@ -105,3 +111,13 @@ def test_ai_routes_report_missing_configuration_and_task(tmp_path: Path) -> None
 
     assert unavailable.post("/api/jobs/JOB-1/workflows/title/refresh").status_code == 503
     assert missing.post("/api/jobs/UNKNOWN/workflows/title/refresh").status_code == 404
+
+
+def test_ai_routes_map_execution_limit_to_conflict(tmp_path: Path) -> None:
+    """三次执行耗尽应返回可识别的 409，而不是服务器异常。"""
+    response = _client(tmp_path, ExhaustedAiWorkflow()).post(
+        "/api/jobs/JOB-1/workflows/title/refresh"
+    )
+
+    assert response.status_code == 409
+    assert "3/3" in response.json()["detail"]

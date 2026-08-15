@@ -16,6 +16,7 @@ class RetryableBailianClient:
     """模拟百炼客户端，支持模拟重试场景。"""
 
     def __init__(self, retrieve_results: list[RemoteRunResult | Exception]) -> None:
+        """保存预设查询序列并初始化调用计数和提交结果。"""
         self.retrieve_results = retrieve_results
         self.retrieve_call_count = 0
         self.submit_result = RemoteRunResult(
@@ -25,9 +26,11 @@ class RetryableBailianClient:
         )
 
     def submit(self, prompt: str, biz_params: dict) -> RemoteRunResult:
+        """返回固定远端提交结果。"""
         return self.submit_result
 
     def retrieve(self, task_id: str) -> RemoteRunResult:
+        """按调用顺序返回结果或抛出预设异常。"""
         self.retrieve_call_count += 1
         result = self.retrieve_results[self.retrieve_call_count - 1]
         if isinstance(result, Exception):
@@ -139,27 +142,18 @@ def test_refresh_title_saves_retry_state_on_exhaustion(tmp_path: Path) -> None:
     assert "timeout" in retry_state["last_error"].lower()
 
 
-def test_refresh_title_retries_up_to_max_attempts(tmp_path: Path) -> None:
-    """标题工作流应该自动重试直到达到最大尝试次数。"""
-    # 模拟：前4次失败，第5次成功
+def test_refresh_title_never_allows_more_than_three_transport_attempts(
+    tmp_path: Path,
+) -> None:
+    """标题查询连续瞬时失败时最多访问远端三次。"""
     bailian = RetryableBailianClient([
         ExternalWorkflowError("Connection timeout"),
         ExternalWorkflowError("Connection timeout"),
         ExternalWorkflowError("Connection timeout"),
-        ExternalWorkflowError("Connection timeout"),
-        RemoteRunResult(
-            remote_id="REMOTE-123",
-            status=RemoteRunStatus.COMPLETED,
-            raw_response={
-                "id": "REMOTE-123",
-                "status": "completed",
-                "output": [{"content": [{"type": "output_text", "text": '{"titles": ["标题1"]}'}]}],
-            },
-        ),
     ])
 
     retry_config = RetryConfig(
-        max_attempts=5,  # 允许5次尝试
+        max_attempts=3,
         strategy=RetryStrategy.IMMEDIATE,
     )
 
@@ -174,11 +168,10 @@ def test_refresh_title_retries_up_to_max_attempts(tmp_path: Path) -> None:
         ),
     )
 
-    # 刷新状态：应该在第5次尝试成功
-    result = workflow.refresh_title("JOB-1")
+    with pytest.raises(ExternalWorkflowError, match="Connection timeout"):
+        workflow.refresh_title("JOB-1")
 
-    assert result.status == RemoteRunStatus.COMPLETED
-    assert bailian.retrieve_call_count == 5  # 总共5次尝试
+    assert bailian.retrieve_call_count == 3
 
 
 def test_refresh_title_does_not_retry_on_invalid_error(tmp_path: Path) -> None:
