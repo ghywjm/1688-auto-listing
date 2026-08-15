@@ -55,6 +55,18 @@ class TitleWorkflowRetryProtocol(Protocol):
         ...
 
 
+class AttributeWorkflowRetryProtocol(Protocol):
+    """声明目录属性失败后重建输入并重提的能力。"""
+
+    def retry_attributes(
+        self,
+        task_id: str,
+        failed: RemoteRunResult,
+    ) -> RemoteRunResult:
+        """为指定失败属性执行创建一次安全重提。"""
+        ...
+
+
 class WorkflowProgressReport(BaseModel):
     """返回一次三路同步后的任务状态和查询异常。"""
 
@@ -87,12 +99,14 @@ class WorkflowProgressService:
         attribute_ai_workflow: AttributeWorkflowRefreshProtocol,
         *,
         title_retry: TitleWorkflowRetryProtocol | None = None,
+        attribute_retry: AttributeWorkflowRetryProtocol | None = None,
     ) -> None:
         """保存任务仓储与三路查询依赖。"""
         self.task_repository = task_repository
         self.ai_workflow = ai_workflow
         self.attribute_ai_workflow = attribute_ai_workflow
         self.title_retry = title_retry
+        self.attribute_retry = attribute_retry
 
     def refresh(self, task_id: str) -> WorkflowProgressReport:
         """查询每一路，三路完成则就绪，任意一路终态失败则停止任务。"""
@@ -128,6 +142,12 @@ class WorkflowProgressService:
                     and is_retryable_remote_failure(result)
                 ):
                     result = self.title_retry.retry_title(task_id, result)
+                elif (
+                    branch == "attributes"
+                    and self.attribute_retry is not None
+                    and is_retryable_remote_failure(result)
+                ):
+                    result = self.attribute_retry.retry_attributes(task_id, result)
                 results[branch] = result
             except WorkflowNotSubmittedError as exc:
                 refresh_errors[branch] = str(exc)

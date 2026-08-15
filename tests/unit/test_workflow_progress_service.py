@@ -72,6 +72,22 @@ class FakeTitleRetry:
         return self.result
 
 
+class FakeAttributeRetry:
+    """记录目录属性重试并返回预置的新执行。"""
+
+    def __init__(self, result: RemoteRunResult) -> None:
+        self.result = result
+        self.calls: list[tuple[str, str]] = []
+
+    def retry_attributes(
+        self,
+        task_id: str,
+        failed: RemoteRunResult,
+    ) -> RemoteRunResult:
+        self.calls.append((task_id, failed.remote_id))
+        return self.result
+
+
 def _repository(tmp_path: Path) -> SQLiteTaskRepository:
     """创建已进入上下文就绪状态的真实任务仓储。"""
     repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
@@ -150,6 +166,61 @@ def test_deterministic_title_failure_does_not_call_retry_coordinator(
         ai,
         attributes,
         title_retry=retry,
+    ).refresh("TASK-1")
+
+    assert retry.calls == []
+    assert report.task_state is TaskState.WORKFLOW_FAILED
+
+
+def test_retryable_attribute_failure_uses_directory_retry_coordinator(
+    tmp_path: Path,
+) -> None:
+    """属性临时失败必须返回目录层重建真实远程参数。"""
+    repository = _repository(tmp_path)
+    ai = FakeAiWorkflow(
+        _result("title", RemoteRunStatus.RUNNING),
+        _result("images", RemoteRunStatus.RUNNING),
+    )
+    attributes = FakeAttributeWorkflow(
+        _result("attributes", RemoteRunStatus.FAILED, "自动化服务暂时不可达")
+    )
+    retry = FakeAttributeRetry(
+        _result("attributes-retry", RemoteRunStatus.QUEUED)
+    )
+
+    report = WorkflowProgressService(
+        repository,
+        ai,
+        attributes,
+        attribute_retry=retry,
+    ).refresh("TASK-1")
+
+    assert retry.calls == [("TASK-1", "attributes-remote")]
+    assert report.workflows["attributes"].remote_id == "attributes-retry-remote"
+    assert report.task_state is TaskState.WORKFLOWS_RUNNING
+
+
+def test_invalid_attribute_request_does_not_call_retry_coordinator(
+    tmp_path: Path,
+) -> None:
+    """422 请求参数无效必须直接失败，不能继续浪费第三次执行。"""
+    repository = _repository(tmp_path)
+    ai = FakeAiWorkflow(
+        _result("title", RemoteRunStatus.RUNNING),
+        _result("images", RemoteRunStatus.RUNNING),
+    )
+    attributes = FakeAttributeWorkflow(
+        _result("attributes", RemoteRunStatus.FAILED, "Status Code:422 请求参数无效")
+    )
+    retry = FakeAttributeRetry(
+        _result("attributes-retry", RemoteRunStatus.QUEUED)
+    )
+
+    report = WorkflowProgressService(
+        repository,
+        ai,
+        attributes,
+        attribute_retry=retry,
     ).refresh("TASK-1")
 
     assert retry.calls == []

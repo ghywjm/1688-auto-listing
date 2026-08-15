@@ -82,6 +82,7 @@ def create_app(
             ai_workflow,
             attribute_ai_workflow,
             title_retry=directory_ai_workflow,
+            attribute_retry=directory_ai_workflow,
         )
         if ai_workflow is not None and attribute_ai_workflow is not None
         else None

@@ -39,6 +39,14 @@ class DirectoryAiWorkflowProtocol(Protocol):
         """从已锁定目录输入安全重提失败的标题执行。"""
         ...
 
+    def retry_attributes(
+        self,
+        task_id: str,
+        failed: RemoteRunResult,
+    ) -> RemoteRunResult:
+        """从已锁定目录输入安全重提失败的属性执行。"""
+        ...
+
     def submit_attributes(
         self,
         task_id: str,
