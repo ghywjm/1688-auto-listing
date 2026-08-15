@@ -11,6 +11,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from auto_listing.domain.workflow_attempts import WorkflowBranch  # noqa: E402
+from auto_listing.domain.errors import AutoListingError  # noqa: E402
 from auto_listing.services.workflow_execution_budget import (  # noqa: E402
     WorkflowExecutionBudget,
 )
@@ -61,4 +62,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except AutoListingError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None

@@ -52,12 +52,27 @@ def test_command_defaults_to_dry_run(tmp_path: Path) -> None:
     output_root = tmp_path / "output"
     budget = _phantom_budget(output_root)
     project_root = Path(__file__).resolve().parents[2]
+    before = sorted(path.relative_to(output_root) for path in output_root.rglob("*"))
 
     completed = _run_script(project_root, output_root)
 
     assert completed.returncode == 0, completed.stderr
     assert "DRY-RUN" in completed.stdout
     assert budget.load("TASK-1", "title").attempts_used == 2
+    assert sorted(path.relative_to(output_root) for path in output_root.rglob("*")) == before
+
+
+def test_missing_task_dry_run_does_not_create_task_directory(tmp_path: Path) -> None:
+    """检查不存在的任务应给出稳定错误，不能因文件锁反向创建任务目录。"""
+    output_root = tmp_path / "output"
+    output_root.mkdir()
+    project_root = Path(__file__).resolve().parents[2]
+
+    completed = _run_script(project_root, output_root)
+
+    assert completed.returncode == 2
+    assert "不存在可修复" in completed.stderr
+    assert not (output_root / "TASK-1").exists()
 
 
 def test_command_requires_apply_to_repair(tmp_path: Path) -> None:

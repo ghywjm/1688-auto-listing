@@ -225,9 +225,8 @@ class WorkflowExecutionBudget:
         branch: WorkflowBranch,
     ) -> WorkflowExecutionAttempt:
         """只读校验最新尝试是否满足安全修复的全部条件。"""
-        with self._locked(job_id, branch):
-            _, latest, _ = self._validate_phantom_unlocked(job_id, branch)
-            return latest
+        _, latest, _ = self._validate_phantom_unlocked(job_id, branch)
+        return latest
 
     def _validate_phantom_unlocked(
         self,
