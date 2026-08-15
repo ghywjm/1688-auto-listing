@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Callable
 
 import pytest
 
@@ -20,10 +21,12 @@ from auto_listing.domain.directory_workflows import (
 )
 from auto_listing.domain.errors import (
     ExternalWorkflowError,
+    TaskNotFoundError,
     WorkflowExecutionLimitError,
     WorkflowInputError,
 )
 from auto_listing.orchestration.ai_workflow import AiWorkflow
+from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 
@@ -35,6 +38,7 @@ class FakeBailianClient:
         """初始化调用记录和排队结果。"""
         self.submit_calls: list[tuple[str, dict[str, object]]] = []
         self.retrieve_calls: list[str] = []
+        self.on_retrieve: Callable[[], None] | None = None
         self.result = RemoteRunResult(
             remote_id="resp-1",
             status=RemoteRunStatus.QUEUED,
@@ -49,6 +53,8 @@ class FakeBailianClient:
     def retrieve(self, task_id: str) -> RemoteRunResult:
         """记录查询并返回当前结果。"""
         self.retrieve_calls.append(task_id)
+        if self.on_retrieve is not None:
+            self.on_retrieve()
         return self.result
 
 
@@ -152,6 +158,25 @@ def test_submit_title_is_idempotent_and_locks_input(tmp_path: Path) -> None:
     with pytest.raises(WorkflowInputError, match="输入.*不一致"):
         workflow.submit_title("JOB-1", _title_input("另一个商品"))
 
+
+def test_refresh_title_does_not_recreate_deleted_task_artifacts(tmp_path: Path) -> None:
+    """远程查询期间删除任务后，迟到状态不得重新创建任务目录。"""
+    workflow, bailian, _ = _workflow(tmp_path)
+    workflow.submit_title("JOB-1", _title_input())
+
+    def delete_during_retrieve() -> None:
+        task = workflow.task_repository.load("JOB-1")
+        TaskCleanupService(
+            workflow.task_repository,
+            workflow.artifact_store,
+        ).delete_manual("JOB-1", expected_revision=task.revision)
+
+    bailian.on_retrieve = delete_during_retrieve
+
+    with pytest.raises(TaskNotFoundError):
+        workflow.refresh_title("JOB-1")
+
+    assert (workflow.artifact_store.root / "JOB-1").exists() is False
 
 def test_refresh_title_without_submission_reports_pending_state(tmp_path: Path) -> None:
     """远程 ID 尚未落盘时应返回可等待异常，不能当成输出失败。"""

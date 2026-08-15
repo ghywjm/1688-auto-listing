@@ -140,6 +140,8 @@ class AttributeAiWorkflow:
             },
         )
         result = self.gateway.submit(self.prompt, biz_params)
+        # 远程提交期间任务可能被人工删除；此时丢弃迟到结果。
+        self.task_repository.load(job_id)
         self.execution_budget.mark_result(job_id, "attributes", result)
         self.artifact_repository.write_json(
             job_id,
@@ -193,6 +195,8 @@ class AttributeAiWorkflow:
             self.prompt,
             biz_params,
         )
+        # 远程提交期间任务可能被人工删除；此时丢弃迟到结果。
+        self.task_repository.load(job_id)
         self.execution_budget.mark_result(job_id, "attributes", result)
         self.artifact_repository.write_json(
             job_id,
@@ -229,6 +233,9 @@ class AttributeAiWorkflow:
         print(f"[属性工作流] 轮询状态: job_id={job_id}, remote_id={submission.remote_id}")
 
         result = self.gateway.retrieve(submission.remote_id)
+
+        # 远程查询期间任务可能被人工删除；迟到状态不得重建本地产物。
+        self.task_repository.load(job_id)
 
         print(f"[属性工作流] 当前状态: {result.status.value}, job_id={job_id}")
 

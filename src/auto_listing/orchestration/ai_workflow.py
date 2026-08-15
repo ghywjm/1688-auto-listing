@@ -285,6 +285,9 @@ class AiWorkflow:
                 retry_state=retry_state,
             )
 
+            # 远程调用期间任务可能被人工删除；迟到结果不得重建本地产物。
+            self._ensure_task(job_id)
+
             print(f"[标题工作流] 当前状态: {result.status.value}, job_id={job_id}")
 
             # 验证远程ID一致性
@@ -424,6 +427,9 @@ class AiWorkflow:
                 config=self.retry_config,
                 retry_state=retry_state,
             )
+
+            # 远程调用期间任务可能被人工删除；迟到结果不得重建本地产物。
+            self._ensure_task(job_id)
 
             print(f"[图片工作流] 当前状态: {result.status.value}, job_id={job_id}")
 
@@ -583,6 +589,7 @@ class AiWorkflow:
         result: RemoteRunResult,
     ) -> None:
         """保存远程任务 ID 并把提交意图更新为已确认。"""
+        self._ensure_task(job_id)
         branch = submission_path.split("/", 1)[0]
         if branch not in {"title", "images"}:
             raise WorkflowOutputError("远端提交产物路径缺少有效工作流分支")

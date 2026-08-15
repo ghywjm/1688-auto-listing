@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Callable
 
 import pytest
 
@@ -15,11 +16,13 @@ from auto_listing.domain.directory_workflows import (
 )
 from auto_listing.domain.errors import (
     ExternalWorkflowError,
+    TaskNotFoundError,
     WorkflowExecutionLimitError,
     WorkflowInputError,
     WorkflowOutputError,
 )
 from auto_listing.orchestration.attribute_ai_workflow import AttributeAiWorkflow
+from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 
@@ -33,6 +36,7 @@ class FakeAttributeGateway:
         """初始化固定排队提交和运行中查询。"""
         self.submit_calls: list[tuple[str, dict[str, object]]] = []
         self.retrieve_calls: list[str] = []
+        self.on_retrieve: Callable[[], None] | None = None
         self.submission = RemoteRunResult(
             remote_id="resp-attr-1",
             status=RemoteRunStatus.QUEUED,
@@ -52,6 +56,8 @@ class FakeAttributeGateway:
     def retrieve(self, task_id: str) -> RemoteRunResult:
         """记录查询并返回测试指定结果。"""
         self.retrieve_calls.append(task_id)
+        if self.on_retrieve is not None:
+            self.on_retrieve()
         return self.refreshed
 
 
@@ -110,6 +116,27 @@ def test_refresh_attribute_without_submission_reports_pending_state(tmp_path: Pa
 
     with pytest.raises(not_submitted_error, match="属性工作流任务尚未提交"):
         service.refresh("TASK-1")
+
+
+def test_refresh_attribute_does_not_recreate_deleted_task_artifacts(tmp_path: Path) -> None:
+    """远程属性状态返回前删除任务后，迟到结果必须被本地丢弃。"""
+    gateway = FakeAttributeGateway()
+    service, artifacts = _service(tmp_path, gateway)
+    service.submit("TASK-1", _input())
+
+    def delete_during_retrieve() -> None:
+        task = service.task_repository.load("TASK-1")
+        TaskCleanupService(service.task_repository, artifacts).delete_manual(
+            "TASK-1",
+            expected_revision=task.revision,
+        )
+
+    gateway.on_retrieve = delete_during_retrieve
+
+    with pytest.raises(TaskNotFoundError):
+        service.refresh("TASK-1")
+
+    assert (artifacts.root / "TASK-1").exists() is False
 
 
 def test_submit_prepared_uses_remote_mapping_without_persisting_base64(
