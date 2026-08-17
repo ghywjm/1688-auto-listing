@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
 NGINX = (ROOT / "deploy/nginx/default.conf.template").read_text(encoding="utf-8")
 DOCKERIGNORE = (ROOT / ".dockerignore").read_text(encoding="utf-8")
+BACKEND_DOCKERFILE = (ROOT / "Dockerfile").read_text(encoding="utf-8")
 SERVER = (ROOT / "src/auto_listing/web/server.py").read_text(encoding="utf-8")
 
 
@@ -35,3 +36,8 @@ def test_state_directories_are_mounted_and_secrets_are_not_built() -> None:
     assert "output/" in DOCKERIGNORE
     assert "inputs/" in DOCKERIGNORE
     assert 'allow_origins=["*"]' not in SERVER
+
+
+def test_backend_image_uses_the_verified_python_runtime() -> None:
+    """后端镜像必须与当前已跑通的 Python 3.12 运行时保持一致。"""
+    assert BACKEND_DOCKERFILE.startswith("FROM python:3.12-slim\n")
