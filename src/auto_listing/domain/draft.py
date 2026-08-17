@@ -92,6 +92,7 @@ class DraftPricing(BaseModel):
     total_sales: int | None = Field(default=None, ge=0)
     matched_rule_id: str = ""
     rule_version: str = ""
+    unified_sku_price: str | None = None
 
 
 class DraftImages(BaseModel):
