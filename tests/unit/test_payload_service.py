@@ -850,7 +850,7 @@ def test_build_dynamic_components_formats_cbucheckbox_as_array_for_multiple() ->
     }
 
     result = _build_dynamic_components(draft, schema, raw_schema)
-    assert result["mixBatch"] == [17026]
+    assert result["mixBatch"] == [{"value": 17026, "text": "支持混批"}]
 
 
 def test_build_dynamic_components_formats_cbucheckbox_scalar_for_single() -> None:
@@ -903,7 +903,7 @@ def test_build_dynamic_components_formats_cbucheckbox_scalar_for_single() -> Non
     }
 
     result = _build_dynamic_components(draft, schema, raw_schema)
-    assert result["privacy"] == 18626
+    assert result["privacy"] == {"value": 18626, "text": "图片私密"}
 
 
 def test_quantity_payload_uses_price_range_and_per_sku_packaged_measurements() -> None:

@@ -208,6 +208,7 @@ def _resolve_component_value(
     default_value = fields.get("value")
     if ui_type == "cbucheckbox":
         # 多选复选框提交数组，单选提交单个值；selected 可能是 Mapping{"value":...} 或直接值
+        # API 要求返回 [{value, text}, ...] 格式
         multiple = bool(fields.get("multiple"))
         raw_val = selected.get("value") if isinstance(selected, Mapping) else selected
         if isinstance(raw_val, list):
@@ -215,7 +216,7 @@ def _resolve_component_value(
         else:
             values = [raw_val] if raw_val is not None else []
         matched = [
-            _match_data_source_value(fields.get("dataSource"), v) or v
+            _match_data_source_object(fields.get("dataSource"), v) or {"value": v, "text": str(v)}
             for v in values
         ]
         return matched if multiple else (matched[0] if matched else None)
@@ -266,6 +267,20 @@ def _match_data_source_value(data_source: object, selected: object) -> object | 
             partial_matches.append(option["value"])
     if len(partial_matches) == 1:
         return partial_matches[0]
+    return None
+
+
+def _match_data_source_object(data_source: object, selected: object) -> dict | None:
+    """将工作流填写的文本或值匹配到实时 dataSource 选项，返回完整的 {value, text} 对象。"""
+    if not isinstance(data_source, list):
+        return None
+    selected_text = str(selected).strip()
+    for option in data_source:
+        if not isinstance(option, Mapping) or "value" not in option:
+            continue
+        option_text = str(option.get("text") or "").strip()
+        if option_text == selected_text or str(option["value"]) == selected_text:
+            return {"value": option["value"], "text": option.get("text", str(option["value"]))}
     return None
 
 
