@@ -803,6 +803,109 @@ def test_dynamic_components_skip_ui_only_and_empty_components() -> None:
     assert _build_dynamic_components(draft, schema, raw_schema) == {"supplyType": {"value": 1}}
 
 
+def test_build_dynamic_components_formats_cbucheckbox_as_array_for_multiple() -> None:
+    """cbucheckbox multiple=true 应提交数组，不是 {value:...} 对象。"""
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC)
+    from auto_listing.domain.draft import DraftCategory, DraftImages, ProductDraft
+    from auto_listing.domain.marketplace import NormalizedSchema
+
+    draft = ProductDraft(
+        job_id="JOB-CB",
+        category=DraftCategory(
+            category_id=1001, name="帽子", scene="popular", schema_hash="a" * 64
+        ),
+        selected_title="帽",
+        trade={"mixBatch": {"value": 17026}},
+        images=DraftImages(
+            image_urls_id=["1", "0", "0"],
+            main_images=["https://source/main.jpg"],
+        ),
+        confirmed=True,
+        created_at=now,
+        updated_at=now,
+    )
+    schema = NormalizedSchema(
+        category_id=1001,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=["mixBatch"],
+        components=[],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="a" * 64,
+    )
+    raw_schema = {
+        "data": {
+            "mixBatch": {
+                "fields": {
+                    "uiType": "cbucheckbox",
+                    "label": "混批",
+                    "multiple": True,
+                    "dataSource": [{"value": 17026, "text": "支持混批"}],
+                }
+            }
+        }
+    }
+
+    result = _build_dynamic_components(draft, schema, raw_schema)
+    assert result["mixBatch"] == [17026]
+
+
+def test_build_dynamic_components_formats_cbucheckbox_scalar_for_single() -> None:
+    """cbucheckbox multiple=false 应提交单值，不是数组。"""
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC)
+    from auto_listing.domain.draft import DraftCategory, DraftImages, ProductDraft
+    from auto_listing.domain.marketplace import NormalizedSchema
+
+    draft = ProductDraft(
+        job_id="JOB-CB2",
+        category=DraftCategory(
+            category_id=1001, name="帽子", scene="popular", schema_hash="a" * 64
+        ),
+        selected_title="帽",
+        trade={"privacy": {"value": 18626}},
+        images=DraftImages(
+            image_urls_id=["1", "0", "0"],
+            main_images=["https://source/main.jpg"],
+        ),
+        confirmed=True,
+        created_at=now,
+        updated_at=now,
+    )
+    schema = NormalizedSchema(
+        category_id=1001,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=["privacy"],
+        components=[],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="a" * 64,
+    )
+    raw_schema = {
+        "data": {
+            "privacy": {
+                "fields": {
+                    "uiType": "cbucheckbox",
+                    "label": "私密商品",
+                    "multiple": False,
+                    "dataSource": [
+                        {"value": 18626, "text": "图片私密"},
+                        {"value": 18690, "text": "价格私密"},
+                    ],
+                }
+            }
+        }
+    }
+
+    result = _build_dynamic_components(draft, schema, raw_schema)
+    assert result["privacy"] == 18626
+
+
 def test_quantity_payload_uses_price_range_and_per_sku_packaged_measurements() -> None:
     """数量报价应排除 skuTable，并逐 SKU 提交各自最终打包重尺。"""
     from tests.unit.test_attribute_result_v2_assembler import (

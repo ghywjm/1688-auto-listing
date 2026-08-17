@@ -206,6 +206,19 @@ def _resolve_component_value(
     """依据组件的实时类型、默认结构和选项解析提交值。"""
     ui_type = str(fields.get("uiType") or "").lower()
     default_value = fields.get("value")
+    if ui_type == "cbucheckbox":
+        # 多选复选框提交数组，单选提交单个值；selected 可能是 Mapping{"value":...} 或直接值
+        multiple = bool(fields.get("multiple"))
+        raw_val = selected.get("value") if isinstance(selected, Mapping) else selected
+        if isinstance(raw_val, list):
+            values = raw_val
+        else:
+            values = [raw_val] if raw_val is not None else []
+        matched = [
+            _match_data_source_value(fields.get("dataSource"), v) or v
+            for v in values
+        ]
+        return matched if multiple else (matched[0] if matched else None)
     if ui_type == "cbu_freight" and isinstance(default_value, Mapping):
         resolved = deepcopy(dict(default_value))
         if isinstance(selected, Mapping):
