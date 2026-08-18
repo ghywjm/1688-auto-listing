@@ -82,8 +82,16 @@ def assemble_attribute_result_v2(
     )
 
 
-def build_preflight_data_body(draft: ProductDraft) -> dict[str, object]:
-    """构造不含正式相册 URL 的 getSubSchema 候选值。"""
+def build_preflight_data_body(
+    draft: ProductDraft,
+    *,
+    force_specification: bool = False,
+) -> dict[str, object]:
+    """构造不含正式相册 URL 的 getSubSchema 候选值。
+
+    数量报价模式下第一阶段需要以规格报价 (skuTable) 模式预检，让 Schema
+    携带 SKU 初始化字段；最后再切换到数量报价状态收敛规则。
+    """
     form_values: dict[str, object] = {
         "title": draft.selected_title,
         "catProp": {
@@ -98,7 +106,7 @@ def build_preflight_data_body(draft: ProductDraft) -> dict[str, object]:
         **draft.trade,
         **draft.logistics,
     }
-    if draft.pricing.mode is DraftPricingMode.QUANTITY:
+    if draft.pricing.mode is DraftPricingMode.QUANTITY and not force_specification:
         form_values["quotationType"] = {"value": 2}
         form_values["priceRange"] = [
             {
@@ -110,10 +118,18 @@ def build_preflight_data_body(draft: ProductDraft) -> dict[str, object]:
         form_values["totalSales"] = draft.pricing.total_sales
     else:
         form_values["quotationType"] = {"value": 1}
+        # 数量报价下被强制以规格报价形态预检时，价格用第一档做占位，仅用于
+        # 让 Schema 携带 SKU 初始化字段，不参与最终发布参数。
+        placeholder_price = (
+            format(draft.pricing.quantity_ranges[0].unit_price, ".4f")
+            if draft.pricing.mode is DraftPricingMode.QUANTITY
+            and draft.pricing.quantity_ranges
+            else None
+        )
         form_values["skuTable"] = [
             {
                 "sku_cargoNumber": sku.sku_code,
-                "sku_price": sku.price,
+                "sku_price": sku.price if sku.price is not None else placeholder_price,
                 "sku_amountOnSale": sku.stock,
             }
             for sku in draft.skus

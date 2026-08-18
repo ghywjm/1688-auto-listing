@@ -13,7 +13,7 @@ from auto_listing.application.ports import (
     TaskRepository,
 )
 from auto_listing.domain.attribute_workflows import AttributeWorkflowOutputV2
-from auto_listing.domain.draft import DraftVideos, IntelligentDetailPage, ProductDraft
+from auto_listing.domain.draft import DraftPricingMode, DraftVideos, IntelligentDetailPage, ProductDraft
 from auto_listing.domain.errors import (
     DraftAlreadyExistsError,
     DraftValidationError,
@@ -180,6 +180,15 @@ class DraftAssemblyWorkflow:
                 intelligent_detail=intelligent_detail,
             )
             preflight_raw, preflight_schema = self._preflight(draft, raw_schema)
+            # 数量报价模式下，先用规格报价形态再调一次预检，让 Schema 包含 SKU
+            # 初始化字段；最后再切换到数量报价形态收敛到最终规则。
+            if draft.pricing.mode is DraftPricingMode.QUANTITY:
+                preflight_raw, preflight_schema = self._preflight(
+                    draft, preflight_raw, force_specification=True
+                )
+                preflight_raw, preflight_schema = self._preflight(
+                    draft, preflight_raw, force_specification=False
+                )
             self._save_schema(job_id, SCHEMA_PREFLIGHT_RAW_PATH, preflight_raw)
             self._save_schema(
                 job_id,
@@ -365,12 +374,20 @@ class DraftAssemblyWorkflow:
         self,
         draft: ProductDraft,
         base_raw: dict[str, object],
+        *,
+        force_specification: bool = False,
     ):
-        """调用一次非资产 getSubSchema 并处理服务端完整重载要求。"""
+        """调用一次非资产 getSubSchema 并处理服务端完整重载要求。
+
+        数量报价流水线需要在草稿层强制切换报价模式提交预检，借此让 Schema
+        携带正确的 SKU 初始化或三档价规则。
+        """
         sub_schema = self.schema_gateway.get_sub_schema(
             draft.category.category_id,
             draft.category.scene,
-            build_preflight_data_body(draft),
+            build_preflight_data_body(
+                draft, force_specification=force_specification
+            ),
         )
         merged = merge_sub_schema(base_raw, sub_schema)
         if merged.requires_full_reload:
