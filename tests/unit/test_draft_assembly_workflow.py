@@ -75,6 +75,7 @@ class FakeSchemaGateway:
     def __init__(self) -> None:
         """初始化空调用记录。"""
         self.calls: list[str] = []
+        self.sub_schema_calls: list[dict[str, object]] = []
 
     def get_schema(self, category_id: int, scene: str) -> dict[str, object]:
         """返回与属性夹具对应的完整 Schema。"""
@@ -87,10 +88,9 @@ class FakeSchemaGateway:
         scene: str,
         data_body: dict[str, object],
     ) -> dict[str, object]:
-        """断言数量报价互斥结构并返回空增量。"""
+        """记录数量报价两阶段预检调用并返回空增量。"""
         self.calls.append("get_sub_schema")
-        assert "priceRange" in data_body["data"]
-        assert "skuTable" not in data_body["data"]
+        self.sub_schema_calls.append(data_body)
         return {"data": {}}
 
     def get_freight_templates(
@@ -201,7 +201,22 @@ def test_assemble_advances_state_and_saves_snapshots(tmp_path: Path) -> None:
     assert artifacts.exists("TASK-1", OPERATIONS_PROFILE_PATH)
     assert artifacts.exists("TASK-1", SCHEMA_BASE_RAW_PATH)
     assert artifacts.exists("TASK-1", SCHEMA_PREFLIGHT_NORMALIZED_PATH)
-    assert schema.calls == ["get_schema", "get_freight_templates", "get_sub_schema"]
+    assert schema.calls == [
+        "get_schema",
+        "get_freight_templates",
+        "get_sub_schema",
+        "get_sub_schema",
+        "get_sub_schema",
+    ]
+    # 数量报价流水线下：初次预检用价格阶梯；第二阶段以规格报价形态初始化
+    # SKU 字段；第三阶段再切回数量报价形态收敛规则。
+    first_phase, second_phase, third_phase = schema.sub_schema_calls
+    assert "priceRange" in first_phase["data"]
+    assert "skuTable" not in first_phase["data"]
+    assert "skuTable" in second_phase["data"]
+    assert "priceRange" not in second_phase["data"]
+    assert "priceRange" in third_phase["data"]
+    assert "skuTable" not in third_phase["data"]
     assert resolver.calls == 1
 
 
@@ -225,11 +240,13 @@ def test_completed_assembly_is_idempotent_and_keeps_locked_profile(tmp_path: Pat
     """草稿就绪后重复调用不得重新查询 Schema 或运营表。"""
     workflow, _, _, schema, resolver = _workflow(tmp_path)
     first = workflow.assemble("TASK-1")
+    calls_after_first = list(schema.calls)
 
     second = workflow.assemble("TASK-1")
 
     assert second == first
-    assert schema.calls == ["get_schema", "get_freight_templates", "get_sub_schema"]
+    # 重复调用不得再调用 Schema 网关或运营解析器
+    assert schema.calls == calls_after_first
     assert resolver.calls == 1
 
 

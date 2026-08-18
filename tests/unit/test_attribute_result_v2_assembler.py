@@ -214,6 +214,19 @@ def test_preflight_quantity_body_uses_price_range_without_sku_table() -> None:
     assert values["totalSales"] == 4000
 
 
+def test_preflight_quantity_body_force_specification_uses_sku_table_with_placeholder() -> None:
+    """数量报价下被强制以规格报价形态预检时，必须用 skuTable 且价格取第一档占位。"""
+    body = build_preflight_data_body(_assemble(), force_specification=True)
+    values = body["data"]
+
+    assert "priceRange" not in values
+    assert "skuTable" in values
+    # 数量报价草稿 SKU 价格应为 None，预检时被第一档占位
+    sku_rows = values["skuTable"]
+    assert all(row["sku_price"] == "0.9000" for row in sku_rows)
+    assert all(row["sku_amountOnSale"] == 1000 for row in sku_rows)
+
+
 def test_binds_sku_images_by_code_and_sale_value() -> None:
     """每个 SKU 及其支持图片的销售属性值应绑定同一精确图片。"""
     draft = _assemble()
