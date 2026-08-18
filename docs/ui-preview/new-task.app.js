@@ -15,9 +15,10 @@ const PIPELINE_STEPS = [
 ];
 
 const App = {
-  components: { AppSidebar },
+  components: { AppSidebar, ShopSelector },
   setup() {
     const phase = ref('form'); // form | running | done | error
+    const selectedShopId = ref('');
     const form = reactive({
       taskId: '',
       // 通用字段
@@ -114,16 +115,23 @@ const App = {
       steps.value = PIPELINE_STEPS.map(s => ({ ...s, status: 'wait' }));
     }
 
+    function handleShopChange(shopId) {
+      console.log('店铺切换:', shopId);
+      selectedShopId.value = shopId;
+    }
+
     return {
       phase, form, steps, currentStepIndex, canSubmit, taskIdError,
       handleMainImagesChange, handleTemplateImageChange, handleDetailImagesChange, handleMainVideoChange, handleIntroVideoChange,
       submit, goToDraft, cancelAndEdit,
+      selectedShopId, handleShopChange,
     };
   },
   template: `
     <div class="app-shell">
       <app-sidebar active="new-task" />
       <div class="main-area">
+        <shop-selector v-model="selectedShopId" @change="handleShopChange" />
         <div class="container">
           <div class="breadcrumb"><a href="index.html">任务列表</a> / 新建任务</div>
           <div class="page-title">新建任务</div>

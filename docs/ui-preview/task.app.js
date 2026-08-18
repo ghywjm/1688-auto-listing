@@ -67,9 +67,10 @@ const TASK = {
 };
 
 const App = {
-  components: { AppSidebar },
+  components: { AppSidebar, ShopSelector },
   setup() {
     const activeTab = ref('draft');
+    const selectedShopId = ref('');
     const isBranch = TASK.state === 'PUBLISH_REJECTED' || TASK.state === 'PUBLISH_UNKNOWN';
     const currentIndex = isBranch ? MAIN_FLOW.indexOf('PUBLISHING') : MAIN_FLOW.indexOf(TASK.state);
 
@@ -175,12 +176,14 @@ const App = {
       intelligentDetailType, intelligentDetailLoading, intelligentDetailEditorVisible,
       intelligentDetailSaved, intelligentDetailEditorUrl,
       initIntelligentDetail, closeIntelligentDetailEditor,
+      selectedShopId,
     };
   },
   template: `
     <div class="app-shell">
       <app-sidebar active="task-detail" />
       <div class="main-area">
+        <shop-selector v-model="selectedShopId" />
     <div class="container">
       <div class="breadcrumb"><a href="index.html">任务列表</a> / <span class="mono">{{ TASK.id }}</span></div>
 

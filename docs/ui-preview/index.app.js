@@ -27,10 +27,11 @@ const TaskStorage = {
 };
 
 const App = {
-  components: { AppSidebar },
+  components: { AppSidebar, ShopSelector },
   setup() {
     const loading = ref(false);
     const tasks = ref([]);
+    const selectedShopId = ref('');
 
     const counts = computed(() => ({
       total: tasks.value.length,
@@ -107,12 +108,19 @@ const App = {
       loadTasks();
     });
 
-    return { STATE_META, loading, tasks, counts, openTask, refresh };
+    function handleShopChange(shopId) {
+      console.log('店铺切换:', shopId);
+      selectedShopId.value = shopId;
+      // 店铺切换后可以重新加载任务列表（如果需要按店铺过滤）
+    }
+
+    return { STATE_META, loading, tasks, counts, openTask, refresh, selectedShopId, handleShopChange };
   },
   template: `
     <div class="app-shell">
       <app-sidebar active="tasks" />
       <div class="main-area">
+        <shop-selector v-model="selectedShopId" @change="handleShopChange" />
         <div class="container">
           <div style="display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:20px">
             <div>

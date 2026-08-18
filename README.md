@@ -40,6 +40,9 @@ docker compose up -d
 pkill -f "auto-listing serve"
 
 python -m auto_listing.app serve
+
+
+npm --prefix frontend run dev
 ```
 
 ### 运行测试
