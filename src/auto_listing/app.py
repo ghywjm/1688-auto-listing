@@ -29,8 +29,10 @@ from auto_listing.orchestration.payload_workflow import PayloadWorkflow
 from auto_listing.orchestration.publish_workflow import PublishWorkflow
 from auto_listing.services.category_service import CategoryService
 from auto_listing.services.intelligent_detail_service import IntelligentDetailPageService
+from auto_listing.services.shop_credential_manager import build_shop_credential_manager
 from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.services.temporary_image_workspace import TemporaryImageWorkspace
+from auto_listing.services.token_refresh_service import build_token_refresh_service
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.draft_store import DraftStore
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
@@ -344,6 +346,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         raise ExternalConfigurationError("启动服务需要设置 AUTO_LISTING_API_KEY")
     task_repository = build_task_repository(settings)
     http_client = httpx.Client(timeout=30.0)
+    token_refresh_service = None
     try:
         alibaba_client = build_alibaba_client(settings, http_client)
         ai_workflow = build_ai_workflow(settings, task_repository, http_client)
@@ -355,6 +358,19 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
 
         # 提取 Coze 客户端用于图片优化工作流
         coze_client = ai_workflow.coze_client if ai_workflow else None
+
+        # 构建店铺凭证管理器
+        shop_credential_manager = build_shop_credential_manager(
+            settings.resolved_data_dir / "shop_credentials.db",
+            http_client,
+        )
+
+        # 启动Token自动刷新服务（2小时检查一次）
+        token_refresh_service = build_token_refresh_service(
+            shop_credential_manager,
+            interval_seconds=7200,
+        )
+        token_refresh_service.start()
 
         category_service = CategoryService(alibaba_client) if alibaba_client else None
         app = create_app(
@@ -403,12 +419,15 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
                 ArtifactStore(settings.resolved_output_dir),
                 ArtifactStore(settings.resolved_input_dir),
             ),
+            shop_credential_manager=shop_credential_manager,
             settings=settings,
             api_key=api_key,
             max_request_body_bytes=settings.max_request_body_bytes,
         )
         uvicorn.run(app, host=host or settings.host, port=port or settings.port)
     finally:
+        if token_refresh_service is not None:
+            token_refresh_service.stop()
         http_client.close()
 
 

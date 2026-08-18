@@ -47,6 +47,8 @@ from auto_listing.web.logistics_routes import (
 from auto_listing.web.operations_config_routes import create_operations_config_router
 from auto_listing.web.full_pipeline_routes import create_full_pipeline_router
 from auto_listing.web.input_upload_routes import create_input_upload_router
+from auto_listing.web.shop_routes import create_shop_router
+from auto_listing.web.oauth_routes import create_oauth_router
 
 
 def create_app(
@@ -66,6 +68,7 @@ def create_app(
     draft_video_workflow: DraftVideoWorkflowProtocol | None = None,
     intelligent_detail_workflow: IntelligentDetailProtocol | None = None,
     image_optimization_workflow: ImageOptimizationProtocol | None = None,
+    shop_credential_manager: object | None = None,
     settings: object | None = None,
     api_key: str | None = None,
     max_request_body_bytes: int = DEFAULT_MAX_REQUEST_BODY_BYTES,
@@ -128,6 +131,7 @@ def create_app(
     app.state.draft_video_workflow = draft_video_workflow
     app.state.intelligent_detail_workflow = intelligent_detail_workflow
     app.state.image_optimization_workflow = image_optimization_workflow
+    app.state.shop_credential_manager = shop_credential_manager
     app.state.settings = settings
     app.include_router(create_api_router())
     app.include_router(create_ai_router())
@@ -141,6 +145,8 @@ def create_app(
     app.include_router(create_operations_config_router())
     app.include_router(create_full_pipeline_router())
     app.include_router(create_input_upload_router())
+    app.include_router(create_shop_router())
+    app.include_router(create_oauth_router())
 
     app.add_middleware(SecurityHeadersMiddleware)
     if api_key:
