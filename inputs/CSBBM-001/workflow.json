@@ -1,0 +1,20 @@
+{
+  "images": {
+    "Product_Name": "纯色包包帽",
+    "parameters": "蓝色，黑色，咖啡色，米色，灰色，红色",
+    "platform": "1688"
+  },
+  "shuxing": {
+    "lieu": "成人帽",
+    "product_name": "纯色包包帽"
+  },
+  "title": {
+    "brand_name": "",
+    "candidate_count": 4,
+    "current_title": "",
+    "max_results": 10,
+    "product_info": "纯色包包帽",
+    "task_type": "optimize",
+    "top_k": 10
+  }
+}

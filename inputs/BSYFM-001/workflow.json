@@ -1,0 +1,20 @@
+{
+  "images": {
+    "Product_Name": "冰丝养蜂帽",
+    "parameters": "粉色，黑色，米色，浅灰，深灰",
+    "platform": "1688"
+  },
+  "shuxing": {
+    "lieu": "成人帽",
+    "product_name": "冰丝养蜂帽"
+  },
+  "title": {
+    "brand_name": "",
+    "candidate_count": 4,
+    "current_title": "",
+    "max_results": 10,
+    "product_info": "冰丝养蜂帽",
+    "task_type": "optimize",
+    "top_k": 10
+  }
+}

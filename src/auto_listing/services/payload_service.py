@@ -403,7 +403,11 @@ def _build_pricing_values(
     draft: ProductDraft,
     sale_values: Mapping[tuple[str, str], object],
 ) -> dict[str, object]:
-    """按草稿报价模式构造互斥的 skuTable 或 priceRange。"""
+    """按草稿报价模式构造 skuTable 和报价参数。
+
+    数量报价模式下同时生成 skuTable 和 priceRange，模拟 1688 后台操作流程：
+    先按规格报价生成 SKU table，再切换到数量报价设置三档价。
+    """
     if draft.pricing.mode is DraftPricingMode.QUANTITY:
         return {
             "quotationType": {"value": 2},
@@ -414,6 +418,7 @@ def _build_pricing_values(
                 }
                 for item in draft.pricing.quantity_ranges
             ],
+            "skuTable": _build_sku_table(draft, sale_values),
             "totalSales": draft.pricing.total_sales,
         }
     return {

@@ -374,7 +374,7 @@ class StableAssetSchemaClient(FakeAlbumClient):
 
 
 def test_quantity_prepare_uses_asset_bound_schema_and_manifest(tmp_path: Path) -> None:
-    """数量报价最终 Schema 请求不得含 skuTable，并绑定运营摘要。"""
+    """数量报价模式下同时生成 skuTable 和 priceRange，并绑定运营摘要。"""
     from tests.unit.test_draft_assembly_workflow import _raw_schema
 
     tasks = _draft_ready_repository(tmp_path)
@@ -414,7 +414,8 @@ def test_quantity_prepare_uses_asset_bound_schema_and_manifest(tmp_path: Path) -
 
     assert client.sub_requests
     final_values = client.sub_requests[-1]["data"]
-    assert "skuTable" not in final_values
+    # 数量报价模式：必须同时有 skuTable 和 priceRange
+    assert "skuTable" in final_values, "数量报价需要 skuTable（模拟后台先按规格再切数量报价流程）"
     assert "priceRange" in final_values
     assert "example.com" not in str(client.sub_requests)
     manifest = UploadStore(tmp_path).load_manifest("JOB-1")

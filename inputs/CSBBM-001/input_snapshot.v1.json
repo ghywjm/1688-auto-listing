@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "task_id": "CSBBM-001",
+  "album_name": "1688自动上架",
+  "workflow_parameters": {
+    "title": {
+      "product_info": "纯色包包帽",
+      "current_title": "",
+      "task_type": "optimize",
+      "max_results": 10,
+      "top_k": 10,
+      "candidate_count": 4,
+      "brand_name": ""
+    },
+    "images": {
+      "parameters": "蓝色，黑色，咖啡色，米色，灰色，红色",
+      "platform": "1688",
+      "Product_Name": "纯色包包帽"
+    },
+    "shuxing": {
+      "lieu": "成人帽",
+      "product_name": "纯色包包帽"
+    }
+  },
+  "files": [
+    {
+      "slot": "intro_video",
+      "relative_path": "videos/intro.mp4",
+      "original_name": "20240911_4069eacaef08d1ea_481171001319_167491627711224_published_mp4_264_hd_taobao.mp4",
+      "media_type": "video/mp4",
+      "size_bytes": 3527925,
+      "sha256": "8e44c72c0c85630dbf73db6e54d6c642b689def7c527e2874a02af89d8a9e684"
+    },
+    {
+      "slot": "main",
+      "relative_path": "main/0000.jpg",
+      "original_name": "5319CE8E5633453A864660841EFEB553.jpg",
+      "media_type": "image/jpeg",
+      "size_bytes": 42284,
+      "sha256": "f45fd32fde153b1ed5891ecfe3940b1ea496b01308cd1fe513854279c24a4e78"
+    },
+    {
+      "slot": "main_video",
+      "relative_path": "videos/main.mp4",
+      "original_name": "20240911_4069eacaef08d1ea_481171001319_167491627711224_published_mp4_264_hd_taobao.mp4",
+      "media_type": "video/mp4",
+      "size_bytes": 3527925,
+      "sha256": "8e44c72c0c85630dbf73db6e54d6c642b689def7c527e2874a02af89d8a9e684"
+    },
+    {
+      "slot": "moban",
+      "relative_path": "moban/0000.png",
+      "original_name": "微信图片_20260817220726_605_16.jpg",
+      "media_type": "image/png",
+      "size_bytes": 2003206,
+      "sha256": "1647aa959189bcc52899c0ce355ccc32c54a6ce7d6d84db581cec6176e792aba"
+    },
+    {
+      "slot": "sku",
+      "relative_path": "sku/0000.jpg",
+      "original_name": "2C0C834359D14DFAB7D96FE17F4B3CD3.jpg",
+      "media_type": "image/jpeg",
+      "size_bytes": 42425,
+      "sha256": "0e37e277f8b4c72c24846094085ba5770f6657364409f507142d0948145a840f"
+    },
+    {
+      "slot": "sku",
+      "relative_path": "sku/0001.jpg",
+      "original_name": "4CF76ED3A77D40CE93F4D53D4818B333.jpg",
+      "media_type": "image/jpeg",
+      "size_bytes": 42237,
+      "sha256": "a7911351941b55cfe6d3db58b3428eac37b1c65210e6effc1bafb6250a05240f"
+    },
+    {
+      "slot": "sku",
+      "relative_path": "sku/0002.jpg",
+      "original_name": "62B89CB412E140818A7FF64C445B9173.jpg",
+      "media_type": "image/jpeg",
+      "size_bytes": 39148,
+      "sha256": "0425bb2b68495d4cd05eddc91f0f2a71ff1c7ab468793151d29c3e6c0ad42c77"
+    },
+    {
+      "slot": "sku",
+      "relative_path": "sku/0003.jpg",
+      "original_name": "5319CE8E5633453A864660841EFEB553.jpg",
+      "media_type": "image/jpeg",
+      "size_bytes": 42284,
+      "sha256": "f45fd32fde153b1ed5891ecfe3940b1ea496b01308cd1fe513854279c24a4e78"
+    },
+    {
+      "slot": "sku",
+      "relative_path": "sku/0004.jpg",
+      "original_name": "18318E444890414BACF9A98D6D047741.jpg",
+      "media_type": "image/jpeg",
+      "size_bytes": 33864,
+      "sha256": "240fd9cdd25075edc32ad2842896a3145bb6c644a053ae57fb1d497c6c6e0de8"
+    },
+    {
+      "slot": "sku",
+      "relative_path": "sku/0005.jpg",
+      "original_name": "B89FE953A8B645FB80599D74E1AB2CC5.jpg",
+      "media_type": "image/jpeg",
+      "size_bytes": 38509,
+      "sha256": "139193629729e593df36586cac6abb1284d46ac4263c34e034f09ac02725b61b"
+    }
+  ],
+  "snapshot_sha256": "bf24c23760d39385b372013dc33595037b9d09ee0e7697e749a9ab1b0f309e5d"
+}

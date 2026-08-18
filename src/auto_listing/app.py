@@ -360,8 +360,10 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         coze_client = ai_workflow.coze_client if ai_workflow else None
 
         # 构建店铺凭证管理器
+        data_dir = settings.resolved_output_dir / ".state"
+        data_dir.mkdir(parents=True, exist_ok=True)
         shop_credential_manager = build_shop_credential_manager(
-            settings.resolved_data_dir / "shop_credentials.db",
+            data_dir / "shop_credentials.db",
             http_client,
         )
 

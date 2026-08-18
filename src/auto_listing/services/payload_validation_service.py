@@ -172,12 +172,13 @@ def _validate_pricing_mode(
                 )
             )
         return issues
-    if "skuTable" in form_values:
+    # 数量报价模式：必须同时有 skuTable 和 priceRange
+    if not isinstance(form_values.get("skuTable"), list) or not form_values.get("skuTable"):
         issues.append(
             PayloadValidationIssue(
-                code="QUANTITY_SKU_TABLE_FORBIDDEN",
+                code="QUANTITY_SKU_TABLE_REQUIRED",
                 field="data_body.formValues.skuTable",
-                message="按数量报价不得提交 skuTable",
+                message="数量报价必须提交非空 skuTable（模拟后台先按规格报价再切换数量报价流程）",
             )
         )
     if not _valid_price_ranges(form_values.get("priceRange")):

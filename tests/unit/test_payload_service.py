@@ -907,7 +907,7 @@ def test_build_dynamic_components_formats_cbucheckbox_scalar_for_single() -> Non
 
 
 def test_quantity_payload_uses_price_range_and_per_sku_packaged_measurements() -> None:
-    """数量报价应排除 skuTable，并逐 SKU 提交各自最终打包重尺。"""
+    """数量报价模式下同时生成 skuTable 和 priceRange，模拟 1688 后台操作流程。"""
     from tests.unit.test_attribute_result_v2_assembler import (
         _assemble,
         _result,
@@ -962,7 +962,7 @@ def test_quantity_payload_uses_price_range_and_per_sku_packaged_measurements() -
     )
 
     form = payload.data_body["formValues"]
-    assert "skuTable" not in form
+    assert "skuTable" in form
     assert form["quotationType"] == {"value": 2}
     assert form["priceRange"] == [
         {"pricerange_beginAmount": 1, "pricerange_price": "0.9000"},
