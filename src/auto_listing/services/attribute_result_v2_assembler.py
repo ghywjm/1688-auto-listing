@@ -267,23 +267,8 @@ def _build_pricing(
     result: AttributeWorkflowOutputV2,
     operations: EffectiveOperationsProfile,
 ) -> DraftPricing:
-    """多SKU时强制按规格定价，单SKU时按工作流决策选择。"""
+    """按工作流报价决策选择规格价格或运营数量阶梯。"""
     total_sales = sum(sku.stock for sku in result.sku_table)
-
-    # 多SKU场景：必须使用按规格定价（1688 API限制）
-    if len(result.sku_table) > 1:
-        unified_price = None
-        if operations.pricing is not None and operations.pricing.ranges:
-            # 使用运营配置第一档价格作为所有SKU的统一价格
-            unified_price = str(operations.pricing.ranges[0].unit_price)
-
-        return DraftPricing(
-            mode=DraftPricingMode.SPECIFICATION,
-            total_sales=total_sales,
-            unified_sku_price=unified_price,
-        )
-
-    # 单SKU场景：按工作流决策
     if (
         result.pricing_values.quotation_type is not None
         and result.pricing_values.quotation_type.value == 2
@@ -296,7 +281,6 @@ def _build_pricing(
             matched_rule_id=operations.pricing.rule_id,
             rule_version=operations.pricing.rule_version,
         )
-
     return DraftPricing(
         mode=DraftPricingMode.SPECIFICATION,
         total_sales=total_sales,
@@ -347,17 +331,11 @@ def _build_sku(
     }
     if not required_names.issubset(sale_values):
         raise DraftValidationError([f"SKU {sku.sku_code} 缺少必填销售属性组合"])
-    # 计算SKU价格
-    if pricing.mode is DraftPricingMode.SPECIFICATION:
-        # 优先使用统一价格（多SKU场景）
-        if pricing.unified_sku_price is not None:
-            price = pricing.unified_sku_price
-        else:
-            # 否则从工作流输出读取规格价格
-            price = _specification_price(result, sku)
-    else:
-        # 按数量定价模式下SKU不需要独立价格
-        price = None
+    price = (
+        _specification_price(result, sku)
+        if pricing.mode is DraftPricingMode.SPECIFICATION
+        else None
+    )
     combination_key = "|".join(f"{name}={sale_values[name]}" for name in sorted(sale_values))
     return DraftSku(
         combination_key=combination_key,
