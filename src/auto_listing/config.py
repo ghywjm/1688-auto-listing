@@ -157,6 +157,10 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("ALIBABA_ACCESS_TOKEN", "AUTO_LISTING_ALIBABA_ACCESS_TOKEN"),
     )
+    alibaba_refresh_token: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ALIBABA_REFRESH_TOKEN", "AUTO_LISTING_ALIBABA_REFRESH_TOKEN"),
+    )
     alibaba_album_name: str = "1688自动上架"
     alibaba_buyer_protection_fhbz_service_code: str = "ssbxsfh"
     jushuitan_app_key: SecretStr | None = Field(

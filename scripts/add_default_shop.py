@@ -22,6 +22,11 @@ def main():
     app_key = settings.alibaba_app_key.get_secret_value() if settings.alibaba_app_key else None
     app_secret = settings.alibaba_app_secret.get_secret_value() if settings.alibaba_app_secret else None
     access_token = settings.alibaba_access_token.get_secret_value() if settings.alibaba_access_token else None
+    refresh_token = (
+        settings.alibaba_refresh_token.get_secret_value()
+        if settings.alibaba_refresh_token
+        else "PLACEHOLDER_REFRESH_TOKEN"
+    )
 
     if not all([app_key, app_secret, access_token]):
         print("❌ 环境变量中缺少1688凭证")
@@ -36,7 +41,7 @@ def main():
         app_key=app_key,
         app_secret=SecretStr(app_secret),
         access_token=SecretStr(access_token),
-        refresh_token=SecretStr("PLACEHOLDER_REFRESH_TOKEN"),  # 占位符
+        refresh_token=SecretStr(refresh_token),
         access_token_expires_at=now + timedelta(hours=10),  # 假设还有10小时
         refresh_token_expires_at=now + timedelta(days=180),  # 6个月
         is_active=True,
@@ -58,8 +63,11 @@ def main():
         print(f"   店铺ID: {credential.shop_id}")
         print(f"   App Key: {credential.app_key}")
         print(f"   数据库: {db_path}")
-        print(f"\n⚠️  注意：此店铺使用占位符refresh_token，无法自动刷新")
-        print(f"   建议：完成店铺选择器后，通过OAuth重新授权此店铺")
+        if refresh_token == "PLACEHOLDER_REFRESH_TOKEN":
+            print(f"\n⚠️  注意：此店铺使用占位符refresh_token，无法自动刷新")
+            print(f"   建议：export ALIBABA_REFRESH_TOKEN=<真实长效令牌> 后重新运行本脚本")
+        else:
+            print(f"\n✅ refresh_token 已注入，可自动刷新")
         return 0
     except Exception as e:
         print(f"❌ 保存失败: {e}")
