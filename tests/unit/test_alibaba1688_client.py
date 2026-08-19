@@ -569,62 +569,46 @@ def test_get_video_parses_transcoding_result() -> None:
     assert result.address == "https://cdn.example.com/88888.mp4"
 
 
-def test_attach_video_sends_correct_params_and_returns_true(monkeypatch) -> None:
+def test_attach_video_sends_correct_params_and_returns_true() -> None:
     """attach_video 必须携带 productId/location/videoId 并在 result=true 时返回 True。"""
-    captured: dict[str, object] = {}
 
-    class FakeResponse:
-        def raise_for_status(self) -> None:
-            """模拟请求成功。"""
-
-        def json(self) -> dict[str, object]:
-            """返回官方文档示例的成功响应。"""
-            return {"success": True, "result": True}
-
-    class FakeHttpClient:
-        def post(self, url, *, data, files, timeout):
-            """记录调用参数并返回固定成功响应。"""
-            captured["url"] = url
-            captured["data"] = data
-            return FakeResponse()
+    def handler(request: httpx.Request) -> httpx.Response:
+        """校验视频中心 attach 接口路径与表单参数。"""
+        assert request.url.path.endswith(
+            "/param2/1/com.alibaba.multimedia/alibaba.video.videocenter.attach/123456"
+        )
+        form = parse_qs(request.content.decode("utf-8"))
+        assert form["productId"] == ["123456"]
+        assert form["location"] == ["detailVideo"]
+        assert form["videoId"] == ["987654"]
+        return httpx.Response(200, json={"success": True, "result": True})
 
     client = Alibaba1688Client(
-        app_key="APPKEY",
-        app_secret="SECRET",
-        access_token="TOKEN",
-        http_client=FakeHttpClient(),
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
     )
 
     result = client.attach_video("123456", 987654, "detailVideo")
 
     assert result is True
-    assert captured["data"]["productId"] == "123456"
-    assert captured["data"]["location"] == "detailVideo"
-    assert captured["data"]["videoId"] == 987654
-    assert "com.alibaba.multimedia" in captured["url"]
 
 
 def test_attach_video_returns_false_on_business_failure() -> None:
     """1688 返回 result=false 时必须返回 False 而不是抛异常。"""
 
-    class FakeResponse:
-        def raise_for_status(self) -> None:
-            """模拟请求成功。"""
-
-        def json(self) -> dict[str, object]:
-            """返回官方文档示例的业务失败响应。"""
-            return {"success": True, "result": False}
-
-    class FakeHttpClient:
-        def post(self, url, *, data, files, timeout):
-            """返回固定业务失败响应。"""
-            return FakeResponse()
+    def handler(request: httpx.Request) -> httpx.Response:
+        """返回官方文档示例的业务失败响应。"""
+        return httpx.Response(200, json={"success": True, "result": False})
 
     client = Alibaba1688Client(
-        app_key="APPKEY",
-        app_secret="SECRET",
-        access_token="TOKEN",
-        http_client=FakeHttpClient(),
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
     )
 
     result = client.attach_video("123456", 987654, "detailVideo")
