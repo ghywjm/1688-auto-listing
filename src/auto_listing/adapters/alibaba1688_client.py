@@ -328,6 +328,20 @@ class Alibaba1688Client:
             raise AlibabaResponseError("视频查询响应缺少 result")
         return VideoCenterGetResult.model_validate(result)
 
+    def attach_video(self, product_id: str, video_id: int, location: str) -> bool:
+        """将视频中心的视频关联到商品指定展示位，返回是否绑定成功。"""
+        payload = self._call(
+            "alibaba.video.videocenter.attach",
+            {
+                "productId": product_id,
+                "location": location,
+                "videoId": video_id,
+            },
+            namespace="com.alibaba.multimedia",
+        )
+        self._raise_top_level_error(payload)
+        return bool(payload.get("result"))
+
     def publish_product(self, payload: PublishPayload) -> dict[str, object]:
         """调用新版商品发布接口并解码 itemId 等发布结果。"""
         raw = self._call(
