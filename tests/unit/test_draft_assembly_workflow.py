@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -257,3 +258,106 @@ def test_completed_assembly_rejects_changed_profile_request(tmp_path: Path) -> N
 
     with pytest.raises(DraftValidationError, match="已锁定"):
         workflow.assemble("TASK-1", operations_profile_id="OTHER")
+
+
+def test_load_videos_config_reads_from_input_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """input_snapshot.v1.json 中的 main_video / intro_video 槽位应映射到本地路径。"""
+    monkeypatch.chdir(tmp_path)
+    job_id = "TASK-1"
+    input_ref = "bxx"
+    title_dir = Path("output") / job_id / "title"
+    title_dir.mkdir(parents=True)
+    (title_dir / "input_manifest.json").write_text(
+        '{"input_ref": "' + input_ref + '"}',
+        encoding="utf-8",
+    )
+
+    snapshot_dir = Path("inputs") / input_ref
+    snapshot_dir.mkdir(parents=True)
+    snapshot = {
+        "version": 1,
+        "task_id": input_ref,
+        "album_name": None,
+        "workflow_parameters": {},
+        "files": [
+            {
+                "slot": "main_video",
+                "relative_path": "videos/main.mp4",
+                "original_name": "main.mp4",
+                "media_type": "video/mp4",
+                "size_bytes": 12,
+                "sha256": "a" * 64,
+            },
+            {
+                "slot": "intro_video",
+                "relative_path": "videos/intro.mp4",
+                "original_name": "intro.mp4",
+                "media_type": "video/mp4",
+                "size_bytes": 34,
+                "sha256": "b" * 64,
+            },
+            {
+                "slot": "main",
+                "relative_path": "main/0000.jpg",
+                "original_name": "main.jpg",
+                "media_type": "image/jpeg",
+                "size_bytes": 56,
+                "sha256": "c" * 64,
+            },
+        ],
+        "snapshot_sha256": "d" * 64,
+    }
+    (snapshot_dir / "input_snapshot.v1.json").write_text(
+        json.dumps(snapshot, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    workflow, _, _, _, _ = _workflow(tmp_path)
+    videos = workflow._load_videos_config(job_id)
+
+    assert videos is not None
+    assert videos.main_video_local_path == "videos/main.mp4"
+    assert videos.intro_video_local_path == "videos/intro.mp4"
+    assert videos.main_video_url is None
+    assert videos.intro_video_url is None
+
+
+def test_load_videos_config_falls_back_to_workflow_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """旧 workflow.json videos 段仍可作为兜底，保留向后兼容。"""
+    monkeypatch.chdir(tmp_path)
+    job_id = "TASK-1"
+    input_ref = "legacy"
+    title_dir = Path("output") / job_id / "title"
+    title_dir.mkdir(parents=True)
+    (title_dir / "input_manifest.json").write_text(
+        '{"input_ref": "' + input_ref + '"}',
+        encoding="utf-8",
+    )
+
+    inputs_dir = Path("inputs") / input_ref
+    inputs_dir.mkdir(parents=True)
+    (inputs_dir / "workflow.json").write_text(
+        json.dumps(
+            {
+                "videos": {
+                    "main_video_path": "videos/main.mp4",
+                    "intro_video_url": "https://example.com/intro.mp4",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    workflow, _, _, _, _ = _workflow(tmp_path)
+    videos = workflow._load_videos_config(job_id)
+
+    assert videos is not None
+    assert videos.main_video_local_path == "videos/main.mp4"
+    assert videos.intro_video_local_path is None
+    assert videos.intro_video_url == "https://example.com/intro.mp4"

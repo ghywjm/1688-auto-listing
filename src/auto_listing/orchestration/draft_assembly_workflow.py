@@ -236,8 +236,13 @@ class DraftAssemblyWorkflow:
         )
 
     def _load_videos_config(self, job_id: str) -> DraftVideos | None:
-        """从输入目录的 workflow.json 读取视频配置。"""
-        # 尝试从 title 工作流的 input_ref 获取输入目录
+        """从输入快照读取 main_video / intro_video 槽位的本地路径。
+
+        旧实现从 ``workflow.json`` 的 ``videos`` 段读取，但前端上传流程不再
+        写入该字段，导致视频从未进入草稿。现改为扫描
+        ``input_snapshot.v1.json`` 中 slot 为 main_video / intro_video 的
+        ``relative_path``。
+        """
         title_manifest_path = Path("output") / job_id / "title" / "input_manifest.json"
         if not title_manifest_path.exists():
             return None
@@ -249,6 +254,32 @@ class DraftAssemblyWorkflow:
             if not input_ref:
                 return None
 
+            snapshot_path = Path("inputs") / input_ref / "input_snapshot.v1.json"
+            if snapshot_path.exists():
+                with open(snapshot_path) as f:
+                    snapshot = json.load(f)
+                files = snapshot.get("files") if isinstance(snapshot, dict) else None
+                if isinstance(files, list):
+                    main_video_path: str | None = None
+                    intro_video_path: str | None = None
+                    for entry in files:
+                        if not isinstance(entry, dict):
+                            continue
+                        slot = entry.get("slot")
+                        rel_path = entry.get("relative_path")
+                        if not isinstance(rel_path, str) or not rel_path:
+                            continue
+                        if slot == "main_video":
+                            main_video_path = rel_path
+                        elif slot == "intro_video":
+                            intro_video_path = rel_path
+                    if main_video_path or intro_video_path:
+                        return DraftVideos(
+                            main_video_local_path=main_video_path,
+                            intro_video_local_path=intro_video_path,
+                        )
+
+            # 后向兼容：旧 workflow.json 仍可能携带 videos 段，便于手工任务复用。
             workflow_path = Path("inputs") / input_ref / "workflow.json"
             if not workflow_path.exists():
                 return None
@@ -260,17 +291,11 @@ class DraftAssemblyWorkflow:
             if not videos_config:
                 return None
 
-            # 支持相对路径和绝对路径
-            main_video_path = videos_config.get("main_video_path")
-            intro_video_path = videos_config.get("intro_video_path")
-            main_video_url = videos_config.get("main_video_url")
-            intro_video_url = videos_config.get("intro_video_url")
-
             return DraftVideos(
-                main_video_local_path=main_video_path,
-                intro_video_local_path=intro_video_path,
-                main_video_url=main_video_url,
-                intro_video_url=intro_video_url,
+                main_video_local_path=videos_config.get("main_video_path"),
+                intro_video_local_path=videos_config.get("intro_video_path"),
+                main_video_url=videos_config.get("main_video_url"),
+                intro_video_url=videos_config.get("intro_video_url"),
             )
         except Exception:
             # 如果读取失败，返回 None，不阻塞草稿组装
