@@ -157,13 +157,17 @@ def _build_attributes(
     for prop in schema.item_properties:
         raw = result.cat_prop.get(prop.name)
         text = raw.text.strip() if raw is not None else ""
-        try:
-            value = _resolve_text(prop, text)
-        except DraftValidationError as exc:
-            issues.extend(str(issue) for issue in exc.issues)
-            value = None
+        # 优先使用工作流返回的 value，如果没有则通过 text 反查
+        if raw is not None and raw.value is not None:
+            value = raw.value
+        else:
+            try:
+                value = _resolve_text(prop, text)
+            except DraftValidationError as exc:
+                issues.extend(str(issue) for issue in exc.issues)
+                value = None
         if prop.required and value is None:
-            issues.append(f"必填普通属性“{prop.label}”尚未填写")
+            issues.append(f"必填普通属性{prop.label}尚未填写")
         attributes[prop.name] = DraftAttribute(
             name=prop.name,
             property_id=prop.property_id,

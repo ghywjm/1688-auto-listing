@@ -33,6 +33,7 @@ class CategoryPropertyResultV2(StrictAttributeModel):
     customizable: bool
     label: str = Field(min_length=1)
     text: str = ""
+    value: JsonValue | None = None
     required: bool
     max_items: int = Field(ge=0)
 
