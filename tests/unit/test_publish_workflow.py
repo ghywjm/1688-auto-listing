@@ -391,3 +391,40 @@ def test_publish_attaches_intro_video_when_cached(tmp_path: Path) -> None:
     assert attach_marker["video_id"] == 987654
     assert attach_marker["product_id"] == "123456"
     assert "attached_at" in attach_marker
+
+
+def test_publish_succeeds_even_when_attach_raises(tmp_path: Path) -> None:
+    """attach 调用抛异常时必须写错误文件，但 publish 仍返回发布成功结果。"""
+    publisher = AttachCapablePublisher(attach_error=RuntimeError("网络超时"))
+    workflow, tasks, _, artifacts = _create_ready_workflow(tmp_path, publisher)
+    artifacts.write_json(
+        "JOB-1",
+        "video/intro_video_id.json",
+        {"video_id": 987654, "status": "ready", "uploaded_at": "2026-08-19T00:00:00Z"},
+    )
+
+    result = workflow.publish("JOB-1", "PUBLISH-JOB-1")
+
+    assert result["item_id"] == "123456"
+    assert tasks.load("JOB-1").state is TaskState.PUBLISHED
+    error = artifacts.read_json("JOB-1", "video/intro_video_attach_error.json")
+    assert error["video_id"] == 987654
+    assert "网络超时" in error["error"]
+    assert not artifacts.exists("JOB-1", "video/intro_video_attach.json")
+
+
+def test_publish_succeeds_even_when_attach_returns_false(tmp_path: Path) -> None:
+    """1688 明确返回绑定失败时必须写错误文件，但 publish 仍返回发布成功结果。"""
+    publisher = AttachCapablePublisher(attach_result=False)
+    workflow, tasks, _, artifacts = _create_ready_workflow(tmp_path, publisher)
+    artifacts.write_json(
+        "JOB-1",
+        "video/intro_video_id.json",
+        {"video_id": 987654, "status": "ready", "uploaded_at": "2026-08-19T00:00:00Z"},
+    )
+
+    result = workflow.publish("JOB-1", "PUBLISH-JOB-1")
+
+    assert result["item_id"] == "123456"
+    error = artifacts.read_json("JOB-1", "video/intro_video_attach_error.json")
+    assert "result=false" in error["error"]
