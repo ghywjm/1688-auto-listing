@@ -208,6 +208,10 @@ class PublisherGateway(Protocol):
         """提交商品发布参数。"""
         ...
 
+    def attach_video(self, product_id: str, video_id: int, location: str) -> bool:
+        """将视频中心的视频关联到商品指定展示位。"""
+        ...
+
 
 class AttributeWorkflowGateway(Protocol):
     """声明属性工作流适配器必须实现的版本化边界。"""
