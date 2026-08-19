@@ -430,3 +430,21 @@ def test_publish_succeeds_even_when_attach_returns_false(tmp_path: Path) -> None
     error = artifacts.read_json("JOB-1", "video/intro_video_attach_error.json")
     assert "result=false" in error["error"]
     assert not artifacts.exists("JOB-1", "video/intro_video_attach.json")
+
+
+def test_publish_does_not_reattach_when_marker_already_matches(tmp_path: Path) -> None:
+    """已存在匹配的成功标记时，重新触发 attach 逻辑不得再次调用远程接口。"""
+    publisher = AttachCapablePublisher(attach_result=True)
+    workflow, tasks, _, artifacts = _create_ready_workflow(tmp_path, publisher)
+    artifacts.write_json(
+        "JOB-1",
+        "video/intro_video_id.json",
+        {"video_id": 987654, "status": "ready", "uploaded_at": "2026-08-19T00:00:00Z"},
+    )
+
+    workflow.publish("JOB-1", "PUBLISH-JOB-1")
+    assert len(publisher.attach_calls) == 1
+
+    workflow._attach_intro_video("JOB-1", "123456")
+
+    assert len(publisher.attach_calls) == 1
