@@ -21,22 +21,52 @@ class WorkflowProgressProtocol(Protocol):
         ...
 
 
+class DraftAssemblyProtocol(Protocol):
+    """声明协调器需要的草稿组装能力。"""
+
+    def assemble(
+        self,
+        job_id: str,
+        *,
+        operations_profile_id: str | None = None,
+    ) -> object:
+        """汇合三路结果和运营配置。"""
+        ...
+
+
+class PayloadPreparationProtocol(Protocol):
+    """声明协调器需要的发布参数准备能力。"""
+
+    def prepare(self, task_id: str) -> object:
+        """生成并保存发布参数。"""
+        ...
+
+
 class WorkflowProgressCoordinator:
     """扫描持久化活动任务，由后端唯一调度远程状态刷新。"""
 
-    _ACTIVE_STATES = (TaskState.CONTEXT_READY, TaskState.WORKFLOWS_RUNNING)
+    _ACTIVE_STATES = (
+        TaskState.CONTEXT_READY,
+        TaskState.WORKFLOWS_RUNNING,
+        TaskState.RESULTS_READY,
+        TaskState.DRAFT_READY,
+    )
 
     def __init__(
         self,
         task_repository: TaskRepository,
         progress_service: WorkflowProgressProtocol,
         *,
+        draft_assembly: DraftAssemblyProtocol | None = None,
+        payload_workflow: PayloadPreparationProtocol | None = None,
         interval_seconds: float = 10.0,
         page_size: int = 100,
     ) -> None:
         """保存仓储、刷新服务和轮询参数。"""
         self.task_repository = task_repository
         self.progress_service = progress_service
+        self.draft_assembly = draft_assembly
+        self.payload_workflow = payload_workflow
         self.interval_seconds = interval_seconds
         self.page_size = page_size
         self._stop_event = Event()
@@ -72,7 +102,26 @@ class WorkflowProgressCoordinator:
             task = self.task_repository.load(task_id)
             return WorkflowProgressReport(task_id=task_id, task_state=task.state)
         try:
-            return self.progress_service.refresh(task_id)
+            report = self.progress_service.refresh(task_id)
+            task = self.task_repository.load(task_id)
+
+            if task.state == TaskState.RESULTS_READY and self.draft_assembly is not None:
+                logger.info("任务 %s 三路完成，自动组装草稿", task_id)
+                try:
+                    self.draft_assembly.assemble(task_id, operations_profile_id=None)
+                    logger.info("任务 %s 草稿组装完成", task_id)
+                except Exception:
+                    logger.exception("任务 %s 自动组装草稿失败", task_id)
+
+            elif task.state == TaskState.DRAFT_READY and self.payload_workflow is not None:
+                logger.info("任务 %s 草稿就绪，自动准备发布参数", task_id)
+                try:
+                    self.payload_workflow.prepare(task_id)
+                    logger.info("任务 %s 发布参数准备完成", task_id)
+                except Exception:
+                    logger.exception("任务 %s 自动准备发布参数失败", task_id)
+
+            return report
         finally:
             task_lock.release()
 
