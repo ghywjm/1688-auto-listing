@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import time
+from datetime import UTC, datetime
+
 from auto_listing.application.ports import (
     ArtifactRepository,
     DraftReaderRepository,
@@ -129,6 +132,7 @@ class PublishWorkflow:
             payload_sha256=digest,
             published_item_id=str(item_id),
         )
+        self._attach_intro_video(job_id, str(item_id))
         return result
 
     def _load_existing_success(self, job_id: str) -> dict[str, object] | None:
@@ -249,3 +253,54 @@ class PublishWorkflow:
         if compute_payload_sha256(payload) != manifest.payload_sha256:
             raise PublishPreconditionError("发布参数 SHA 与发布清单不一致，请重新准备发布参数")
         return payload, manifest
+
+    def _attach_intro_video(self, job_id: str, item_id: str) -> None:
+        """把已缓存的介绍视频关联到商品详情视频位，失败仅记录不影响发布结果。"""
+        cache_path = "video/intro_video_id.json"
+        if not self.artifacts.exists(job_id, cache_path):
+            return
+        marker_path = "video/intro_video_attach.json"
+        if self.artifacts.exists(job_id, marker_path):
+            marker = self.artifacts.read_json(job_id, marker_path)
+            if isinstance(marker, dict) and marker.get("product_id") == item_id:
+                return
+        cached = self.artifacts.read_json(job_id, cache_path)
+        if not isinstance(cached, dict) or "video_id" not in cached:
+            return
+        video_id = int(cached["video_id"])
+        time.sleep(5)
+        try:
+            success = self.publisher.attach_video(item_id, video_id, "detailVideo")
+        except Exception as exc:
+            self.artifacts.write_json(
+                job_id,
+                "video/intro_video_attach_error.json",
+                {
+                    "video_id": video_id,
+                    "product_id": item_id,
+                    "error": str(exc),
+                    "failed_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            return
+        if not success:
+            self.artifacts.write_json(
+                job_id,
+                "video/intro_video_attach_error.json",
+                {
+                    "video_id": video_id,
+                    "product_id": item_id,
+                    "error": "1688 返回绑定失败（result=false）",
+                    "failed_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            return
+        self.artifacts.write_json(
+            job_id,
+            marker_path,
+            {
+                "video_id": video_id,
+                "product_id": item_id,
+                "attached_at": datetime.now(UTC).isoformat(),
+            },
+        )

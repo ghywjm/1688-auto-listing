@@ -371,3 +371,23 @@ def test_publish_skips_attach_when_no_intro_video_cached(tmp_path: Path) -> None
     assert result["item_id"] == "123456"
     assert publisher.attach_calls == []
     assert tasks.load("JOB-1").state is TaskState.PUBLISHED
+
+
+def test_publish_attaches_intro_video_when_cached(tmp_path: Path) -> None:
+    """有 intro_video 缓存时，发布成功后必须调用 attach 并写入成功标记。"""
+    publisher = AttachCapablePublisher(attach_result=True)
+    workflow, tasks, _, artifacts = _create_ready_workflow(tmp_path, publisher)
+    artifacts.write_json(
+        "JOB-1",
+        "video/intro_video_id.json",
+        {"video_id": 987654, "status": "ready", "uploaded_at": "2026-08-19T00:00:00Z"},
+    )
+
+    result = workflow.publish("JOB-1", "PUBLISH-JOB-1")
+
+    assert result["item_id"] == "123456"
+    assert publisher.attach_calls == [("123456", 987654, "detailVideo")]
+    attach_marker = artifacts.read_json("JOB-1", "video/intro_video_attach.json")
+    assert attach_marker["video_id"] == 987654
+    assert attach_marker["product_id"] == "123456"
+    assert "attached_at" in attach_marker
