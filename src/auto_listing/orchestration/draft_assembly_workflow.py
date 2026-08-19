@@ -197,6 +197,21 @@ class DraftAssemblyWorkflow:
             )
             # getSubSchema 可能揭示 base schema 里不存在的属性（如根据面料名称联动出的
             # 主面料成分），必须用 preflight schema 重新汇合一次，否则这些属性会被静默丢弃。
+            # 但第一次 preflight 可能只揭示二级级联属性，需要用新 schema 重新汇合后再次
+            # preflight，才能揭示三级及更深的级联属性（如主面料成分含量）。
+            draft = assemble_attribute_result_v2(
+                attribute,
+                preflight_schema,
+                title,
+                images,
+                profile,
+                job_id=job_id,
+                videos=videos,
+                intelligent_detail=intelligent_detail,
+            )
+            # 第二次 preflight：用包含二级属性的 draft 揭示三级及更深的级联属性
+            preflight_raw, preflight_schema = self._preflight(draft, preflight_raw)
+            # 用完整的 schema 做最终汇合
             final_draft = assemble_attribute_result_v2(
                 attribute,
                 preflight_schema,
