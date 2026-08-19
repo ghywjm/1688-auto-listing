@@ -426,5 +426,7 @@ def test_publish_succeeds_even_when_attach_returns_false(tmp_path: Path) -> None
     result = workflow.publish("JOB-1", "PUBLISH-JOB-1")
 
     assert result["item_id"] == "123456"
+    assert tasks.load("JOB-1").state is TaskState.PUBLISHED
     error = artifacts.read_json("JOB-1", "video/intro_video_attach_error.json")
     assert "result=false" in error["error"]
+    assert not artifacts.exists("JOB-1", "video/intro_video_attach.json")
