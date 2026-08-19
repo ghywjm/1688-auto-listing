@@ -13,7 +13,17 @@ RUN groupadd --gid 10001 appuser \
 
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN python -m pip install --no-cache-dir .
+ARG PIP_INDEX_URL=https://pypi.org/simple
+ARG PIP_TRUSTED_HOST=
+ARG PIP_DEFAULT_TIMEOUT=120
+ARG PIP_RETRIES=10
+
+
+RUN PIP_INDEX_URL="${PIP_INDEX_URL}" \
+    PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST}" \
+    PIP_DEFAULT_TIMEOUT="${PIP_DEFAULT_TIMEOUT}" \
+    PIP_RETRIES="${PIP_RETRIES}" \
+    python -m pip install --no-cache-dir .
 
 RUN mkdir -p /app/output /app/inputs /app/config \
     && chown -R appuser:appuser /app
