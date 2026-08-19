@@ -37,6 +37,24 @@ class FakePublisher:
         return {"itemId": 123456, "offerStatus": "PUBLISHED", "qualityScore": 65}
 
 
+class AttachCapablePublisher(FakePublisher):
+    """在基础发布能力之上记录 attach_video 调用参数。"""
+
+    def __init__(self, *, attach_result: bool = True, attach_error: Exception | None = None) -> None:
+        """保存 attach 调用的固定返回值或待抛出异常。"""
+        super().__init__()
+        self.attach_result = attach_result
+        self.attach_error = attach_error
+        self.attach_calls: list[tuple[str, int, str]] = []
+
+    def attach_video(self, product_id: str, video_id: int, location: str) -> bool:
+        """记录调用参数，按配置返回结果或抛出异常。"""
+        self.attach_calls.append((product_id, video_id, location))
+        if self.attach_error is not None:
+            raise self.attach_error
+        return self.attach_result
+
+
 def _create_ready_workflow(
     tmp_path: Path,
     publisher: object,
@@ -341,3 +359,15 @@ def test_publish_saves_item_id_result_after_success(tmp_path: Path) -> None:
 
     assert workflow.publish("JOB-1", "PUBLISH-JOB-1") == result
     assert publisher.calls == 1
+
+
+def test_publish_skips_attach_when_no_intro_video_cached(tmp_path: Path) -> None:
+    """没有 intro_video 缓存文件时不得调用 attach，也不得报错。"""
+    publisher = AttachCapablePublisher()
+    workflow, tasks, _, artifacts = _create_ready_workflow(tmp_path, publisher)
+
+    result = workflow.publish("JOB-1", "PUBLISH-JOB-1")
+
+    assert result["item_id"] == "123456"
+    assert publisher.attach_calls == []
+    assert tasks.load("JOB-1").state is TaskState.PUBLISHED
