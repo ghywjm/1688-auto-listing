@@ -1,5 +1,6 @@
 """验证后端协调器接管三路工作流轮询调度。"""
 
+import logging
 from pathlib import Path
 from threading import Event
 
@@ -43,6 +44,38 @@ class SignalingProgressService(FakeProgressService):
         return report
 
 
+class FakeDraftAssembly:
+    """记录自动组装调用次数并按配置抛错。"""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        """保存是否应抛错。"""
+        self.calls: list[str] = []
+        self.fail = fail
+
+    def assemble(self, job_id: str, *, operations_profile_id: str | None = None) -> object:
+        """记录调用并按配置抛错或返回。"""
+        self.calls.append(job_id)
+        if self.fail:
+            raise RuntimeError("模拟草稿组装失败")
+        return {"job_id": job_id}
+
+
+class FakePayloadWorkflow:
+    """记录自动准备发布参数调用次数并按配置抛错。"""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        """保存是否应抛错。"""
+        self.calls: list[str] = []
+        self.fail = fail
+
+    def prepare(self, task_id: str) -> object:
+        """记录调用并按配置抛错或返回。"""
+        self.calls.append(task_id)
+        if self.fail:
+            raise RuntimeError("模拟发布参数准备失败")
+        return {"task_id": task_id}
+
+
 def _task_in_state(
     repository: SQLiteTaskRepository,
     task_id: str,
@@ -65,6 +98,22 @@ def _task_in_state(
         expected_revision=context.revision,
     )
     if state is TaskState.WORKFLOWS_RUNNING:
+        return
+    if state is TaskState.RESULTS_READY:
+        repository.save(
+            running.model_copy(update={"state": TaskState.RESULTS_READY, "last_error": last_error}),
+            expected_revision=running.revision,
+        )
+        return
+    if state is TaskState.DRAFT_READY:
+        results = repository.save(
+            running.model_copy(update={"state": TaskState.RESULTS_READY}),
+            expected_revision=running.revision,
+        )
+        repository.save(
+            results.model_copy(update={"state": TaskState.DRAFT_READY, "last_error": last_error}),
+            expected_revision=results.revision,
+        )
         return
     repository.save(
         running.model_copy(update={"state": state, "last_error": last_error}),
@@ -124,3 +173,105 @@ def test_start_immediately_recovers_existing_active_tasks(tmp_path: Path) -> Non
         coordinator.stop()
 
     assert progress.calls == ["RECOVER"]
+
+
+def test_auto_advance_draft_stops_after_max_failures(
+    tmp_path: Path, caplog: object
+) -> None:
+    """RESULTS_READY 自动组装连续失败 3 次后停止重试。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    _task_in_state(repository, "STUCK", TaskState.RESULTS_READY)
+    draft = FakeDraftAssembly(fail=True)
+    coordinator = WorkflowProgressCoordinator(
+        repository,
+        FakeProgressService(),
+        draft_assembly=draft,
+        interval_seconds=10,
+    )
+
+    max_attempts = WorkflowProgressCoordinator.AUTO_ADVANCE_MAX_FAILURES
+    with caplog.at_level(logging.INFO, logger="auto_listing.services.workflow_progress_coordinator"):
+        for _ in range(max_attempts + 1):
+            coordinator.refresh_task("STUCK")
+
+    assert len(draft.calls) == max_attempts
+    assert any(
+        "已达重试上限" in record.getMessage() for record in caplog.records
+    )
+
+
+def test_auto_advance_payload_stops_after_max_failures(
+    tmp_path: Path, caplog: object
+) -> None:
+    """DRAFT_READY 自动准备发布参数连续失败 3 次后停止重试。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    _task_in_state(repository, "STUCK", TaskState.DRAFT_READY)
+    payload = FakePayloadWorkflow(fail=True)
+    coordinator = WorkflowProgressCoordinator(
+        repository,
+        FakeProgressService(),
+        payload_workflow=payload,
+        interval_seconds=10,
+    )
+
+    max_attempts = WorkflowProgressCoordinator.AUTO_ADVANCE_MAX_FAILURES
+    with caplog.at_level(logging.INFO, logger="auto_listing.services.workflow_progress_coordinator"):
+        for _ in range(max_attempts + 1):
+            coordinator.refresh_task("STUCK")
+
+    assert len(payload.calls) == max_attempts
+    assert any(
+        "已达重试上限" in record.getMessage() for record in caplog.records
+    )
+
+
+def test_auto_advance_failures_reset_after_state_transition(tmp_path: Path) -> None:
+    """任务离开 RESULTS_READY 时计数清零，回到该状态重新计数。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    _task_in_state(repository, "STUCK", TaskState.RESULTS_READY)
+    draft = FakeDraftAssembly(fail=True)
+    coordinator = WorkflowProgressCoordinator(
+        repository,
+        FakeProgressService(),
+        draft_assembly=draft,
+        interval_seconds=10,
+    )
+
+    coordinator.refresh_task("STUCK")
+    assert coordinator._auto_advance_failures["STUCK"] == 1
+
+    current = repository.load("STUCK")
+    repository.save(
+        current.model_copy(update={"state": TaskState.DRAFT_READY}),
+        expected_revision=current.revision,
+    )
+
+    coordinator.refresh_task("STUCK")
+    assert "STUCK" not in coordinator._auto_advance_failures
+
+
+def test_auto_advance_success_clears_failure_counter(tmp_path: Path) -> None:
+    """自动推进成功后清零计数，后续失败可重新完整计 3 次。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    _task_in_state(repository, "STUCK", TaskState.RESULTS_READY)
+    draft = FakeDraftAssembly(fail=True)
+    coordinator = WorkflowProgressCoordinator(
+        repository,
+        FakeProgressService(),
+        draft_assembly=draft,
+        interval_seconds=10,
+    )
+
+    for _ in range(2):
+        coordinator.refresh_task("STUCK")
+    assert coordinator._auto_advance_failures["STUCK"] == 2
+
+    draft.fail = False
+    coordinator.refresh_task("STUCK")
+    assert "STUCK" not in coordinator._auto_advance_failures
+
+    draft.fail = True
+    max_attempts = WorkflowProgressCoordinator.AUTO_ADVANCE_MAX_FAILURES
+    for _ in range(max_attempts):
+        coordinator.refresh_task("STUCK")
+    assert len(draft.calls) == 2 + 1 + max_attempts

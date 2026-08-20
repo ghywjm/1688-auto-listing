@@ -123,6 +123,11 @@ def refresh_task(self, task_id: str) -> WorkflowProgressReport:
 **风险3**：无法支持需要人工决策的场景（如选择 operations_profile_id）
 - **缓解**：自动推进时使用默认值 `None`；如果需要选择，用户可以回退到 `DRAFT_READY` 后手动操作
 
+**风险4**：永久性数据问题导致日志刷屏、revision 自增、任务变砖
+- **缓解**：协调器在 `WorkflowProgressCoordinator.AUTO_ADVANCE_MAX_FAILURES = 3` 次失败后停止自动推进，日志降级为 `WARNING` 并指明 `last_error`，等待人工介入。计数为内存状态（任务级 `_auto_advance_failures` 字典），与 `_task_locks` 同样在 `_locks_guard` 下读写。
+- **状态转换清零**：任务离开 `RESULTS_READY`/`DRAFT_READY`（成功推进到下一阶段、手工跳转、跨重启等）时自动清零计数；服务重启也会清零。
+- **可观测性**：自动推进日志包含「第 N 次」序号；超限日志包含 task_id、上限值和 last_error，便于排查。
+
 ## 测试验证
 
 1. 创建新任务，等待三路工作流完成

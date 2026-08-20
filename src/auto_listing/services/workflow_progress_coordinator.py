@@ -51,6 +51,7 @@ class WorkflowProgressCoordinator:
         TaskState.RESULTS_READY,
         TaskState.DRAFT_READY,
     )
+    AUTO_ADVANCE_MAX_FAILURES = 3
 
     def __init__(
         self,
@@ -73,6 +74,7 @@ class WorkflowProgressCoordinator:
         self._thread: Thread | None = None
         self._locks_guard = Lock()
         self._task_locks: dict[str, Lock] = {}
+        self._auto_advance_failures: dict[str, int] = {}
 
     def start(self) -> None:
         """启动单个后台协调线程，重复调用保持幂等。"""
@@ -98,6 +100,7 @@ class WorkflowProgressCoordinator:
         """按任务锁防止后台轮询与手动刷新重复查询。"""
         with self._locks_guard:
             task_lock = self._task_locks.setdefault(task_id, Lock())
+            failures = self._auto_advance_failures.get(task_id, 0)
         if not task_lock.acquire(blocking=False):
             task = self.task_repository.load(task_id)
             return WorkflowProgressReport(task_id=task_id, task_state=task.state)
@@ -106,24 +109,73 @@ class WorkflowProgressCoordinator:
             task = self.task_repository.load(task_id)
 
             if task.state == TaskState.RESULTS_READY and self.draft_assembly is not None:
-                logger.info("任务 %s 三路完成，自动组装草稿", task_id)
-                try:
-                    self.draft_assembly.assemble(task_id, operations_profile_id=None)
-                    logger.info("任务 %s 草稿组装完成", task_id)
-                except Exception:
-                    logger.exception("任务 %s 自动组装草稿失败", task_id)
-
+                self._auto_advance_draft(task_id, task, failures)
             elif task.state == TaskState.DRAFT_READY and self.payload_workflow is not None:
-                logger.info("任务 %s 草稿就绪，自动准备发布参数", task_id)
-                try:
-                    self.payload_workflow.prepare(task_id)
-                    logger.info("任务 %s 发布参数准备完成", task_id)
-                except Exception:
-                    logger.exception("任务 %s 自动准备发布参数失败", task_id)
+                self._auto_advance_payload(task_id, task, failures)
+            else:
+                self._reset_auto_advance_failures(task_id)
 
             return report
         finally:
             task_lock.release()
+
+    def _auto_advance_draft(
+        self,
+        task_id: str,
+        task: object,
+        failures: int,
+    ) -> None:
+        """在重试上限内自动组装草稿；超出后转人工处理。"""
+        if failures >= self.AUTO_ADVANCE_MAX_FAILURES:
+            logger.warning(
+                "任务 %s 自动组装草稿已达重试上限（%d 次），请人工介入; last_error=%s",
+                task_id,
+                self.AUTO_ADVANCE_MAX_FAILURES,
+                getattr(task, "last_error", None),
+            )
+            return
+        logger.info("任务 %s 三路完成，自动组装草稿（第 %d 次）", task_id, failures + 1)
+        try:
+            self.draft_assembly.assemble(task_id, operations_profile_id=None)
+            logger.info("任务 %s 草稿组装完成", task_id)
+            self._reset_auto_advance_failures(task_id)
+        except Exception:
+            logger.exception("任务 %s 自动组装草稿失败", task_id)
+            self._record_auto_advance_failure(task_id, failures)
+
+    def _auto_advance_payload(
+        self,
+        task_id: str,
+        task: object,
+        failures: int,
+    ) -> None:
+        """在重试上限内自动准备发布参数；超出后转人工处理。"""
+        if failures >= self.AUTO_ADVANCE_MAX_FAILURES:
+            logger.warning(
+                "任务 %s 自动准备发布参数已达重试上限（%d 次），请人工介入; last_error=%s",
+                task_id,
+                self.AUTO_ADVANCE_MAX_FAILURES,
+                getattr(task, "last_error", None),
+            )
+            return
+        logger.info("任务 %s 草稿就绪，自动准备发布参数（第 %d 次）", task_id, failures + 1)
+        try:
+            self.payload_workflow.prepare(task_id)
+            logger.info("任务 %s 发布参数准备完成", task_id)
+            self._reset_auto_advance_failures(task_id)
+        except Exception:
+            logger.exception("任务 %s 自动准备发布参数失败", task_id)
+            self._record_auto_advance_failure(task_id, failures)
+
+    def _record_auto_advance_failure(self, task_id: str, current_failures: int) -> None:
+        """累加自动推进失败计数。"""
+        with self._locks_guard:
+            self._auto_advance_failures[task_id] = current_failures + 1
+
+    def _reset_auto_advance_failures(self, task_id: str) -> None:
+        """清零自动推进失败计数（任务已离开目标状态或推进成功）。"""
+        with self._locks_guard:
+            self._auto_advance_failures.pop(task_id, None)
 
     def run_once(self) -> None:
         """扫描并刷新一轮候选任务，单任务异常不阻断后续任务。"""
