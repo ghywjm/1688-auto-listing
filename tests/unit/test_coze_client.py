@@ -82,7 +82,7 @@ def test_upload_parameters_uploads_all_image_fields(tmp_path: Path) -> None:
     assert result["detail_image"] == [{"file_id": "file-detail"}]
     assert result["comimage"] == [{"file_id": "file-common"}]
     assert result["sku_info"] == [{"file_id": "file-sku"}]
-    assert result["moban"] == {"file_id": "file-template"}
+    assert result["moban"] == [{"file_id": "file-template"}]
     assert result["category"] == "杯子"
 
 

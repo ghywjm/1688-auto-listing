@@ -56,7 +56,7 @@ class CozeAsyncClient:
             result[field] = [self._upload_file(Path(str(path))) for path in paths]
         for field in SINGLE_IMAGE_FIELDS:
             if field in result:
-                result[field] = self._upload_file(Path(str(result[field])))
+                result[field] = [self._upload_file(Path(str(result[field])))]
 
         # 处理 optimization_items 嵌套结构
         if "optimization_items" in result:

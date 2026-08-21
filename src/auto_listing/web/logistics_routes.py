@@ -79,7 +79,7 @@ class WorkflowFreightTemplateListResponse(BaseModel):
 class WorkflowFreightTemplateDetailsRequest(BaseModel):
     """表示卖家物流模板详情查询条件。"""
 
-    template_id: int = Field(ge=0)
+    template_id: int | None = Field(default=None, ge=0)
     query_sub_template: bool = False
     query_rate: bool = False
 
