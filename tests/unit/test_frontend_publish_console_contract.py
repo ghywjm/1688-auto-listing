@@ -23,6 +23,17 @@ def test_publish_unknown_is_never_offered_as_retryable() -> None:
     assert "task.value?.state === 'READY_FOR_PUBLISH'" in PAGE
 
 
+def test_automatic_task_polls_until_publish_and_hides_manual_publish() -> None:
+    """自动任务必须持续读取后端状态，并仅在手动策略下显示确认发布。"""
+    assert "task.value?.auto_publish" in PAGE
+    assert "TaskState" not in PAGE
+    assert "RESULTS_READY" in PAGE
+    assert "DRAFT_READY" in PAGE
+    assert "task.value?.state === 'READY_FOR_PUBLISH' && !task.value?.auto_publish" in PAGE
+    assert "task.product_url" in PAGE
+    assert "系统会自动继续" in PAGE
+
+
 def test_draft_assets_use_real_backend_fields() -> None:
     """验证草稿资产展示使用后端真实字段。"""
     assert "imgs.main_images?.length" in PAGE

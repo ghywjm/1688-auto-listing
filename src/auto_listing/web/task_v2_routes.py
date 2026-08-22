@@ -229,8 +229,12 @@ class TaskWithDraft(BaseModel):
     retention_until: str | None
     active_payload_sha256: str | None
     published_item_id: str | None
+    product_url: str | None
     last_error: str | None
     album_name: str | None
+    auto_publish: bool
+    automation_failure_count: int
+    automation_halted: bool
     workflows: dict[str, "WorkflowExecutionSummary"]
     draft: ProductDraft | None = None
 
@@ -257,8 +261,12 @@ class TaskListItem(BaseModel):
     retention_until: str | None
     active_payload_sha256: str | None
     published_item_id: str | None
+    product_url: str | None
     last_error: str | None
     album_name: str | None
+    auto_publish: bool
+    automation_failure_count: int
+    automation_halted: bool
     workflows: dict[str, WorkflowExecutionSummary]
     can_delete: bool
     delete_block_reason: str | None
@@ -493,12 +501,23 @@ def _task_list_item(
         retention_until=task.retention_until.isoformat() if task.retention_until else None,
         active_payload_sha256=task.active_payload_sha256,
         published_item_id=task.published_item_id,
+        product_url=_product_url(task.published_item_id),
         last_error=task.last_error,
         album_name=task.album_name,
+        auto_publish=task.auto_publish,
+        automation_failure_count=task.automation_failure_count,
+        automation_halted=task.automation_halted,
         workflows=_workflow_summaries(task.task_id, budget),
         can_delete=block_reason is None,
         delete_block_reason=block_reason,
     )
+
+
+def _product_url(item_id: str | None) -> str | None:
+    """根据已发布商品 ID 生成稳定的 1688 跳转地址。"""
+    if not item_id:
+        return None
+    return f"https://detail.1688.com/offer/{item_id}.html"
 
 
 def _read_payload(task_id: str, request: Request) -> PublishPayload:
@@ -617,8 +636,12 @@ def create_task_v2_router() -> APIRouter:
             retention_until=task.retention_until.isoformat() if task.retention_until else None,
             active_payload_sha256=task.active_payload_sha256,
             published_item_id=task.published_item_id,
+            product_url=_product_url(task.published_item_id),
             last_error=task.last_error,
             album_name=task.album_name,
+            auto_publish=task.auto_publish,
+            automation_failure_count=task.automation_failure_count,
+            automation_halted=task.automation_halted,
             workflows=_workflow_summaries(task.task_id, _execution_budget(request)),
             draft=draft,
         )

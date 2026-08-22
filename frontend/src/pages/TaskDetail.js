@@ -64,22 +64,35 @@ function createTaskDetailApp() {
       // 是否正在运行中
       const isRunning = computed(() => {
         if (!task.value) return false;
-        return !error.value
-          && ['CONTEXT_READY', 'WORKFLOWS_RUNNING', 'ASSET_PREPARING', 'PUBLISHING'].includes(task.value.state);
+        return !error.value && shouldAutoRefresh.value;
       });
 
       const shouldAutoRefresh = computed(() => {
         if (!task.value) return false;
-        return ['CONTEXT_READY', 'WORKFLOWS_RUNNING', 'ASSET_PREPARING', 'PUBLISHING'].includes(task.value.state);
+        if (task.value.state === 'READY_FOR_PUBLISH') return Boolean(task.value.auto_publish);
+        return [
+          'CONTEXT_READY', 'WORKFLOWS_RUNNING', 'RESULTS_READY', 'DRAFT_READY',
+          'ASSET_PREPARING', 'PUBLISHING',
+        ].includes(task.value.state);
       });
 
-      const canAssemble = computed(() => task.value?.state === 'RESULTS_READY');
+      const canUseManualRecovery = computed(() => (
+        !task.value?.auto_publish || task.value?.automation_halted
+      ));
+      const canAssemble = computed(() => (
+        task.value?.state === 'RESULTS_READY' && canUseManualRecovery.value
+      ));
       const canStop = computed(() => (
         ['CONTEXT_READY', 'WORKFLOWS_RUNNING', 'WORKFLOW_FAILED'].includes(task.value?.state)
       ));
       const canEditIntelligentDetail = computed(() => task.value?.state === 'DRAFT_READY');
-      const canPreparePayload = computed(() => ['DRAFT_READY', 'ASSET_PREPARING'].includes(task.value?.state));
-      const canPublish = computed(() => task.value?.state === 'READY_FOR_PUBLISH');
+      const canPreparePayload = computed(() => (
+        ['DRAFT_READY', 'ASSET_PREPARING'].includes(task.value?.state)
+        && canUseManualRecovery.value
+      ));
+      const canPublish = computed(() => (
+        task.value?.state === 'READY_FOR_PUBLISH' && !task.value?.auto_publish
+      ));
       const expectedConfirmation = computed(() => `PUBLISH-${taskId}`);
       const confirmationMatches = computed(() => confirmation.value.trim() === expectedConfirmation.value);
 
@@ -543,11 +556,14 @@ function createTaskDetailApp() {
               <el-alert v-if="task.state === 'PUBLISH_REJECTED'" type="error" :closable="false"
                         title="1688 已明确拒绝本次发布；请根据错误修正草稿或平台配置后再处理。"
                         style="margin-bottom:16px" />
+              <el-alert v-if="task.state === 'ASSET_PREPARING'" type="info" :closable="false"
+                        title="图片或视频正在处理，系统会自动继续，无需手动重试。"
+                        style="margin-bottom:16px" />
               <el-alert v-if="task.state === 'PUBLISHED' && task.published_item_id" type="success" :closable="false"
                         style="margin-bottom:16px">
                 <template #title>
                   发布成功，商品 ID：{{ task.published_item_id }} ·
-                  <a :href="'https://detail.1688.com/offer/' + task.published_item_id + '.html'" target="_blank" rel="noopener noreferrer">查看商品</a>
+                  <a :href="task.product_url" target="_blank" rel="noopener noreferrer">查看商品</a>
                 </template>
               </el-alert>
               <!-- 进度条 -->
@@ -570,6 +586,9 @@ function createTaskDetailApp() {
                         <el-tag :type="STATE_META[task.state].type" effect="light">
                           {{ STATE_META[task.state].label }}
                         </el-tag>
+                      </el-descriptions-item>
+                      <el-descriptions-item label="发布方式">
+                        {{ task.auto_publish ? '后端自动发布' : '人工确认发布' }}
                       </el-descriptions-item>
                       <el-descriptions-item label="版本">
                         <span class="mono">{{ task.revision }}</span>
@@ -743,7 +762,7 @@ function createTaskDetailApp() {
                 </el-alert>
               </el-card>
 
-              <el-card shadow="never" v-if="task.state === 'READY_FOR_PUBLISH'" style="margin-bottom:16px">
+              <el-card shadow="never" v-if="task.state === 'READY_FOR_PUBLISH' && !task.auto_publish" style="margin-bottom:16px">
                 <template #header><strong>发布前确认</strong></template>
                 <div style="color:var(--fg-muted);font-size:14px">
                   发布参数已绑定当前草稿、运营配置和 Schema 版本。正式发布是外部写操作，提交后不能自动撤销。

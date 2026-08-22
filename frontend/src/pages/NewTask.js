@@ -5,7 +5,7 @@ const { createApp, ref, reactive, computed } = Vue;
 
 const PIPELINE_STEPS = [
   { key: 'snapshot', title: '保存不可变输入', detail: '参数、图片和双视频形成一次快照' },
-  { key: 'workflows', title: '启动三路工作流', detail: '百炼标题 + Coze 图片 + 百炼属性' },
+  { key: 'workflows', title: '后端接管全流程', detail: '工作流、转码、发布均由后端续跑' },
 ];
 
 const VIDEO_MAX_BYTES = 50 * 1024 * 1024;
@@ -42,6 +42,7 @@ function createNewTaskApp() {
         introVideo: [],
         // 相册配置
         albumName: '1688自动上架',
+        autoPublish: true,
       });
 
       const steps = ref(PIPELINE_STEPS.map(s => ({ ...s, status: 'wait' })));
@@ -144,6 +145,7 @@ function createNewTaskApp() {
           const snapshotResult = await window.API.putTaskInputSnapshot({
             taskId: form.taskId,
             albumName: form.albumName,
+            autoPublish: form.autoPublish,
             skuImages: form.skuImages,
             mobanImage: form.templateImage,
             detailImages: form.detailImages,
@@ -162,22 +164,16 @@ function createNewTaskApp() {
           steps.value[0].status = 'done';
           steps.value[0].detail = `${snapshotResult.created ? '已创建' : '已恢复'}快照：${fileCount} 张图片，${videoCount} 个视频`;
 
-          // 步骤 2: 提交三路工作流；重放时后端复用已有执行。
+          // 步骤 2: 后端协调器从已持久化快照接管后续流程。
           currentStepIndex.value = 1;
-          steps.value[1].status = 'running';
-          const inputRef = snapshotResult.snapshot.task_id;
-
-          await Promise.all([
-            window.API.submitTitleFromDirectory(form.taskId, inputRef),
-            window.API.submitImagesFromDirectory(form.taskId, inputRef),
-            window.API.submitAttributesFromDirectory(form.taskId, inputRef, form.taskId)
-          ]);
-
           steps.value[1].status = 'done';
-          steps.value[1].detail = '百炼标题 + Coze 图片 + 百炼属性已提交';
+          steps.value[1].detail = form.autoPublish
+            ? '已启动后端全自动执行，将持续到商品发布完成'
+            : '已启动后端执行，发布参数就绪后等待人工确认';
 
           // 完成
           phase.value = 'done';
+          goToTask();
 
         } catch (error) {
           phase.value = 'error';
@@ -224,6 +220,7 @@ function createNewTaskApp() {
           mainVideo: [],
           introVideo: [],
           albumName: '1688自动上架',
+          autoPublish: true,
         });
         steps.value = PIPELINE_STEPS.map(s => ({ ...s, status: 'wait' }));
         currentStepIndex.value = -1;
@@ -313,6 +310,17 @@ function createNewTaskApp() {
                       </el-form-item>
                     </el-col>
                   </el-row>
+                  <el-form-item label="发布方式">
+                    <el-switch
+                      v-model="form.autoPublish"
+                      inline-prompt
+                      active-text="自动发布"
+                      inactive-text="人工确认"
+                      style="--el-switch-on-color:var(--s-green)" />
+                    <div style="color:var(--fg-muted);font-size:12px;margin-top:4px">
+                      默认开启：视频转码完成后自动提交 1688 发布；关闭后停在待发布状态。
+                    </div>
+                  </el-form-item>
                 </el-form>
               </el-card>
 

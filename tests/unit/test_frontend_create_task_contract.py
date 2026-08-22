@@ -14,6 +14,7 @@ def test_api_client_uploads_one_snapshot_with_two_video_slots() -> None:
     assert "input-snapshot" in source
     assert "main_video" in source
     assert "intro_video" in source
+    assert "auto_publish" in source
     assert "apiRequest('PUT'" in source
 
 
@@ -27,3 +28,16 @@ def test_create_page_does_not_split_task_creation_or_store_task_facts() -> None:
     assert "TaskStorage" not in source
     assert "form.mainVideo" in source
     assert "form.introVideo" in source
+
+
+def test_create_page_delegates_all_workflow_submission_to_backend() -> None:
+    """创建页只提交快照和发布策略，不再直接调用三路工作流。"""
+    source = (PROJECT_ROOT / "frontend/src/pages/NewTask.js").read_text(encoding="utf-8")
+
+    assert "autoPublish: true" in source
+    assert "autoPublish: form.autoPublish" in source
+    assert "Promise.all" not in source
+    assert "API.submitTitleFromDirectory" not in source
+    assert "API.submitImagesFromDirectory" not in source
+    assert "API.submitAttributesFromDirectory" not in source
+    assert "goToTask();" in source

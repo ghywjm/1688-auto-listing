@@ -177,7 +177,42 @@ def test_v2_task_api_creates_reads_and_lists_events(tmp_path: Path) -> None:
     assert created.json()["auto_publish"] is True
     assert created.json()["retention_until"] is not None
     assert loaded.json()["task_id"] == "TASK-1"
+    assert loaded.json()["product_url"] is None
+    assert loaded.json()["automation_failure_count"] == 0
+    assert loaded.json()["automation_halted"] is False
     assert [event["to_state"] for event in events.json()] == ["CREATED"]
+
+
+def test_v2_task_detail_returns_published_product_url(tmp_path: Path) -> None:
+    """已发布任务必须由后端返回可直接跳转的商品链接。"""
+    client = _client(tmp_path)
+    repository = client.app.state.task_repository
+    task = repository.create("TASK-PUBLISHED")
+    for state in (
+        TaskState.CONTEXT_READY,
+        TaskState.WORKFLOWS_RUNNING,
+        TaskState.RESULTS_READY,
+        TaskState.DRAFT_READY,
+        TaskState.ASSET_PREPARING,
+        TaskState.READY_FOR_PUBLISH,
+        TaskState.PUBLISHING,
+        TaskState.PUBLISHED,
+    ):
+        task = repository.save(
+            task.model_copy(
+                update={
+                    "state": state,
+                    "published_item_id": "123456" if state is TaskState.PUBLISHED else None,
+                }
+            ),
+            expected_revision=task.revision,
+        )
+
+    response = client.get("/api/v2/tasks/TASK-PUBLISHED")
+
+    assert response.status_code == 200
+    assert response.json()["published_item_id"] == "123456"
+    assert response.json()["product_url"] == "https://detail.1688.com/offer/123456.html"
 
 
 def test_v2_task_api_can_create_manual_publish_task(tmp_path: Path) -> None:

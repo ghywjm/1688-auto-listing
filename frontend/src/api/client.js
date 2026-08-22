@@ -277,6 +277,7 @@ const API = {
   putTaskInputSnapshot({
     taskId,
     albumName,
+    autoPublish,
     workflowJson,
     skuImages,
     mobanImage,
@@ -288,6 +289,7 @@ const API = {
   }) {
     const formData = new FormData();
     if (albumName) formData.append('album_name', albumName);
+    formData.append('auto_publish', String(autoPublish ?? true));
     formData.append('workflow_json', JSON.stringify(workflowJson));
     appendFiles(formData, 'sku_images', skuImages);
     appendFiles(formData, 'moban_image', mobanImage);
