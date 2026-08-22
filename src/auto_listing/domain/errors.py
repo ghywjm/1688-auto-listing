@@ -117,6 +117,15 @@ class AssetValidationError(AutoListingError):
     """表示下载图片或准备相册上传时发现不可安全继续的资产问题。"""
 
 
+class AssetPendingError(AutoListingError):
+    """表示资产已提交且正在处理，后续应继续自动检查。"""
+
+    def __init__(self, message: str, *, retry_after_seconds: float) -> None:
+        """保存提示文本和建议的下次检查间隔。"""
+        self.retry_after_seconds = retry_after_seconds
+        super().__init__(message)
+
+
 class PayloadValidationError(AutoListingError):
     """表示最终发布参数存在阻断问题，不能进入可发布状态。"""
 

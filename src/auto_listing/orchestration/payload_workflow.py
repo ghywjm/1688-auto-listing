@@ -20,7 +20,7 @@ from auto_listing.application.ports import (
     UploadRepository,
 )
 from auto_listing.domain.draft import DraftImages, ProductDraft
-from auto_listing.domain.errors import PayloadValidationError
+from auto_listing.domain.errors import AssetPendingError, PayloadValidationError
 from auto_listing.domain.marketplace import NormalizedSchema
 from auto_listing.domain.payload import (
     PayloadValidationIssue,
@@ -229,6 +229,15 @@ class PayloadWorkflow:
                 payload_sha256=digest,
             )
             return payload
+        except AssetPendingError:
+            latest = self.task_repository.load(job_id)
+            if latest.state is TaskState.ASSET_PREPARING and latest.last_error is not None:
+                self._save_task_state(
+                    latest,
+                    TaskState.ASSET_PREPARING,
+                    last_error=None,
+                )
+            raise
         except Exception as exc:
             latest = self.task_repository.load(job_id)
             if latest.state is TaskState.ASSET_PREPARING:
@@ -483,12 +492,6 @@ class PayloadWorkflow:
         if not callable(get_video):
             raise PayloadValidationError(["1688 客户端未配置视频查询能力"])
 
-        # 如果刚上传完，等待5秒让1688后台启动转码任务
-        import time
-        status = cached_data.get("status") if cached_data else None
-        if status == "uploading":
-            time.sleep(5)
-
         try:
             result = get_video(video_id)
             if not result.is_ready:
@@ -496,7 +499,10 @@ class PayloadWorkflow:
                 if cached_data:
                     cached_data["status"] = "transcoding"
                     self.artifact_store.write_json(job_id, cache_path, cached_data)
-                raise PayloadValidationError([f"视频 {filename} 正在转码，请稍后重试 prepare-payload"])
+                raise AssetPendingError(
+                    f"视频 {filename} 正在转码",
+                    retry_after_seconds=10,
+                )
 
             # 转码完成，更新状态为ready
             if cached_data:

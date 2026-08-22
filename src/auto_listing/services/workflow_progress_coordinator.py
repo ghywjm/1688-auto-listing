@@ -11,6 +11,7 @@ from auto_listing.domain.directory_workflows import (
     DirectoryAttributeWorkflowInput,
     DirectoryWorkflowReference,
 )
+from auto_listing.domain.errors import AssetPendingError
 from auto_listing.domain.task import TaskState
 from auto_listing.services.workflow_progress_service import WorkflowProgressReport
 
@@ -74,6 +75,7 @@ class WorkflowProgressCoordinator:
         TaskState.WORKFLOWS_RUNNING,
         TaskState.RESULTS_READY,
         TaskState.DRAFT_READY,
+        TaskState.ASSET_PREPARING,
     )
     AUTO_ADVANCE_MAX_FAILURES = 3
 
@@ -136,12 +138,16 @@ class WorkflowProgressCoordinator:
                 if not self._auto_submit_workflows(task_id, task, failures):
                     latest = self.task_repository.load(task_id)
                     return WorkflowProgressReport(task_id=task_id, task_state=latest.state)
+                failures = 0
             report = self.progress_service.refresh(task_id)
             task = self.task_repository.load(task_id)
 
             if task.state == TaskState.RESULTS_READY and self.draft_assembly is not None:
                 self._auto_advance_draft(task_id, task, failures)
-            elif task.state == TaskState.DRAFT_READY and self.payload_workflow is not None:
+            elif task.state in {
+                TaskState.DRAFT_READY,
+                TaskState.ASSET_PREPARING,
+            } and self.payload_workflow is not None:
                 self._auto_advance_payload(task_id, task, failures)
             else:
                 self._reset_auto_advance_failures(task_id)
@@ -243,6 +249,9 @@ class WorkflowProgressCoordinator:
         try:
             self.payload_workflow.prepare(task_id)
             logger.info("任务 %s 发布参数准备完成", task_id)
+            self._reset_auto_advance_failures(task_id)
+        except AssetPendingError as exc:
+            logger.info("任务 %s 资产仍在处理，后续自动续跑: %s", task_id, exc)
             self._reset_auto_advance_failures(task_id)
         except Exception:
             logger.exception("任务 %s 自动准备发布参数失败", task_id)

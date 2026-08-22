@@ -5,6 +5,7 @@ from pathlib import Path
 from threading import Event
 
 from auto_listing.domain.task import TaskState
+from auto_listing.domain.errors import AssetPendingError
 from auto_listing.services.workflow_progress_coordinator import WorkflowProgressCoordinator
 from auto_listing.services.workflow_progress_service import WorkflowProgressReport
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
@@ -63,14 +64,17 @@ class FakeDraftAssembly:
 class FakePayloadWorkflow:
     """记录自动准备发布参数调用次数并按配置抛错。"""
 
-    def __init__(self, *, fail: bool = False) -> None:
+    def __init__(self, *, fail: bool = False, pending: bool = False) -> None:
         """保存是否应抛错。"""
         self.calls: list[str] = []
         self.fail = fail
+        self.pending = pending
 
     def prepare(self, task_id: str) -> object:
         """记录调用并按配置抛错或返回。"""
         self.calls.append(task_id)
+        if self.pending:
+            raise AssetPendingError("视频正在转码", retry_after_seconds=10)
         if self.fail:
             raise RuntimeError("模拟发布参数准备失败")
         return {"task_id": task_id}
@@ -144,6 +148,20 @@ def _task_in_state(
             expected_revision=results.revision,
         )
         return
+    if state is TaskState.ASSET_PREPARING:
+        results = repository.save(
+            running.model_copy(update={"state": TaskState.RESULTS_READY}),
+            expected_revision=running.revision,
+        )
+        draft = repository.save(
+            results.model_copy(update={"state": TaskState.DRAFT_READY}),
+            expected_revision=results.revision,
+        )
+        repository.save(
+            draft.model_copy(update={"state": TaskState.ASSET_PREPARING, "last_error": last_error}),
+            expected_revision=draft.revision,
+        )
+        return
     repository.save(
         running.model_copy(update={"state": state, "last_error": last_error}),
         expected_revision=running.revision,
@@ -169,11 +187,12 @@ def test_run_once_refreshes_only_active_and_pending_submission_tasks(tmp_path: P
     )
     _task_in_state(repository, "STOPPED", TaskState.WORKFLOW_STOPPED)
     _task_in_state(repository, "CREATED", TaskState.CREATED)
+    _task_in_state(repository, "TRANSCODING", TaskState.ASSET_PREPARING)
     progress = FakeProgressService()
 
     WorkflowProgressCoordinator(repository, progress, interval_seconds=10).run_once()
 
-    assert set(progress.calls) == {"CONTEXT", "RUNNING", "PENDING"}
+    assert set(progress.calls) == {"CONTEXT", "RUNNING", "PENDING", "TRANSCODING"}
 
 
 def test_one_task_failure_does_not_block_other_active_tasks(tmp_path: Path) -> None:
@@ -297,6 +316,28 @@ def test_auto_advance_payload_stops_after_max_failures(
     assert any(
         "已达重试上限" in record.getMessage() for record in caplog.records
     )
+
+
+def test_asset_pending_keeps_retrying_without_consuming_failure_budget(tmp_path: Path) -> None:
+    """视频正常转码不属于失败，超过三轮仍要继续检查。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    _task_in_state(repository, "VIDEO", TaskState.ASSET_PREPARING)
+    payload = FakePayloadWorkflow(pending=True)
+    coordinator = WorkflowProgressCoordinator(
+        repository,
+        FakeProgressService(),
+        payload_workflow=payload,
+        interval_seconds=10,
+    )
+
+    for _ in range(WorkflowProgressCoordinator.AUTO_ADVANCE_MAX_FAILURES + 2):
+        coordinator.refresh_task("VIDEO")
+
+    task = repository.load("VIDEO")
+    assert len(payload.calls) == WorkflowProgressCoordinator.AUTO_ADVANCE_MAX_FAILURES + 2
+    assert task.state is TaskState.ASSET_PREPARING
+    assert task.automation_failure_count == 0
+    assert task.automation_halted is False
 
 
 def test_auto_advance_failures_reset_after_state_transition(tmp_path: Path) -> None:

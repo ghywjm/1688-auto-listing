@@ -9,7 +9,7 @@ import pytest
 from auto_listing.adapters.alibaba_listing_mapper import AlibabaListingMapper
 from auto_listing.domain.buyer_protection import PtsTagQueryResult
 from auto_listing.domain.draft import DraftCategory, DraftImages, DraftSku, ProductDraft
-from auto_listing.domain.errors import PayloadValidationError
+from auto_listing.domain.errors import AssetPendingError, PayloadValidationError
 from auto_listing.domain.payload import (
     PreparedPayloadManifest,
     compute_payload_sha256,
@@ -577,7 +577,10 @@ def test_prepare_reuses_cached_video_id_on_retry(tmp_path: Path) -> None:
     assert client.get_calls == [555]
 
 
-def test_prepare_raises_when_video_not_ready_and_stays_asset_preparing(tmp_path: Path) -> None:
+def test_prepare_raises_pending_without_blocking_when_video_is_transcoding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """转码未完成必须阻断发布参数生成并保留 ASSET_PREPARING 供重试。"""
     tasks = _draft_ready_repository(tmp_path)
     artifacts = ArtifactStore(tmp_path)
@@ -600,12 +603,17 @@ def test_prepare_raises_when_video_not_ready_and_stays_asset_preparing(tmp_path:
         http_client,
         "自动上架",
     )
+    monkeypatch.setattr(
+        "time.sleep",
+        lambda _: pytest.fail("转码检查不得阻塞协调线程"),
+    )
 
-    with pytest.raises(PayloadValidationError, match="转码"):
+    with pytest.raises(AssetPendingError, match="转码"):
         workflow.prepare("JOB-1")
 
     assert tasks.load("JOB-1").state is TaskState.ASSET_PREPARING
-    assert tasks.load("JOB-1").last_error is not None
+    assert tasks.load("JOB-1").last_error is None
+    assert artifacts.read_json("JOB-1", "video/main_video_id.json")["status"] == "transcoding"
 
 
 def test_prepare_uploads_local_video_using_input_resolver(tmp_path: Path) -> None:
