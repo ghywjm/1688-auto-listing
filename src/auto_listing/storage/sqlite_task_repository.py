@@ -123,16 +123,23 @@ class SQLiteTaskRepository:
                 raise RevisionConflictError(
                     f"任务 revision 已变化：期望 {expected_revision}，实际 {current.revision}"
                 )
-            if task.state is not current.state:
+            state_changed = task.state is not current.state
+            if state_changed:
                 transition_task_state(current.state, task.state)
             saved_at = self._utc_datetime(self.clock())
-            updated = task.model_copy(
-                update={
+            update_values: dict[str, object] = {
                     "revision": current.revision + 1,
                     "created_at": current.created_at,
                     "updated_at": saved_at,
-                }
-            )
+            }
+            if state_changed:
+                update_values.update(
+                    {
+                        "automation_failure_count": 0,
+                        "automation_halted": False,
+                    }
+                )
+            updated = task.model_copy(update=update_values)
             updated = self.retention_policy.apply(updated, now=saved_at)
             cursor = connection.execute(
                 """

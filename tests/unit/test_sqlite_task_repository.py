@@ -109,6 +109,30 @@ def test_sqlite_task_repository_uses_revision_compare_and_swap(tmp_path: Path) -
         repository.save(stale, expected_revision=stale.revision)
 
 
+def test_state_transition_resets_persisted_automation_failures(tmp_path: Path) -> None:
+    """成功进入下一阶段时必须清除上一阶段的失败和暂停标记。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    created = repository.create("TASK-1")
+    failed = repository.save(
+        created.model_copy(
+            update={
+                "automation_failure_count": 3,
+                "automation_halted": True,
+                "last_error": "上一阶段失败",
+            }
+        ),
+        expected_revision=created.revision,
+    )
+
+    advanced = repository.save(
+        failed.model_copy(update={"state": TaskState.CONTEXT_READY}),
+        expected_revision=failed.revision,
+    )
+
+    assert advanced.automation_failure_count == 0
+    assert advanced.automation_halted is False
+
+
 def test_sqlite_task_repository_records_state_event_in_same_save(tmp_path: Path) -> None:
     """状态变更与事件必须同事务提交，并共享保存后的 revision。"""
     repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")

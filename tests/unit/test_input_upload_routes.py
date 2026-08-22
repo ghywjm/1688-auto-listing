@@ -135,6 +135,28 @@ def test_put_task_input_snapshot_persists_disabled_auto_publish(tmp_path: Path) 
     assert repository.load("TASK-MANUAL").auto_publish is False
 
 
+def test_put_task_input_snapshot_rejects_publish_policy_change_before_writing(
+    tmp_path: Path,
+) -> None:
+    """已创建任务的发布策略不得被 multipart 快照请求改写。"""
+    client, repository = _client(tmp_path)
+    repository.create("TASK-FIXED", auto_publish=False)
+
+    response = client.put(
+        "/api/v2/tasks/TASK-FIXED/input-snapshot",
+        data={
+            "album_name": "1688自动上架",
+            "auto_publish": "true",
+            "workflow_json": json.dumps(_workflow_parameters(), ensure_ascii=False),
+        },
+        files=_files(),
+    )
+
+    assert response.status_code == 409
+    assert "发布策略" in response.json()["detail"]
+    assert not (tmp_path / "inputs/TASK-FIXED/input_snapshot.v1.json").exists()
+
+
 def test_put_task_input_snapshot_replays_identical_request(tmp_path: Path) -> None:
     """相同请求重放应返回当前任务，不重复创建或回退状态。"""
     client, _ = _client(tmp_path)

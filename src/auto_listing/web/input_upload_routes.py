@@ -129,6 +129,14 @@ def create_input_upload_router() -> APIRouter:
         snapshot_path = (
             settings.resolved_input_dir / task_id / "input_snapshot.v1.json"
         )
+        if task is not None and task.auto_publish is not auto_publish:
+            raise HTTPException(status_code=409, detail="任务发布策略与输入快照请求不一致")
+        if (
+            task is not None
+            and task.album_name is not None
+            and task.album_name != album_name
+        ):
+            raise HTTPException(status_code=409, detail="任务相册名称与输入快照请求不一致")
         if task is not None and task.state is not TaskState.CREATED and not snapshot_path.is_file():
             raise HTTPException(
                 status_code=409,
@@ -175,8 +183,8 @@ def create_input_upload_router() -> APIRouter:
                         detail="任务状态并发更新且内容不一致，请刷新后重试",
                     ) from exc
                 task = latest
-        elif task.album_name != album_name or task.auto_publish is not auto_publish:
-            raise HTTPException(status_code=409, detail="任务发布策略或相册名称与输入快照不一致")
+        elif task.album_name != album_name:
+            raise HTTPException(status_code=409, detail="任务相册名称与输入快照不一致")
 
         response.status_code = status.HTTP_201_CREATED if task_created else status.HTTP_200_OK
         return TaskInputSnapshotResponse(
