@@ -41,3 +41,16 @@ def test_create_page_delegates_all_workflow_submission_to_backend() -> None:
     assert "API.submitImagesFromDirectory" not in source
     assert "API.submitAttributesFromDirectory" not in source
     assert "goToTask();" in source
+
+
+def test_create_page_keeps_publish_toggle_in_fixed_action_bar() -> None:
+    """自动发布开关必须在固定操作栏中可见，且组件已注册。"""
+    source = (PROJECT_ROOT / "frontend/src/pages/NewTask.js").read_text(encoding="utf-8")
+    main_source = (PROJECT_ROOT / "frontend/src/main.js").read_text(encoding="utf-8")
+
+    action_bar_start = source.index("<!-- 底部操作栏 -->")
+    assert source.count("<el-switch") == 1
+    assert source.index("<el-switch") > action_bar_start
+    assert "创建后自动执行并正式发布" in source
+    assert "发布前等待人工确认" in source
+    assert "ElSwitch," in main_source

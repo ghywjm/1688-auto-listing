@@ -310,17 +310,6 @@ function createNewTaskApp() {
                       </el-form-item>
                     </el-col>
                   </el-row>
-                  <el-form-item label="发布方式">
-                    <el-switch
-                      v-model="form.autoPublish"
-                      inline-prompt
-                      active-text="自动发布"
-                      inactive-text="人工确认"
-                      style="--el-switch-on-color:var(--s-green)" />
-                    <div style="color:var(--fg-muted);font-size:12px;margin-top:4px">
-                      默认开启：视频转码完成后自动提交 1688 发布；关闭后停在待发布状态。
-                    </div>
-                  </el-form-item>
                 </el-form>
               </el-card>
 
@@ -462,17 +451,30 @@ function createNewTaskApp() {
             </template>
 
             <!-- 底部操作栏 -->
-            <div class="action-bar" v-if="phase === 'form'">
+            <div class="action-bar new-task-action-bar" v-if="phase === 'form'">
               <div class="action-bar-inner">
                 <div class="action-bar-hint">
                   <el-icon><InfoFilled /></el-icon>
                   必填项：任务 ID、产品名称、类目、SKU 颜色、至少 1 张 SKU 图和 1 张主图
                 </div>
-                <div style="display:flex;gap:10px">
-                  <el-button @click="goToTasks">取消</el-button>
-                  <el-button type="primary" @click="submit" :disabled="!canSubmit">
-                    <el-icon style="margin-right:5px"><Check /></el-icon>一键创建
-                  </el-button>
+                <div class="new-task-submit-actions">
+                  <div class="new-task-publish-mode">
+                    <el-switch
+                      v-model="form.autoPublish"
+                      inline-prompt
+                      active-text="自动发布"
+                      inactive-text="人工确认"
+                      style="--el-switch-on-color:var(--s-green)" />
+                    <span class="new-task-publish-copy">
+                      {{ form.autoPublish ? '创建后自动执行并正式发布' : '发布前等待人工确认' }}
+                    </span>
+                  </div>
+                  <div class="new-task-submit-buttons">
+                    <el-button @click="goToTasks">取消</el-button>
+                    <el-button type="primary" @click="submit" :disabled="!canSubmit">
+                      <el-icon style="margin-right:5px"><Check /></el-icon>一键创建
+                    </el-button>
+                  </div>
                 </div>
               </div>
             </div>
