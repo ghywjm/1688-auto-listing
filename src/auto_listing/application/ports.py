@@ -321,7 +321,7 @@ class ExpiredTaskRepository(Protocol):
 class TaskRepository(ExpiredTaskRepository, Protocol):
     """声明新流水线任务的创建、CAS 保存和状态事件读取能力。"""
 
-    def create(self, task_id: str) -> ListingTask:
+    def create(self, task_id: str, *, auto_publish: bool = True) -> ListingTask:
         """创建任务。"""
         ...
 

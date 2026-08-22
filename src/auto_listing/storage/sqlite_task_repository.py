@@ -25,7 +25,7 @@ from auto_listing.domain.task import (
     transition_task_state,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 PROTECTED_CLEANUP_STATES = (TaskState.PUBLISHING, TaskState.PUBLISH_UNKNOWN)
 
 
@@ -53,10 +53,14 @@ class SQLiteTaskRepository:
             row = connection.execute("PRAGMA user_version").fetchone()
         return int(row[0])
 
-    def create(self, task_id: str) -> ListingTask:
+    def create(self, task_id: str, *, auto_publish: bool = True) -> ListingTask:
         """创建任务并在同一事务写入 CREATED 初始事件。"""
         self._validate_task_id(task_id)
-        task = create_listing_task(task_id, self._utc_datetime(self.clock()))
+        task = create_listing_task(
+            task_id,
+            self._utc_datetime(self.clock()),
+            auto_publish=auto_publish,
+        )
         task = self.retention_policy.apply(task, now=task.created_at)
         connection = self._connect()
         try:
@@ -65,8 +69,9 @@ class SQLiteTaskRepository:
                 """
                 INSERT INTO listing_tasks (
                     task_id, state, revision, created_at, updated_at,
-                    retention_until, active_payload_sha256, published_item_id, last_error, album_name
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    retention_until, active_payload_sha256, published_item_id, last_error, album_name,
+                    auto_publish, automation_failure_count, automation_halted
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 self._task_values(task),
             )
@@ -134,7 +139,8 @@ class SQLiteTaskRepository:
                 UPDATE listing_tasks
                 SET state = ?, revision = ?, created_at = ?, updated_at = ?,
                     retention_until = ?, active_payload_sha256 = ?,
-                    published_item_id = ?, last_error = ?, album_name = ?
+                    published_item_id = ?, last_error = ?, album_name = ?,
+                    auto_publish = ?, automation_failure_count = ?, automation_halted = ?
                 WHERE task_id = ? AND revision = ?
                 """,
                 (
@@ -147,6 +153,9 @@ class SQLiteTaskRepository:
                     updated.published_item_id,
                     updated.last_error,
                     updated.album_name,
+                    int(updated.auto_publish),
+                    updated.automation_failure_count,
+                    int(updated.automation_halted),
                     updated.task_id,
                     expected_revision,
                 ),
@@ -320,7 +329,7 @@ class SQLiteTaskRepository:
             connection.close()
 
     def _initialize(self) -> None:
-        """幂等创建 schema v1，并启用外键和 WAL。"""
+        """幂等创建并升级 schema v2，并启用外键和 WAL。"""
         with closing(self._connect()) as connection:
             with connection:
                 connection.execute("PRAGMA journal_mode = WAL")
@@ -336,7 +345,12 @@ class SQLiteTaskRepository:
                         active_payload_sha256 TEXT,
                         published_item_id TEXT,
                         last_error TEXT,
-                        album_name TEXT
+                        album_name TEXT,
+                        auto_publish INTEGER NOT NULL DEFAULT 0 CHECK (auto_publish IN (0, 1)),
+                        automation_failure_count INTEGER NOT NULL DEFAULT 0
+                            CHECK (automation_failure_count >= 0),
+                        automation_halted INTEGER NOT NULL DEFAULT 0
+                            CHECK (automation_halted IN (0, 1))
                     )
                     """
                 )
@@ -361,6 +375,28 @@ class SQLiteTaskRepository:
                     "CREATE INDEX IF NOT EXISTS idx_listing_tasks_retention "
                     "ON listing_tasks(retention_until, state)"
                 )
+                columns = {
+                    str(row[1])
+                    for row in connection.execute("PRAGMA table_info(listing_tasks)").fetchall()
+                }
+                if "auto_publish" not in columns:
+                    connection.execute(
+                        "ALTER TABLE listing_tasks ADD COLUMN "
+                        "auto_publish INTEGER NOT NULL DEFAULT 0 "
+                        "CHECK (auto_publish IN (0, 1))"
+                    )
+                if "automation_failure_count" not in columns:
+                    connection.execute(
+                        "ALTER TABLE listing_tasks ADD COLUMN "
+                        "automation_failure_count INTEGER NOT NULL DEFAULT 0 "
+                        "CHECK (automation_failure_count >= 0)"
+                    )
+                if "automation_halted" not in columns:
+                    connection.execute(
+                        "ALTER TABLE listing_tasks ADD COLUMN "
+                        "automation_halted INTEGER NOT NULL DEFAULT 0 "
+                        "CHECK (automation_halted IN (0, 1))"
+                    )
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def _connect(self) -> sqlite3.Connection:
@@ -385,6 +421,9 @@ class SQLiteTaskRepository:
             task.published_item_id,
             task.last_error,
             task.album_name,
+            int(task.auto_publish),
+            task.automation_failure_count,
+            int(task.automation_halted),
         )
 
     @staticmethod
@@ -405,6 +444,17 @@ class SQLiteTaskRepository:
             published_item_id=row["published_item_id"],
             last_error=row["last_error"],
             album_name=row["album_name"] if "album_name" in row.keys() else None,
+            auto_publish=bool(row["auto_publish"]) if "auto_publish" in row.keys() else False,
+            automation_failure_count=(
+                int(row["automation_failure_count"])
+                if "automation_failure_count" in row.keys()
+                else 0
+            ),
+            automation_halted=(
+                bool(row["automation_halted"])
+                if "automation_halted" in row.keys()
+                else False
+            ),
         )
 
     @staticmethod

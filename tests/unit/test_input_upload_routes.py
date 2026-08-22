@@ -107,12 +107,32 @@ def test_put_task_input_snapshot_creates_task_and_context(tmp_path: Path) -> Non
     body = response.json()
     assert body["created"] is True
     assert body["task"]["state"] == "CONTEXT_READY"
+    assert body["task"]["auto_publish"] is True
     assert body["task"]["album_name"] == "1688自动上架"
     assert body["snapshot"]["task_id"] == "TASK-001"
     assert body["snapshot"]["album_name"] == "1688自动上架"
     assert repository.load("TASK-001").state.value == "CONTEXT_READY"
     assert (tmp_path / "inputs/TASK-001/videos/main.mp4").is_file()
     assert (tmp_path / "inputs/TASK-001/videos/intro.mov").is_file()
+
+
+def test_put_task_input_snapshot_persists_disabled_auto_publish(tmp_path: Path) -> None:
+    """multipart 创建入口必须保存关闭后的人工发布策略。"""
+    client, repository = _client(tmp_path)
+
+    response = client.put(
+        "/api/v2/tasks/TASK-MANUAL/input-snapshot",
+        data={
+            "album_name": "1688自动上架",
+            "auto_publish": "false",
+            "workflow_json": json.dumps(_workflow_parameters(), ensure_ascii=False),
+        },
+        files=_files(),
+    )
+
+    assert response.status_code == 201
+    assert response.json()["task"]["auto_publish"] is False
+    assert repository.load("TASK-MANUAL").auto_publish is False
 
 
 def test_put_task_input_snapshot_replays_identical_request(tmp_path: Path) -> None:

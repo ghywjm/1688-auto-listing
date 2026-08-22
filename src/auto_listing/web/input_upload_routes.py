@@ -67,6 +67,7 @@ def create_input_upload_router() -> APIRouter:
         request: Request,
         response: Response,
         album_name: str | None = Form(default=None),
+        auto_publish: bool = Form(default=True),
         workflow_json: str = Form(...),
         sku_images: list[UploadFile] = File(default_factory=list),
         moban_image: list[UploadFile] = File(default_factory=list),
@@ -150,7 +151,7 @@ def create_input_upload_router() -> APIRouter:
         task_created = False
         if task is None:
             try:
-                task = repository.create(task_id)
+                task = repository.create(task_id, auto_publish=auto_publish)
                 task_created = True
             except TaskAlreadyExistsError:
                 task = repository.load(task_id)
@@ -174,8 +175,8 @@ def create_input_upload_router() -> APIRouter:
                         detail="任务状态并发更新且内容不一致，请刷新后重试",
                     ) from exc
                 task = latest
-        elif task.album_name != album_name:
-            raise HTTPException(status_code=409, detail="任务相册名称与输入快照不一致")
+        elif task.album_name != album_name or task.auto_publish is not auto_publish:
+            raise HTTPException(status_code=409, detail="任务发布策略或相册名称与输入快照不一致")
 
         response.status_code = status.HTTP_201_CREATED if task_created else status.HTTP_200_OK
         return TaskInputSnapshotResponse(

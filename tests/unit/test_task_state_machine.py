@@ -5,6 +5,7 @@ import pytest
 from auto_listing.domain.errors import InvalidStateTransitionError
 from auto_listing.domain.task import (
     TaskState,
+    create_listing_task,
     manual_task_delete_block_reason,
     transition_task_state,
 )
@@ -13,6 +14,15 @@ from auto_listing.domain.task import (
 def test_new_task_state_machine_has_no_waiting_editor_state() -> None:
     """新链路由工作流产出草稿，不再暴露等待编辑或等待属性状态。"""
     assert all("WAITING" not in state.value for state in TaskState)
+
+
+def test_new_task_defaults_to_automatic_publish_with_clean_automation_progress() -> None:
+    """新任务默认自动发布，且不带历史失败计数。"""
+    task = create_listing_task("TASK-1")
+
+    assert task.auto_publish is True
+    assert task.automation_failure_count == 0
+    assert task.automation_halted is False
 
 
 def test_new_task_state_machine_allows_ordered_pipeline() -> None:

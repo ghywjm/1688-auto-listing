@@ -207,6 +207,7 @@ class CreateTaskRequest(BaseModel):
 
     task_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
     album_name: str | None = None
+    auto_publish: bool = True
 
 
 class TaskWithDraft(BaseModel):
@@ -538,7 +539,10 @@ def create_task_v2_router() -> APIRouter:
     def create_task(value: CreateTaskRequest, request: Request) -> ListingTask:
         """创建带保留期限的新流水线任务。"""
         try:
-            task = _task_repository(request).create(value.task_id)
+            task = _task_repository(request).create(
+                value.task_id,
+                auto_publish=value.auto_publish,
+            )
             # 如果提供了 album_name，立即更新任务
             if value.album_name:
                 task.album_name = value.album_name

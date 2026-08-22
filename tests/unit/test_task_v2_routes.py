@@ -174,9 +174,23 @@ def test_v2_task_api_creates_reads_and_lists_events(tmp_path: Path) -> None:
 
     assert created.status_code == 201
     assert created.json()["state"] == "CREATED"
+    assert created.json()["auto_publish"] is True
     assert created.json()["retention_until"] is not None
     assert loaded.json()["task_id"] == "TASK-1"
     assert [event["to_state"] for event in events.json()] == ["CREATED"]
+
+
+def test_v2_task_api_can_create_manual_publish_task(tmp_path: Path) -> None:
+    """创建接口必须把按任务选择的手动发布策略持久化。"""
+    client = _client(tmp_path)
+
+    response = client.post(
+        "/api/v2/tasks",
+        json={"task_id": "TASK-MANUAL", "auto_publish": False},
+    )
+
+    assert response.status_code == 201
+    assert response.json()["auto_publish"] is False
 
 
 def test_v2_lists_server_tasks_with_filters_pagination_and_workflow_budget(

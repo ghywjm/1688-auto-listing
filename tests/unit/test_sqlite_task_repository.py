@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+import sqlite3
 
 import pytest
 
@@ -24,7 +25,70 @@ def test_sqlite_task_repository_persists_task_across_instances(tmp_path: Path) -
 
     assert loaded == created
     assert loaded.state is TaskState.CREATED
-    assert SQLiteTaskRepository(database).schema_version == 1
+    assert loaded.auto_publish is True
+    assert SQLiteTaskRepository(database).schema_version == 2
+
+
+def test_sqlite_task_repository_persists_manual_publish_policy(tmp_path: Path) -> None:
+    """显式关闭自动发布的新任务必须跨进程保留策略。"""
+    database = tmp_path / "tasks.sqlite3"
+    repository = SQLiteTaskRepository(database)
+
+    repository.create("TASK-MANUAL", auto_publish=False)
+
+    loaded = SQLiteTaskRepository(database).load("TASK-MANUAL")
+    assert loaded.auto_publish is False
+    assert loaded.automation_failure_count == 0
+    assert loaded.automation_halted is False
+
+
+def test_sqlite_task_repository_migrates_v1_tasks_to_manual_publish(tmp_path: Path) -> None:
+    """schema v1 历史任务升级后不得被意外自动发布。"""
+    database = tmp_path / "tasks.sqlite3"
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            """
+            CREATE TABLE listing_tasks (
+                task_id TEXT PRIMARY KEY,
+                state TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                retention_until TEXT,
+                active_payload_sha256 TEXT,
+                published_item_id TEXT,
+                last_error TEXT,
+                album_name TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE task_state_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                from_state TEXT,
+                to_state TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                occurred_at TEXT NOT NULL
+            )
+            """
+        )
+        now = datetime(2026, 8, 22, tzinfo=UTC).isoformat()
+        connection.execute(
+            """
+            INSERT INTO listing_tasks (
+                task_id, state, revision, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            ("OLD-TASK", TaskState.READY_FOR_PUBLISH.value, 0, now, now),
+        )
+        connection.execute("PRAGMA user_version = 1")
+
+    repository = SQLiteTaskRepository(database)
+
+    assert repository.schema_version == 2
+    assert repository.load("OLD-TASK").auto_publish is False
 
 
 def test_sqlite_task_repository_uses_revision_compare_and_swap(tmp_path: Path) -> None:
