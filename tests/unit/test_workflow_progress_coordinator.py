@@ -89,6 +89,7 @@ class FakeDirectoryWorkflow:
         self.failing_branch = failing_branch
 
     def _submit(self, branch: str, task_id: str, value: object) -> object:
+        """记录一路提交并按配置模拟失败。"""
         input_ref = str(getattr(value, "input_ref"))
         self.calls.append((branch, task_id, input_ref))
         if branch == self.failing_branch:
@@ -113,6 +114,7 @@ class FakePublishWorkflow:
     """记录协调器的自动发布和重启核对调用。"""
 
     def __init__(self) -> None:
+        """初始化自动发布与恢复调用记录。"""
         self.publish_calls: list[str] = []
         self.reconcile_calls: list[str] = []
 
@@ -125,6 +127,99 @@ class FakePublishWorkflow:
         """记录发布中状态核对。"""
         self.reconcile_calls.append(task_id)
         return None
+
+
+class AdvancingProgressService:
+    """用真实仓储迁移模拟三路工作流完成。"""
+
+    def __init__(self, repository: SQLiteTaskRepository) -> None:
+        """保存待推进的任务仓储。"""
+        self.repository = repository
+
+    def refresh(self, task_id: str) -> WorkflowProgressReport:
+        """每次刷新推进一个远程工作流阶段。"""
+        task = self.repository.load(task_id)
+        if task.state is TaskState.CONTEXT_READY:
+            task = self.repository.save(
+                task.model_copy(update={"state": TaskState.WORKFLOWS_RUNNING}),
+                expected_revision=task.revision,
+            )
+        elif task.state is TaskState.WORKFLOWS_RUNNING:
+            task = self.repository.save(
+                task.model_copy(update={"state": TaskState.RESULTS_READY}),
+                expected_revision=task.revision,
+            )
+        return WorkflowProgressReport(task_id=task_id, task_state=task.state)
+
+
+class AdvancingDraftAssembly:
+    """模拟草稿组装并推进真实任务状态。"""
+
+    def __init__(self, repository: SQLiteTaskRepository) -> None:
+        """保存待推进的任务仓储。"""
+        self.repository = repository
+
+    def assemble(self, job_id: str, *, operations_profile_id: str | None = None) -> object:
+        """将结果就绪任务推进为草稿就绪。"""
+        assert operations_profile_id is None
+        task = self.repository.load(job_id)
+        self.repository.save(
+            task.model_copy(update={"state": TaskState.DRAFT_READY}),
+            expected_revision=task.revision,
+        )
+        return {"task_id": job_id}
+
+
+class AdvancingPayloadWorkflow:
+    """模拟首轮等待转码、次轮完成发布参数。"""
+
+    def __init__(self, repository: SQLiteTaskRepository) -> None:
+        """保存待推进的任务仓储。"""
+        self.repository = repository
+
+    def prepare(self, task_id: str) -> object:
+        """在草稿阶段进入转码等待，之后推进到待发布。"""
+        task = self.repository.load(task_id)
+        if task.state is TaskState.DRAFT_READY:
+            self.repository.save(
+                task.model_copy(update={"state": TaskState.ASSET_PREPARING}),
+                expected_revision=task.revision,
+            )
+            raise AssetPendingError("视频正在转码", retry_after_seconds=10)
+        self.repository.save(
+            task.model_copy(update={"state": TaskState.READY_FOR_PUBLISH}),
+            expected_revision=task.revision,
+        )
+        return {"task_id": task_id}
+
+
+class AdvancingPublishWorkflow:
+    """模拟带真实状态迁移的一次自动发布。"""
+
+    def __init__(self, repository: SQLiteTaskRepository) -> None:
+        """保存待推进的任务仓储。"""
+        self.repository = repository
+        self.calls = 0
+
+    def publish_automatically(self, task_id: str) -> object:
+        """推进发布中和已发布状态，并保存商品 ID。"""
+        self.calls += 1
+        task = self.repository.load(task_id)
+        publishing = self.repository.save(
+            task.model_copy(update={"state": TaskState.PUBLISHING}),
+            expected_revision=task.revision,
+        )
+        self.repository.save(
+            publishing.model_copy(
+                update={"state": TaskState.PUBLISHED, "published_item_id": "123456"}
+            ),
+            expected_revision=publishing.revision,
+        )
+        return {"item_id": "123456"}
+
+    def reconcile(self, task_id: str) -> object:
+        """端到端正常路径不应进入重启核对。"""
+        raise AssertionError(f"任务 {task_id} 不应进入核对")
 
 
 def _task_in_state(
@@ -439,6 +534,34 @@ def test_publishing_task_is_reconciled_after_restart(tmp_path: Path) -> None:
 
     assert publisher.reconcile_calls == ["RECOVER-PUBLISH"]
     assert publisher.publish_calls == []
+
+
+def test_backend_coordinator_runs_automatic_task_through_publish(tmp_path: Path) -> None:
+    """从上下文就绪到发布成功的正常路径不需要任何人工动作。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    created = repository.create("FULL-AUTO")
+    repository.save(
+        created.model_copy(update={"state": TaskState.CONTEXT_READY}),
+        expected_revision=created.revision,
+    )
+    publisher = AdvancingPublishWorkflow(repository)
+    coordinator = WorkflowProgressCoordinator(
+        repository,
+        AdvancingProgressService(repository),
+        directory_workflow=FakeDirectoryWorkflow(),
+        draft_assembly=AdvancingDraftAssembly(repository),
+        payload_workflow=AdvancingPayloadWorkflow(repository),
+        publish_workflow=publisher,
+        interval_seconds=10,
+    )
+
+    for _ in range(5):
+        coordinator.run_once()
+
+    task = repository.load("FULL-AUTO")
+    assert task.state is TaskState.PUBLISHED
+    assert task.published_item_id == "123456"
+    assert publisher.calls == 1
 
 
 def test_auto_advance_failures_reset_after_state_transition(tmp_path: Path) -> None:
