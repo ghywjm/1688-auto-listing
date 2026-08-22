@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -28,6 +29,16 @@ class TokenRefreshError(AutoListingError):
 
 class ShopCredentialManager:
     """管理多个1688店铺的授权凭证，提供自动刷新和账号轮换功能。"""
+
+    _RETRYABLE_HTTP_ERRORS: tuple[type[httpx.HTTPError], ...] = (
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.ReadTimeout,
+        httpx.WriteTimeout,
+        httpx.PoolTimeout,
+    )
+    _MAX_REFRESH_RETRIES = 2
+    _RETRY_BACKOFF_SECONDS = 1.0
 
     def __init__(
         self,
@@ -196,7 +207,47 @@ class ShopCredentialManager:
         return results
 
     def _refresh_token(self, credential: ShopCredential) -> ShopCredential:
-        """调用1688 OAuth API刷新access_token。"""
+        """调用1688 OAuth API刷新access_token，连接级错误自动重试。
+
+        后台线程每 7200 秒复用同一个全局 httpx.Client，连接池里的 keep-alive
+        socket 可能因中间设备空闲回收而出现 ECONNREFUSED。重试可以让这种
+        瞬时错误自愈，避免任务被误标失败。
+        """
+        last_error: TokenRefreshError | None = None
+        for attempt in range(self._MAX_REFRESH_RETRIES + 1):
+            try:
+                return self._call_token_api(credential)
+            except httpx.HTTPError as exc:
+                wrapped = TokenRefreshError(f"网络请求失败: {exc}")
+                wrapped.__cause__ = exc
+                last_error = wrapped
+                if not isinstance(exc, self._RETRYABLE_HTTP_ERRORS):
+                    raise wrapped from exc
+                if attempt >= self._MAX_REFRESH_RETRIES:
+                    logger.warning(
+                        "店铺 %s token刷新连接错误已达上限 (%d) 次，仍失败: %s",
+                        credential.shop_id,
+                        self._MAX_REFRESH_RETRIES + 1,
+                        exc,
+                    )
+                    raise wrapped from exc
+                logger.info(
+                    "店铺 %s token刷新遇到瞬时连接错误，%ss 后重试 (%d/%d): %s",
+                    credential.shop_id,
+                    self._RETRY_BACKOFF_SECONDS,
+                    attempt + 1,
+                    self._MAX_REFRESH_RETRIES,
+                    exc,
+                )
+                time.sleep(self._RETRY_BACKOFF_SECONDS)
+            except Exception as exc:
+                raise TokenRefreshError(f"刷新token时发生错误: {exc}") from exc
+        if last_error is not None:
+            raise last_error
+        raise TokenRefreshError("刷新token时发生未知错误")
+
+    def _call_token_api(self, credential: ShopCredential) -> ShopCredential:
+        """单次调用1688 OAuth API，不做重试也不包装网络异常。"""
         url = f"https://gw.open.1688.com/openapi/http/1/system.oauth2/getToken/{credential.app_key}"
 
         data = {
@@ -206,48 +257,42 @@ class ShopCredentialManager:
             "refresh_token": credential.refresh_token.get_secret_value(),
         }
 
-        try:
-            response = self.http_client.post(url, data=data, timeout=10.0)
-            response.raise_for_status()
-            result = response.json()
+        response = self.http_client.post(url, data=data, timeout=10.0)
+        response.raise_for_status()
+        result = response.json()
 
-            # 检查返回结果
-            if not result.get("access_token"):
-                raise TokenRefreshError(
-                    f"刷新失败: {result.get('errorCode', 'unknown')} - "
-                    f"{result.get('errorMessage', 'No error message')}"
+        # 检查返回结果
+        if not result.get("access_token"):
+            raise TokenRefreshError(
+                f"刷新失败: {result.get('errorCode', 'unknown')} - "
+                f"{result.get('errorMessage', 'No error message')}"
+            )
+
+        # 更新凭证
+        new_access_token = result["access_token"]
+        expires_in = int(result.get("expires_in", 36000))
+
+        # refresh_token可能会更新
+        new_refresh_token = result.get("refresh_token")
+        if new_refresh_token:
+            credential.refresh_token = SecretStr(new_refresh_token)
+
+            # 更新refresh_token过期时间
+            refresh_token_timeout = result.get("refresh_token_timeout", "")
+            if refresh_token_timeout:
+                credential.refresh_token_expires_at = datetime.strptime(
+                    refresh_token_timeout[:14], "%Y%m%d%H%M%S"
                 )
 
-            # 更新凭证
-            new_access_token = result["access_token"]
-            expires_in = int(result.get("expires_in", 36000))
+        now = datetime.utcnow()
+        credential.access_token = SecretStr(new_access_token)
+        credential.access_token_expires_at = now + timedelta(seconds=expires_in)
+        credential.updated_at = now
+        credential.last_refresh_at = now
 
-            # refresh_token可能会更新
-            new_refresh_token = result.get("refresh_token")
-            if new_refresh_token:
-                credential.refresh_token = SecretStr(new_refresh_token)
-
-                # 更新refresh_token过期时间
-                refresh_token_timeout = result.get("refresh_token_timeout", "")
-                if refresh_token_timeout:
-                    credential.refresh_token_expires_at = datetime.strptime(
-                        refresh_token_timeout[:14], "%Y%m%d%H%M%S"
-                    )
-
-            now = datetime.utcnow()
-            credential.access_token = SecretStr(new_access_token)
-            credential.access_token_expires_at = now + timedelta(seconds=expires_in)
-            credential.updated_at = now
-            credential.last_refresh_at = now
-
-            self.repository.save(credential)
-            logger.info(f"Token刷新成功: {credential.shop_id}")
-            return credential
-
-        except httpx.HTTPError as e:
-            raise TokenRefreshError(f"网络请求失败: {e}") from e
-        except Exception as e:
-            raise TokenRefreshError(f"刷新token时发生错误: {e}") from e
+        self.repository.save(credential)
+        logger.info(f"Token刷新成功: {credential.shop_id}")
+        return credential
 
 
 def build_shop_credential_manager(
