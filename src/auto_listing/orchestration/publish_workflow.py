@@ -45,8 +45,22 @@ class PublishWorkflow:
 
     def publish(self, job_id: str, confirmation: str) -> dict[str, object]:
         """在确认词精确匹配后提交一次发布，绝不为不确定结果重试。"""
+        task = self.task_repository.load(job_id)
+        if task.auto_publish:
+            raise PublishPreconditionError("任务已开启自动发布，禁止人工发布入口并发提交")
         if confirmation.strip() != f"PUBLISH-{job_id}":
             raise PublishUnknownError(f"确认词错误，应输入 PUBLISH-{job_id}")
+        return self._publish_once(job_id)
+
+    def publish_automatically(self, job_id: str) -> dict[str, object]:
+        """根据已持久化的任务策略发布，不伪造人工确认词。"""
+        task = self.task_repository.load(job_id)
+        if not task.auto_publish:
+            raise PublishPreconditionError("任务未开启自动发布")
+        return self._publish_once(job_id)
+
+    def _publish_once(self, job_id: str) -> dict[str, object]:
+        """执行一次共享发布核心，由上层入口决定授权方式。"""
         existing = self._load_existing_success(job_id)
         if existing is not None:
             return existing
@@ -134,6 +148,46 @@ class PublishWorkflow:
         )
         self._attach_intro_video(job_id, str(item_id))
         return result
+
+    def reconcile(self, job_id: str) -> dict[str, object] | None:
+        """核对重启后的发布中任务，只依据已落盘事实恢复或转未知。"""
+        task = self.task_repository.load(job_id)
+        existing = self._load_existing_success(job_id)
+        if existing is not None:
+            return existing
+        if task.state is not TaskState.PUBLISHING:
+            raise PublishPreconditionError("只能核对 PUBLISHING 状态的任务")
+        digest = task.active_payload_sha256 or ""
+        intent: object = None
+        if self.artifacts.exists(job_id, "publish_intent.json"):
+            intent = self.artifacts.read_json(job_id, "publish_intent.json")
+        if isinstance(intent, dict):
+            digest = str(intent.get("payload_sha256") or digest)
+            item_id = intent.get("item_id")
+            if intent.get("status") == "PUBLISHED" and item_id not in (None, ""):
+                if self.artifacts.exists(job_id, "publish_result.json"):
+                    result = self.artifacts.read_json(job_id, "publish_result.json")
+                    if (
+                        isinstance(result, dict)
+                        and str(result.get("item_id")) == str(item_id)
+                        and digest
+                    ):
+                        self._save_publish_state(
+                            job_id,
+                            TaskState.PUBLISHED,
+                            payload_sha256=digest,
+                            published_item_id=str(item_id),
+                        )
+                        self._attach_intro_video(job_id, str(item_id))
+                        return result
+        message = "服务重启后无法确认已开始的发布请求结果"
+        self._record_unknown(
+            job_id,
+            digest,
+            "PublishRecoveryUnknown",
+            message,
+        )
+        return None
 
     def _load_existing_success(self, job_id: str) -> dict[str, object] | None:
         """已成功发布时返回本地回执，保证重复调用不会再次触发远程写入。"""

@@ -188,6 +188,14 @@ class PublishWorkflowProtocol(Protocol):
         """使用任务确认词正式发布。"""
         ...
 
+    def publish_automatically(self, task_id: str) -> dict[str, object]:
+        """根据任务策略执行自动发布。"""
+        ...
+
+    def reconcile(self, task_id: str) -> dict[str, object] | None:
+        """核对发布中任务的持久化回执。"""
+        ...
+
 
 class DraftAssemblyProtocol(Protocol):
     """声明 V2 汇合路由需要的草稿组装动作。"""

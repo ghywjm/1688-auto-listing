@@ -109,6 +109,24 @@ class FakeDirectoryWorkflow:
         return self._submit("attributes", task_id, value)
 
 
+class FakePublishWorkflow:
+    """记录协调器的自动发布和重启核对调用。"""
+
+    def __init__(self) -> None:
+        self.publish_calls: list[str] = []
+        self.reconcile_calls: list[str] = []
+
+    def publish_automatically(self, task_id: str) -> object:
+        """记录自动发布。"""
+        self.publish_calls.append(task_id)
+        return {"item_id": "123"}
+
+    def reconcile(self, task_id: str) -> object:
+        """记录发布中状态核对。"""
+        self.reconcile_calls.append(task_id)
+        return None
+
+
 def _task_in_state(
     repository: SQLiteTaskRepository,
     task_id: str,
@@ -161,6 +179,31 @@ def _task_in_state(
             draft.model_copy(update={"state": TaskState.ASSET_PREPARING, "last_error": last_error}),
             expected_revision=draft.revision,
         )
+        return
+    if state in {TaskState.READY_FOR_PUBLISH, TaskState.PUBLISHING}:
+        results = repository.save(
+            running.model_copy(update={"state": TaskState.RESULTS_READY}),
+            expected_revision=running.revision,
+        )
+        draft = repository.save(
+            results.model_copy(update={"state": TaskState.DRAFT_READY}),
+            expected_revision=results.revision,
+        )
+        preparing = repository.save(
+            draft.model_copy(update={"state": TaskState.ASSET_PREPARING}),
+            expected_revision=draft.revision,
+        )
+        ready = repository.save(
+            preparing.model_copy(
+                update={"state": TaskState.READY_FOR_PUBLISH, "last_error": last_error}
+            ),
+            expected_revision=preparing.revision,
+        )
+        if state is TaskState.PUBLISHING:
+            repository.save(
+                ready.model_copy(update={"state": TaskState.PUBLISHING}),
+                expected_revision=ready.revision,
+            )
         return
     repository.save(
         running.model_copy(update={"state": state, "last_error": last_error}),
@@ -338,6 +381,64 @@ def test_asset_pending_keeps_retrying_without_consuming_failure_budget(tmp_path:
     assert task.state is TaskState.ASSET_PREPARING
     assert task.automation_failure_count == 0
     assert task.automation_halted is False
+
+
+def test_ready_automatic_task_is_published_by_coordinator(tmp_path: Path) -> None:
+    """READY_FOR_PUBLISH 的自动任务必须由后端触发发布。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    _task_in_state(repository, "AUTO", TaskState.READY_FOR_PUBLISH)
+    publisher = FakePublishWorkflow()
+    coordinator = WorkflowProgressCoordinator(
+        repository,
+        FakeProgressService(),
+        publish_workflow=publisher,
+        interval_seconds=10,
+    )
+
+    coordinator.run_once()
+
+    assert publisher.publish_calls == ["AUTO"]
+
+
+def test_ready_manual_task_is_not_scanned_for_automatic_publish(tmp_path: Path) -> None:
+    """关闭自动发布的任务必须稳定停在待发布状态。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    repository.create("MANUAL", auto_publish=False)
+    _task_in_state(repository, "MANUAL-READY", TaskState.READY_FOR_PUBLISH)
+    current = repository.load("MANUAL-READY")
+    repository.save(
+        current.model_copy(update={"auto_publish": False}),
+        expected_revision=current.revision,
+    )
+    publisher = FakePublishWorkflow()
+    coordinator = WorkflowProgressCoordinator(
+        repository,
+        FakeProgressService(),
+        publish_workflow=publisher,
+        interval_seconds=10,
+    )
+
+    coordinator.run_once()
+
+    assert publisher.publish_calls == []
+
+
+def test_publishing_task_is_reconciled_after_restart(tmp_path: Path) -> None:
+    """PUBLISHING 任务重启后只能核对本地意图，不得再次发布。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    _task_in_state(repository, "RECOVER-PUBLISH", TaskState.PUBLISHING)
+    publisher = FakePublishWorkflow()
+    coordinator = WorkflowProgressCoordinator(
+        repository,
+        FakeProgressService(),
+        publish_workflow=publisher,
+        interval_seconds=10,
+    )
+
+    coordinator.run_once()
+
+    assert publisher.reconcile_calls == ["RECOVER-PUBLISH"]
+    assert publisher.publish_calls == []
 
 
 def test_auto_advance_failures_reset_after_state_transition(tmp_path: Path) -> None:

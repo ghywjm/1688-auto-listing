@@ -58,10 +58,12 @@ class AttachCapablePublisher(FakePublisher):
 def _create_ready_workflow(
     tmp_path: Path,
     publisher: object,
+    *,
+    auto_publish: bool = False,
 ) -> tuple[PublishWorkflow, SQLiteTaskRepository, DraftStore, ArtifactStore]:
     """创建状态、草稿、Payload 和清单彼此一致的可发布任务。"""
     tasks = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
-    task = tasks.create("JOB-1")
+    task = tasks.create("JOB-1", auto_publish=auto_publish)
     for state in (
         TaskState.CONTEXT_READY,
         TaskState.WORKFLOWS_RUNNING,
@@ -115,7 +117,7 @@ def _create_ready_workflow(
 def test_publish_requires_exact_confirmation_before_calling_remote(tmp_path: Path) -> None:
     """确认词不匹配时不得调用任何真实发布动作。"""
     tasks = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
-    tasks.create("JOB-1")
+    tasks.create("JOB-1", auto_publish=False)
     drafts = DraftStore(tmp_path)
     artifacts = ArtifactStore(tmp_path)
     artifacts.write_json(
@@ -126,6 +128,37 @@ def test_publish_requires_exact_confirmation_before_calling_remote(tmp_path: Pat
 
     with pytest.raises(PublishUnknownError, match="确认词"):
         workflow.publish("JOB-1", "wrong")
+
+    assert publisher.calls == 0
+
+
+def test_automatic_publish_uses_task_policy_without_manual_confirmation(tmp_path: Path) -> None:
+    """开启自动发布的任务必须通过独立入口完成正式发布。"""
+    publisher = FakePublisher()
+    workflow, tasks, _, _ = _create_ready_workflow(
+        tmp_path,
+        publisher,
+        auto_publish=True,
+    )
+
+    result = workflow.publish_automatically("JOB-1")
+
+    assert result["item_id"] == "123456"
+    assert tasks.load("JOB-1").state is TaskState.PUBLISHED
+    assert publisher.calls == 1
+
+
+def test_manual_publish_is_rejected_for_automatic_task(tmp_path: Path) -> None:
+    """自动任务不得与人工发布入口竞争远程写入。"""
+    publisher = FakePublisher()
+    workflow, _, _, _ = _create_ready_workflow(
+        tmp_path,
+        publisher,
+        auto_publish=True,
+    )
+
+    with pytest.raises(PublishPreconditionError, match="自动发布"):
+        workflow.publish("JOB-1", "PUBLISH-JOB-1")
 
     assert publisher.calls == 0
 
@@ -359,6 +392,79 @@ def test_publish_saves_item_id_result_after_success(tmp_path: Path) -> None:
 
     assert workflow.publish("JOB-1", "PUBLISH-JOB-1") == result
     assert publisher.calls == 1
+
+
+def test_reconcile_finishes_persisted_success_without_republishing(tmp_path: Path) -> None:
+    """重启后发现已落盘成功回执时只恢复状态，不得再调用 1688。"""
+    publisher = FakePublisher()
+    workflow, tasks, _, artifacts = _create_ready_workflow(
+        tmp_path,
+        publisher,
+        auto_publish=True,
+    )
+    current = tasks.load("JOB-1")
+    digest = str(artifacts.read_json("JOB-1", "publish_manifest.json")["payload_sha256"])
+    tasks.save(
+        current.model_copy(
+            update={
+                "state": TaskState.PUBLISHING,
+                "active_payload_sha256": digest,
+            }
+        ),
+        expected_revision=current.revision,
+    )
+    result = {
+        "item_id": "987654",
+        "offer_status": "PUBLISHED",
+        "quality_score": 80,
+        "product_url": "https://detail.1688.com/offer/987654.html",
+    }
+    artifacts.write_json("JOB-1", "publish_result.json", result)
+    artifacts.write_json(
+        "JOB-1",
+        "publish_intent.json",
+        {
+            "job_id": "JOB-1",
+            "payload_sha256": digest,
+            "status": "PUBLISHED",
+            "item_id": "987654",
+        },
+    )
+
+    assert workflow.reconcile("JOB-1") == result
+    assert tasks.load("JOB-1").state is TaskState.PUBLISHED
+    assert tasks.load("JOB-1").published_item_id == "987654"
+    assert publisher.calls == 0
+
+
+def test_reconcile_marks_started_publish_as_unknown_without_republishing(tmp_path: Path) -> None:
+    """重启后只有已开始提交意图时必须转未知状态并禁止重发。"""
+    publisher = FakePublisher()
+    workflow, tasks, _, artifacts = _create_ready_workflow(
+        tmp_path,
+        publisher,
+        auto_publish=True,
+    )
+    current = tasks.load("JOB-1")
+    digest = str(artifacts.read_json("JOB-1", "publish_manifest.json")["payload_sha256"])
+    tasks.save(
+        current.model_copy(
+            update={
+                "state": TaskState.PUBLISHING,
+                "active_payload_sha256": digest,
+            }
+        ),
+        expected_revision=current.revision,
+    )
+    artifacts.write_json(
+        "JOB-1",
+        "publish_intent.json",
+        {"job_id": "JOB-1", "payload_sha256": digest, "status": "SUBMISSION_STARTED"},
+    )
+
+    assert workflow.reconcile("JOB-1") is None
+    assert tasks.load("JOB-1").state is TaskState.PUBLISH_UNKNOWN
+    assert publisher.calls == 0
 
 
 def test_publish_skips_attach_when_no_intro_video_cached(tmp_path: Path) -> None:

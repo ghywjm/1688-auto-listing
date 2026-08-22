@@ -11,7 +11,11 @@ from auto_listing.domain.directory_workflows import (
     DirectoryAttributeWorkflowInput,
     DirectoryWorkflowReference,
 )
-from auto_listing.domain.errors import AssetPendingError
+from auto_listing.domain.errors import (
+    AssetPendingError,
+    PublishRejectedError,
+    PublishUnknownError,
+)
 from auto_listing.domain.task import TaskState
 from auto_listing.services.workflow_progress_service import WorkflowProgressReport
 
@@ -54,6 +58,18 @@ class DirectoryWorkflowSubmissionProtocol(Protocol):
         """提交标题工作流。"""
         ...
 
+
+class AutomaticPublishProtocol(Protocol):
+    """声明协调器需要的自动发布与重启核对能力。"""
+
+    def publish_automatically(self, task_id: str) -> object:
+        """按任务策略执行一次正式发布。"""
+        ...
+
+    def reconcile(self, task_id: str) -> object:
+        """核对发布中任务的本地持久化事实。"""
+        ...
+
     def submit_images(self, task_id: str, value: DirectoryWorkflowReference) -> object:
         """提交图片工作流。"""
         ...
@@ -76,6 +92,8 @@ class WorkflowProgressCoordinator:
         TaskState.RESULTS_READY,
         TaskState.DRAFT_READY,
         TaskState.ASSET_PREPARING,
+        TaskState.READY_FOR_PUBLISH,
+        TaskState.PUBLISHING,
     )
     AUTO_ADVANCE_MAX_FAILURES = 3
 
@@ -87,6 +105,7 @@ class WorkflowProgressCoordinator:
         directory_workflow: DirectoryWorkflowSubmissionProtocol | None = None,
         draft_assembly: DraftAssemblyProtocol | None = None,
         payload_workflow: PayloadPreparationProtocol | None = None,
+        publish_workflow: AutomaticPublishProtocol | None = None,
         interval_seconds: float = 10.0,
         page_size: int = 100,
     ) -> None:
@@ -96,6 +115,7 @@ class WorkflowProgressCoordinator:
         self.directory_workflow = directory_workflow
         self.draft_assembly = draft_assembly
         self.payload_workflow = payload_workflow
+        self.publish_workflow = publish_workflow
         self.interval_seconds = interval_seconds
         self.page_size = page_size
         self._stop_event = Event()
@@ -149,6 +169,13 @@ class WorkflowProgressCoordinator:
                 TaskState.ASSET_PREPARING,
             } and self.payload_workflow is not None:
                 self._auto_advance_payload(task_id, task, failures)
+            elif task.state is TaskState.READY_FOR_PUBLISH and self.publish_workflow is not None:
+                if task.auto_publish:
+                    self._auto_publish(task_id, task, failures)
+                else:
+                    self._reset_auto_advance_failures(task_id)
+            elif task.state is TaskState.PUBLISHING and self.publish_workflow is not None:
+                self._reconcile_publish(task_id)
             else:
                 self._reset_auto_advance_failures(task_id)
 
@@ -280,6 +307,33 @@ class WorkflowProgressCoordinator:
         with self._locks_guard:
             self._auto_advance_failures[task_id] = next_failures
 
+    def _auto_publish(self, task_id: str, task: object, failures: int) -> None:
+        """在重试上限内触发自动发布，明确终态绝不重发。"""
+        if failures >= self.AUTO_ADVANCE_MAX_FAILURES or getattr(
+            task, "automation_halted", False
+        ):
+            return
+        workflow = self.publish_workflow
+        assert workflow is not None
+        try:
+            workflow.publish_automatically(task_id)
+            self._reset_auto_advance_failures(task_id)
+        except (PublishRejectedError, PublishUnknownError):
+            logger.exception("任务 %s 自动发布已进入不可自动重试终态", task_id)
+            self._reset_auto_advance_failures(task_id)
+        except Exception as exc:
+            logger.exception("任务 %s 自动发布失败", task_id)
+            self._record_auto_advance_failure(task_id, failures, last_error=str(exc))
+
+    def _reconcile_publish(self, task_id: str) -> None:
+        """只核对已开始发布的持久化事实，不发起新的远程发布。"""
+        workflow = self.publish_workflow
+        assert workflow is not None
+        try:
+            workflow.reconcile(task_id)
+        except Exception:
+            logger.exception("任务 %s 发布状态核对失败", task_id)
+
     def _reset_auto_advance_failures(self, task_id: str) -> None:
         """清零自动推进失败计数（任务已离开目标状态或推进成功）。"""
         current = self.task_repository.load(task_id)
@@ -333,6 +387,8 @@ class WorkflowProgressCoordinator:
                 if state is TaskState.WORKFLOW_FAILED and "任务尚未提交" not in (
                     task.last_error or ""
                 ):
+                    continue
+                if state is TaskState.READY_FOR_PUBLISH and not task.auto_publish:
                     continue
                 task_ids.append(task.task_id)
         return list(dict.fromkeys(task_ids))
