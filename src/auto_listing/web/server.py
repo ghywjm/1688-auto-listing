@@ -113,6 +113,7 @@ def create_app(
         WorkflowProgressCoordinator(
             task_repository,
             app.state.workflow_progress_service,
+            directory_workflow=directory_ai_workflow,
             draft_assembly=draft_assembly_workflow,
             payload_workflow=payload_workflow,
             interval_seconds=poll_interval,

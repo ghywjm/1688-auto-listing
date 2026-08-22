@@ -76,6 +76,35 @@ class FakePayloadWorkflow:
         return {"task_id": task_id}
 
 
+class FakeDirectoryWorkflow:
+    """记录后端对三路目录工作流的幂等提交。"""
+
+    def __init__(self, *, failing_branch: str | None = None) -> None:
+        """保存需要模拟提交失败的分支。"""
+        self.calls: list[tuple[str, str, str]] = []
+        self.failing_branch = failing_branch
+
+    def _submit(self, branch: str, task_id: str, value: object) -> object:
+        input_ref = str(getattr(value, "input_ref"))
+        self.calls.append((branch, task_id, input_ref))
+        if branch == self.failing_branch:
+            raise RuntimeError(f"模拟 {branch} 提交失败")
+        return {"branch": branch}
+
+    def submit_title(self, task_id: str, value: object) -> object:
+        """记录标题提交。"""
+        return self._submit("title", task_id, value)
+
+    def submit_images(self, task_id: str, value: object) -> object:
+        """记录图片提交。"""
+        return self._submit("images", task_id, value)
+
+    def submit_attributes(self, task_id: str, value: object) -> object:
+        """记录属性提交。"""
+        assert getattr(value, "product_code") == task_id
+        return self._submit("attributes", task_id, value)
+
+
 def _task_in_state(
     repository: SQLiteTaskRepository,
     task_id: str,
@@ -157,6 +186,51 @@ def test_one_task_failure_does_not_block_other_active_tasks(tmp_path: Path) -> N
     WorkflowProgressCoordinator(repository, progress, interval_seconds=10).run_once()
 
     assert set(progress.calls) == {"FIRST", "SECOND"}
+
+
+def test_context_ready_task_submits_all_workflows_before_refresh(tmp_path: Path) -> None:
+    """后端必须在刷新远程状态前提交三路工作流。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    _task_in_state(repository, "AUTO-1", TaskState.CONTEXT_READY)
+    progress = FakeProgressService()
+    directory = FakeDirectoryWorkflow()
+    coordinator = WorkflowProgressCoordinator(
+        repository,
+        progress,
+        directory_workflow=directory,
+        interval_seconds=10,
+    )
+
+    coordinator.refresh_task("AUTO-1")
+
+    assert directory.calls == [
+        ("title", "AUTO-1", "AUTO-1"),
+        ("images", "AUTO-1", "AUTO-1"),
+        ("attributes", "AUTO-1", "AUTO-1"),
+    ]
+    assert progress.calls == ["AUTO-1"]
+
+
+def test_context_submission_attempts_other_branches_and_defers_refresh_on_failure(
+    tmp_path: Path,
+) -> None:
+    """单路提交失败不得阻止另外两路，也不得提前进入轮询。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    _task_in_state(repository, "AUTO-1", TaskState.CONTEXT_READY)
+    progress = FakeProgressService()
+    directory = FakeDirectoryWorkflow(failing_branch="images")
+    coordinator = WorkflowProgressCoordinator(
+        repository,
+        progress,
+        directory_workflow=directory,
+        interval_seconds=10,
+    )
+
+    coordinator.refresh_task("AUTO-1")
+
+    assert [call[0] for call in directory.calls] == ["title", "images", "attributes"]
+    assert progress.calls == []
+    assert repository.load("AUTO-1").automation_failure_count == 1
 
 
 def test_start_immediately_recovers_existing_active_tasks(tmp_path: Path) -> None:

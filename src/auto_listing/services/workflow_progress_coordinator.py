@@ -7,6 +7,10 @@ from threading import Event, Lock, Thread
 from typing import Protocol
 
 from auto_listing.application.ports import TaskRepository
+from auto_listing.domain.directory_workflows import (
+    DirectoryAttributeWorkflowInput,
+    DirectoryWorkflowReference,
+)
 from auto_listing.domain.task import TaskState
 from auto_listing.services.workflow_progress_service import WorkflowProgressReport
 
@@ -42,6 +46,26 @@ class PayloadPreparationProtocol(Protocol):
         ...
 
 
+class DirectoryWorkflowSubmissionProtocol(Protocol):
+    """声明协调器需要的三路目录提交能力。"""
+
+    def submit_title(self, task_id: str, value: DirectoryWorkflowReference) -> object:
+        """提交标题工作流。"""
+        ...
+
+    def submit_images(self, task_id: str, value: DirectoryWorkflowReference) -> object:
+        """提交图片工作流。"""
+        ...
+
+    def submit_attributes(
+        self,
+        task_id: str,
+        value: DirectoryAttributeWorkflowInput,
+    ) -> object:
+        """提交属性工作流。"""
+        ...
+
+
 class WorkflowProgressCoordinator:
     """扫描持久化活动任务，由后端唯一调度远程状态刷新。"""
 
@@ -58,6 +82,7 @@ class WorkflowProgressCoordinator:
         task_repository: TaskRepository,
         progress_service: WorkflowProgressProtocol,
         *,
+        directory_workflow: DirectoryWorkflowSubmissionProtocol | None = None,
         draft_assembly: DraftAssemblyProtocol | None = None,
         payload_workflow: PayloadPreparationProtocol | None = None,
         interval_seconds: float = 10.0,
@@ -66,6 +91,7 @@ class WorkflowProgressCoordinator:
         """保存仓储、刷新服务和轮询参数。"""
         self.task_repository = task_repository
         self.progress_service = progress_service
+        self.directory_workflow = directory_workflow
         self.draft_assembly = draft_assembly
         self.payload_workflow = payload_workflow
         self.interval_seconds = interval_seconds
@@ -100,11 +126,16 @@ class WorkflowProgressCoordinator:
         """按任务锁防止后台轮询与手动刷新重复查询。"""
         with self._locks_guard:
             task_lock = self._task_locks.setdefault(task_id, Lock())
-            failures = self._auto_advance_failures.get(task_id, 0)
         if not task_lock.acquire(blocking=False):
             task = self.task_repository.load(task_id)
             return WorkflowProgressReport(task_id=task_id, task_state=task.state)
         try:
+            task = self.task_repository.load(task_id)
+            failures = task.automation_failure_count
+            if task.state is TaskState.CONTEXT_READY and self.directory_workflow is not None:
+                if not self._auto_submit_workflows(task_id, task, failures):
+                    latest = self.task_repository.load(task_id)
+                    return WorkflowProgressReport(task_id=task_id, task_state=latest.state)
             report = self.progress_service.refresh(task_id)
             task = self.task_repository.load(task_id)
 
@@ -118,6 +149,56 @@ class WorkflowProgressCoordinator:
             return report
         finally:
             task_lock.release()
+
+    def _auto_submit_workflows(
+        self,
+        task_id: str,
+        task: object,
+        failures: int,
+    ) -> bool:
+        """逐路幂等提交目录工作流，任一失败时留在上下文阶段。"""
+        if failures >= self.AUTO_ADVANCE_MAX_FAILURES or getattr(
+            task, "automation_halted", False
+        ):
+            logger.warning(
+                "任务 %s 自动提交三路工作流已停止; last_error=%s",
+                task_id,
+                getattr(task, "last_error", None),
+            )
+            return False
+        workflow = self.directory_workflow
+        assert workflow is not None
+        reference = DirectoryWorkflowReference(input_ref=task_id)
+        actions = (
+            ("百炼标题", lambda: workflow.submit_title(task_id, reference)),
+            ("Coze 图片", lambda: workflow.submit_images(task_id, reference)),
+            (
+                "百炼属性",
+                lambda: workflow.submit_attributes(
+                    task_id,
+                    DirectoryAttributeWorkflowInput(
+                        input_ref=task_id,
+                        product_code=task_id,
+                    ),
+                ),
+            ),
+        )
+        errors: list[str] = []
+        for label, action in actions:
+            try:
+                action()
+            except Exception as exc:
+                logger.exception("任务 %s %s提交失败", task_id, label)
+                errors.append(f"{label}: {exc}")
+        if errors:
+            self._record_auto_advance_failure(
+                task_id,
+                failures,
+                last_error="；".join(errors),
+            )
+            return False
+        self._reset_auto_advance_failures(task_id)
+        return True
 
     def _auto_advance_draft(
         self,
@@ -167,13 +248,42 @@ class WorkflowProgressCoordinator:
             logger.exception("任务 %s 自动准备发布参数失败", task_id)
             self._record_auto_advance_failure(task_id, failures)
 
-    def _record_auto_advance_failure(self, task_id: str, current_failures: int) -> None:
+    def _record_auto_advance_failure(
+        self,
+        task_id: str,
+        current_failures: int,
+        *,
+        last_error: str | None = None,
+    ) -> None:
         """累加自动推进失败计数。"""
+        next_failures = current_failures + 1
+        current = self.task_repository.load(task_id)
+        self.task_repository.save(
+            current.model_copy(
+                update={
+                    "automation_failure_count": next_failures,
+                    "automation_halted": next_failures >= self.AUTO_ADVANCE_MAX_FAILURES,
+                    "last_error": last_error or current.last_error,
+                }
+            ),
+            expected_revision=current.revision,
+        )
         with self._locks_guard:
-            self._auto_advance_failures[task_id] = current_failures + 1
+            self._auto_advance_failures[task_id] = next_failures
 
     def _reset_auto_advance_failures(self, task_id: str) -> None:
         """清零自动推进失败计数（任务已离开目标状态或推进成功）。"""
+        current = self.task_repository.load(task_id)
+        if current.automation_failure_count or current.automation_halted:
+            self.task_repository.save(
+                current.model_copy(
+                    update={
+                        "automation_failure_count": 0,
+                        "automation_halted": False,
+                    }
+                ),
+                expected_revision=current.revision,
+            )
         with self._locks_guard:
             self._auto_advance_failures.pop(task_id, None)
 
