@@ -422,13 +422,19 @@ def test_auto_advance_draft_stops_after_max_failures(
 
     max_attempts = WorkflowProgressCoordinator.AUTO_ADVANCE_MAX_FAILURES
     with caplog.at_level(logging.INFO, logger="auto_listing.services.workflow_progress_coordinator"):
-        for _ in range(max_attempts + 1):
+        for _ in range(max_attempts + 3):
             coordinator.refresh_task("STUCK")
 
     assert len(draft.calls) == max_attempts
-    assert any(
-        "已达重试上限" in record.getMessage() for record in caplog.records
-    )
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if "已达重试上限" in record.getMessage()
+    ]
+    assert len(messages) == 1
+    task = repository.load("STUCK")
+    assert task.automation_failure_count == max_attempts
+    assert task.automation_halted is True
 
 
 def test_auto_advance_payload_stops_after_max_failures(
@@ -447,13 +453,51 @@ def test_auto_advance_payload_stops_after_max_failures(
 
     max_attempts = WorkflowProgressCoordinator.AUTO_ADVANCE_MAX_FAILURES
     with caplog.at_level(logging.INFO, logger="auto_listing.services.workflow_progress_coordinator"):
-        for _ in range(max_attempts + 1):
+        for _ in range(max_attempts + 3):
             coordinator.refresh_task("STUCK")
 
     assert len(payload.calls) == max_attempts
-    assert any(
-        "已达重试上限" in record.getMessage() for record in caplog.records
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if "已达重试上限" in record.getMessage()
+    ]
+    assert len(messages) == 1
+    task = repository.load("STUCK")
+    assert task.automation_failure_count == max_attempts
+    assert task.automation_halted is True
+
+
+def test_halted_task_is_removed_from_background_candidates_and_logs_once(
+    tmp_path: Path,
+    caplog: object,
+) -> None:
+    """熔断任务不得再进入后台扫描，上限警告只记录一次。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    _task_in_state(repository, "HALTED", TaskState.DRAFT_READY)
+    payload = FakePayloadWorkflow(fail=True)
+    coordinator = WorkflowProgressCoordinator(
+        repository,
+        FakeProgressService(),
+        payload_workflow=payload,
+        interval_seconds=10,
     )
+
+    with caplog.at_level(
+        logging.INFO,
+        logger="auto_listing.services.workflow_progress_coordinator",
+    ):
+        for _ in range(coordinator.AUTO_ADVANCE_MAX_FAILURES):
+            coordinator.run_once()
+        for _ in range(5):
+            coordinator.run_once()
+
+    assert payload.calls == ["HALTED"] * coordinator.AUTO_ADVANCE_MAX_FAILURES
+    assert "HALTED" not in coordinator._candidate_task_ids()
+    assert sum(
+        "已达重试上限" in record.getMessage()
+        for record in caplog.records
+    ) == 1
 
 
 def test_asset_pending_keeps_retrying_without_consuming_failure_budget(tmp_path: Path) -> None:

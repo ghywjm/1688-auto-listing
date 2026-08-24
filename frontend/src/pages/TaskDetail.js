@@ -68,7 +68,7 @@ function createTaskDetailApp() {
       });
 
       const shouldAutoRefresh = computed(() => {
-        if (!task.value) return false;
+        if (!task.value || task.value.automation_halted) return false;
         if (task.value.state === 'READY_FOR_PUBLISH') return Boolean(task.value.auto_publish);
         return [
           'CONTEXT_READY', 'WORKFLOWS_RUNNING', 'RESULTS_READY', 'DRAFT_READY',

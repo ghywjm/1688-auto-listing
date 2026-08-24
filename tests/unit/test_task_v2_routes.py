@@ -72,6 +72,19 @@ class InvalidAssetWorkflow(FakePayloadWorkflow):
         raise AssetValidationError(f"任务 {task_id} 的主图不合格")
 
 
+class CountingInvalidAssetWorkflow(InvalidAssetWorkflow):
+    """记录熔断后的手动恢复次数。"""
+
+    def __init__(self) -> None:
+        """初始化调用记录。"""
+        self.calls: list[str] = []
+
+    def prepare(self, task_id: str) -> PublishPayload:
+        """记录调用后继续返回稳定的资产校验失败。"""
+        self.calls.append(task_id)
+        return super().prepare(task_id)
+
+
 class MissingDraftWorkflow(FakePayloadWorkflow):
     """模拟任务已创建但属性工作流尚未生成内部草稿。"""
 
@@ -747,6 +760,34 @@ def test_prepare_routes_report_asset_validation_as_unprocessable(
     assert "主图不合格" in current.json()["detail"]
     assert legacy.status_code == 422
     assert legacy.json() == current.json()
+
+
+def test_halted_task_allows_unlimited_manual_prepare_attempts(tmp_path: Path) -> None:
+    """自动熔断不得限制人工重复准备发布参数。"""
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    task = repository.create("TASK-HALTED")
+    repository.save(
+        task.model_copy(
+            update={"automation_failure_count": 3, "automation_halted": True}
+        ),
+        expected_revision=task.revision,
+    )
+    workflow = CountingInvalidAssetWorkflow()
+    client = TestClient(
+        create_app(task_repository=repository, payload_workflow=workflow),
+        raise_server_exceptions=False,
+    )
+
+    responses = [
+        client.post("/api/v2/tasks/TASK-HALTED/prepare-payload")
+        for _ in range(4)
+    ]
+
+    assert [response.status_code for response in responses] == [422] * 4
+    assert workflow.calls == ["TASK-HALTED"] * 4
+    latest = repository.load("TASK-HALTED")
+    assert latest.automation_failure_count == 3
+    assert latest.automation_halted is True
 
 
 def test_prepare_routes_report_missing_draft_as_conflict(tmp_path: Path) -> None:

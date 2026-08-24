@@ -34,6 +34,13 @@ def test_automatic_task_polls_until_publish_and_hides_manual_publish() -> None:
     assert "系统会自动继续" in PAGE
 
 
+def test_halted_automatic_task_stops_polling_but_keeps_manual_recovery() -> None:
+    """自动熔断后必须停止定时轮询，但人工恢复仍可用。"""
+    assert "if (!task.value || task.value.automation_halted) return false;" in PAGE
+    assert "!task.value?.auto_publish || task.value?.automation_halted" in PAGE
+    assert "API.preparePayload(taskId)" in PAGE
+
+
 def test_draft_assets_use_real_backend_fields() -> None:
     """验证草稿资产展示使用后端真实字段。"""
     assert "imgs.main_images?.length" in PAGE

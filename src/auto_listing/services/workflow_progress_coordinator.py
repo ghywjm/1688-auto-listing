@@ -193,11 +193,6 @@ class WorkflowProgressCoordinator:
         if failures >= self.AUTO_ADVANCE_MAX_FAILURES or getattr(
             task, "automation_halted", False
         ):
-            logger.warning(
-                "任务 %s 自动提交三路工作流已停止; last_error=%s",
-                task_id,
-                getattr(task, "last_error", None),
-            )
             return False
         workflow = self.directory_workflow
         assert workflow is not None
@@ -241,12 +236,6 @@ class WorkflowProgressCoordinator:
     ) -> None:
         """在重试上限内自动组装草稿；超出后转人工处理。"""
         if failures >= self.AUTO_ADVANCE_MAX_FAILURES:
-            logger.warning(
-                "任务 %s 自动组装草稿已达重试上限（%d 次），请人工介入; last_error=%s",
-                task_id,
-                self.AUTO_ADVANCE_MAX_FAILURES,
-                getattr(task, "last_error", None),
-            )
             return
         logger.info("任务 %s 三路完成，自动组装草稿（第 %d 次）", task_id, failures + 1)
         try:
@@ -265,12 +254,6 @@ class WorkflowProgressCoordinator:
     ) -> None:
         """在重试上限内自动准备发布参数；超出后转人工处理。"""
         if failures >= self.AUTO_ADVANCE_MAX_FAILURES:
-            logger.warning(
-                "任务 %s 自动准备发布参数已达重试上限（%d 次），请人工介入; last_error=%s",
-                task_id,
-                self.AUTO_ADVANCE_MAX_FAILURES,
-                getattr(task, "last_error", None),
-            )
             return
         logger.info("任务 %s 草稿就绪，自动准备发布参数（第 %d 次）", task_id, failures + 1)
         try:
@@ -293,17 +276,26 @@ class WorkflowProgressCoordinator:
     ) -> None:
         """累加自动推进失败计数。"""
         next_failures = current_failures + 1
+        halted = next_failures >= self.AUTO_ADVANCE_MAX_FAILURES
         current = self.task_repository.load(task_id)
-        self.task_repository.save(
+        saved = self.task_repository.save(
             current.model_copy(
                 update={
                     "automation_failure_count": next_failures,
-                    "automation_halted": next_failures >= self.AUTO_ADVANCE_MAX_FAILURES,
+                    "automation_halted": halted,
                     "last_error": last_error or current.last_error,
                 }
             ),
             expected_revision=current.revision,
         )
+        if halted:
+            logger.warning(
+                "任务 %s 自动推进已达重试上限（%d 次），"
+                "已停止后续自动调度; last_error=%s",
+                task_id,
+                self.AUTO_ADVANCE_MAX_FAILURES,
+                saved.last_error,
+            )
         with self._locks_guard:
             self._auto_advance_failures[task_id] = next_failures
 
@@ -384,6 +376,8 @@ class WorkflowProgressCoordinator:
                 if not page or offset >= total:
                     break
             for task in tasks:
+                if task.automation_halted:
+                    continue
                 if state is TaskState.WORKFLOW_FAILED and "任务尚未提交" not in (
                     task.last_error or ""
                 ):
