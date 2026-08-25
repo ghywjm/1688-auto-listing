@@ -117,6 +117,7 @@ const components = [
 for (const component of components) {
   app.component(component.name, component);
 }
+app.use(ElMessageBox);
 const icons = {
   Check,
   CirclePlus,
