@@ -44,6 +44,7 @@ from auto_listing.services.task_cleanup_service import (
     TaskCleanupReport,
     TaskCleanupService,
 )
+from auto_listing.services.shop_credential_manager import TokenRefreshError
 from auto_listing.services.task_stop_service import TaskStopService
 from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
 from auto_listing.services.workflow_progress_service import (
@@ -51,6 +52,7 @@ from auto_listing.services.workflow_progress_service import (
     WorkflowProgressService,
 )
 from auto_listing.storage.artifact_store import ArtifactStore
+from auto_listing.storage.shop_credential_repository import ShopCredentialNotFoundError
 
 DELETE_CONFIRMATION = "DELETE_EXPIRED_TASKS"
 
@@ -214,6 +216,7 @@ class CreateTaskRequest(BaseModel):
     """声明创建新流水线任务所需的唯一输入。"""
 
     task_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    shop_id: str | None = None
     album_name: str | None = None
     auto_publish: bool = True
 
@@ -231,6 +234,7 @@ class TaskWithDraft(BaseModel):
     published_item_id: str | None
     product_url: str | None
     last_error: str | None
+    shop_id: str | None
     album_name: str | None
     auto_publish: bool
     automation_failure_count: int
@@ -565,10 +569,22 @@ def create_task_v2_router() -> APIRouter:
     @router.post("/tasks", response_model=ListingTask, status_code=status.HTTP_201_CREATED)
     def create_task(value: CreateTaskRequest, request: Request) -> ListingTask:
         """创建带保留期限的新流水线任务。"""
+        shop_id = (value.shop_id or "").strip() or None
+        manager = request.app.state.shop_credential_manager
+        if manager is not None:
+            if shop_id is None:
+                raise HTTPException(status_code=422, detail="请选择任务所属店铺")
+            try:
+                manager.get_valid_token(shop_id)
+            except ShopCredentialNotFoundError as exc:
+                raise HTTPException(status_code=422, detail=f"店铺不存在: {shop_id}") from exc
+            except TokenRefreshError as exc:
+                raise HTTPException(status_code=422, detail=f"店铺授权不可用: {exc}") from exc
         try:
             task = _task_repository(request).create(
                 value.task_id,
                 auto_publish=value.auto_publish,
+                shop_id=shop_id,
             )
             # 如果提供了 album_name，立即更新任务
             if value.album_name:
@@ -638,6 +654,7 @@ def create_task_v2_router() -> APIRouter:
             published_item_id=task.published_item_id,
             product_url=_product_url(task.published_item_id),
             last_error=task.last_error,
+            shop_id=task.shop_id,
             album_name=task.album_name,
             auto_publish=task.auto_publish,
             automation_failure_count=task.automation_failure_count,

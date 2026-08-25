@@ -7,13 +7,14 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.worksheet.worksheet import Worksheet
 
 from auto_listing.domain.errors import WorkflowInputError
 from auto_listing.services.operations_workbook_service import (
     LOGISTICS_COLUMNS,
     PRICING_COLUMNS,
+    SHOP_LOGISTICS_COLUMNS,
     OperationsProfileResolver,
 )
 
@@ -49,14 +50,69 @@ def _resolve(
     *,
     style_codes: set[str] | None = None,
     freight_templates: list[dict[str, object]] | None = None,
+    shop_id: str | None = None,
 ):
     """用默认类目和款式解析测试工作簿。"""
     return OperationsProfileResolver().resolve(
         path,
         category_id=1033061,
         style_codes=style_codes or {"按动橡皮擦"},
+        shop_id=shop_id,
         freight_templates=freight_templates if freight_templates is not None else FREIGHT_TEMPLATES,
     )
+
+
+def _build_multi_shop_workbook(path: Path) -> None:
+    """创建相同款式在两家店铺使用不同模板的工作簿。"""
+    workbook = Workbook()
+    logistics = workbook.active
+    logistics.title = "logistics_profiles"
+    logistics.append(SHOP_LOGISTICS_COLUMNS)
+    logistics.append(("shop-a", "按动橡皮擦", "A店模板"))
+    logistics.append(("shop-b", "按动橡皮擦", "B店模板"))
+    logistics.append(("*", "通用款", "通用模板"))
+    pricing = workbook.create_sheet("pricing_rules")
+    pricing.append(PRICING_COLUMNS)
+    workbook.save(path)
+    workbook.close()
+
+
+def test_resolve_selects_freight_template_by_shop_and_style(tmp_path: Path) -> None:
+    """相同款式在不同店铺必须匹配各自的模板名和真实ID。"""
+    path = tmp_path / "operations.xlsx"
+    _build_multi_shop_workbook(path)
+
+    profile_a = _resolve(
+        path,
+        shop_id="shop-a",
+        freight_templates=[{"id": 101, "name": "A店模板"}],
+    )
+    profile_b = _resolve(
+        path,
+        shop_id="shop-b",
+        freight_templates=[{"id": 202, "name": "B店模板"}],
+    )
+
+    assert profile_a.logistics.shop_id == "shop-a"
+    assert profile_a.logistics.freight_template_id == 101
+    assert profile_b.logistics.shop_id == "shop-b"
+    assert profile_b.logistics.freight_template_id == 202
+
+
+def test_resolve_uses_wildcard_shop_only_when_exact_row_is_absent(tmp_path: Path) -> None:
+    """没有店铺专用行时才能使用星号通用配置。"""
+    path = tmp_path / "operations.xlsx"
+    _build_multi_shop_workbook(path)
+
+    profile = _resolve(
+        path,
+        shop_id="shop-c",
+        style_codes={"通用款"},
+        freight_templates=[{"id": 303, "name": "通用模板"}],
+    )
+
+    assert profile.logistics.shop_id == "shop-c"
+    assert profile.logistics.freight_template_id == 303
 
 
 def test_resolve_effective_operations_profile(tmp_path: Path) -> None:
@@ -198,12 +254,17 @@ def test_rule_id_is_deterministic(tmp_path: Path) -> None:
 def test_repository_operations_template_matches_parser_contract() -> None:
     """仓库交付的运营模板必须能被正式解析器直接读取。"""
     template = Path(__file__).parents[2] / "config/operations.xlsx"
+    workbook = load_workbook(template, read_only=True, data_only=True)
+    try:
+        template_name = str(workbook["logistics_profiles"]["B2"].value)
+    finally:
+        workbook.close()
 
     profile = OperationsProfileResolver().resolve(
         template,
         category_id=1033061,
         style_codes={"贝雷帽"},
-        freight_templates=[{"id": 11864709, "name": "运费模版-气泡袋"}],
+        freight_templates=[{"id": 11864709, "name": template_name}],
     )
 
     assert profile.logistics.freight_template_id == 11864709

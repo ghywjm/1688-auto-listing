@@ -26,7 +26,34 @@ def test_sqlite_task_repository_persists_task_across_instances(tmp_path: Path) -
     assert loaded == created
     assert loaded.state is TaskState.CREATED
     assert loaded.auto_publish is True
-    assert SQLiteTaskRepository(database).schema_version == 2
+    assert SQLiteTaskRepository(database).schema_version == 3
+
+
+def test_sqlite_task_repository_persists_bound_shop(tmp_path: Path) -> None:
+    """新任务绑定的店铺必须跨进程保留，不得回退到全局店铺。"""
+    database = tmp_path / "tasks.sqlite3"
+
+    created = SQLiteTaskRepository(database).create(
+        "TASK-SHOP-A",
+        shop_id="shop-a",
+    )
+
+    assert created.shop_id == "shop-a"
+    assert SQLiteTaskRepository(database).load("TASK-SHOP-A").shop_id == "shop-a"
+
+
+def test_sqlite_task_repository_rejects_bound_shop_change(tmp_path: Path) -> None:
+    """任务创建后任何 CAS 保存都不得更换店铺。"""
+    repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
+    created = repository.create("TASK-SHOP-LOCKED", shop_id="shop-a")
+
+    with pytest.raises(RevisionConflictError, match="店铺不可修改"):
+        repository.save(
+            created.model_copy(update={"shop_id": "shop-b"}),
+            expected_revision=created.revision,
+        )
+
+    assert repository.load("TASK-SHOP-LOCKED").shop_id == "shop-a"
 
 
 def test_sqlite_task_repository_persists_manual_publish_policy(tmp_path: Path) -> None:
@@ -87,8 +114,26 @@ def test_sqlite_task_repository_migrates_v1_tasks_to_manual_publish(tmp_path: Pa
 
     repository = SQLiteTaskRepository(database)
 
-    assert repository.schema_version == 2
+    assert repository.schema_version == 3
     assert repository.load("OLD-TASK").auto_publish is False
+    assert repository.load("OLD-TASK").shop_id is None
+
+
+def test_sqlite_task_repository_migrates_v2_tasks_without_guessing_shop(
+    tmp_path: Path,
+) -> None:
+    """schema v2 历史任务升级后 shop_id 必须为空，禁止猜测默认店铺。"""
+    database = tmp_path / "tasks.sqlite3"
+    repository = SQLiteTaskRepository(database)
+    repository.create("OLD-V2")
+    with sqlite3.connect(database) as connection:
+        connection.execute("PRAGMA user_version = 2")
+        connection.execute("ALTER TABLE listing_tasks DROP COLUMN shop_id")
+
+    migrated = SQLiteTaskRepository(database)
+
+    assert migrated.schema_version == 3
+    assert migrated.load("OLD-V2").shop_id is None
 
 
 def test_sqlite_task_repository_uses_revision_compare_and_swap(tmp_path: Path) -> None:

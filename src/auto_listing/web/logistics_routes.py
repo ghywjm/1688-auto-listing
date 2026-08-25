@@ -1,12 +1,19 @@
 """提供外部工作流可直接调用的无状态 1688 物流查询接口。"""
 
 from collections.abc import Mapping
-from typing import Protocol
+from typing import Never, Protocol
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
-from auto_listing.domain.errors import AlibabaApiError, AlibabaResponseError
+from auto_listing.domain.errors import (
+    AlibabaApiError,
+    AlibabaResponseError,
+    TaskNotFoundError,
+    WorkflowInputError,
+)
+from auto_listing.services.shop_credential_manager import TokenRefreshError
+from auto_listing.storage.shop_credential_repository import ShopCredentialNotFoundError
 
 
 class WorkflowLogisticsServiceProtocol(Protocol):
@@ -56,7 +63,13 @@ class WorkflowSendGoodsAddressListResponse(BaseModel):
     addresses: list[WorkflowSendGoodsAddress]
 
 
-class WorkflowFreightTemplateListRequest(BaseModel):
+class WorkflowTaskRequest(BaseModel):
+    """表示属性工作流调用所属的已持久化任务。"""
+
+    task_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+
+
+class WorkflowFreightTemplateListRequest(WorkflowTaskRequest):
     """表示按类目和发货地址查询可用模板的条件。"""
 
     category_id: int = Field(gt=0)
@@ -76,7 +89,7 @@ class WorkflowFreightTemplateListResponse(BaseModel):
     templates: list[WorkflowFreightTemplateOption]
 
 
-class WorkflowFreightTemplateDetailsRequest(BaseModel):
+class WorkflowFreightTemplateDetailsRequest(WorkflowTaskRequest):
     """表示卖家物流模板详情查询条件。"""
 
     template_id: int | None = Field(default=None, ge=0)
@@ -101,8 +114,14 @@ class WorkflowFreightTemplateDetailsResponse(BaseModel):
     templates: list[WorkflowFreightTemplateDetail]
 
 
-def _logistics_service(request: Request) -> WorkflowLogisticsServiceProtocol:
+def _logistics_service(
+    request: Request,
+    task_id: str,
+) -> WorkflowLogisticsServiceProtocol:
     """读取应用中装配的无状态物流查询服务。"""
+    resolver = request.app.state.task_alibaba_client_resolver
+    if resolver is not None:
+        return resolver.for_task(task_id)
     service = request.app.state.workflow_logistics_service
     if service is None:
         raise HTTPException(
@@ -190,8 +209,14 @@ def _required_int(value: object, field: str) -> int:
         raise AlibabaResponseError(f"{field} 不是合法整数") from exc
 
 
-def _raise_http_error(exc: Exception) -> None:
+def _raise_http_error(exc: Exception) -> Never:
     """把输入和1688网关错误转换为稳定HTTP语义。"""
+    if isinstance(exc, TaskNotFoundError):
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if isinstance(exc, (WorkflowInputError, ShopCredentialNotFoundError)):
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if isinstance(exc, TokenRefreshError):
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     if isinstance(exc, ValueError):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if isinstance(exc, (AlibabaApiError, AlibabaResponseError)):
@@ -207,10 +232,16 @@ def create_logistics_workflow_router() -> APIRouter:
         "/addresses/list",
         response_model=WorkflowSendGoodsAddressListResponse,
     )
-    def list_addresses(request: Request) -> WorkflowSendGoodsAddressListResponse:
+    def list_addresses(
+        body: WorkflowTaskRequest,
+        request: Request,
+    ) -> WorkflowSendGoodsAddressListResponse:
         """查询并返回不含联系人和电话的店铺发货地址。"""
         try:
-            addresses = _logistics_service(request).list_send_goods_addresses()
+            addresses = _logistics_service(
+                request,
+                body.task_id,
+            ).list_send_goods_addresses()
             return WorkflowSendGoodsAddressListResponse(
                 addresses=[_normalize_address(item) for item in addresses]
             )
@@ -230,7 +261,7 @@ def create_logistics_workflow_router() -> APIRouter:
     ) -> WorkflowFreightTemplateListResponse:
         """按类目和发货地址返回可供选择的运费模板。"""
         try:
-            templates = _logistics_service(request).get_freight_templates(
+            templates = _logistics_service(request, body.task_id).get_freight_templates(
                 body.category_id,
                 body.address_id,
             )
@@ -253,7 +284,10 @@ def create_logistics_workflow_router() -> APIRouter:
     ) -> WorkflowFreightTemplateDetailsResponse:
         """查询指定卖家物流模板的详情和可选子模板费率。"""
         try:
-            templates = _logistics_service(request).list_my_freight_templates(
+            templates = _logistics_service(
+                request,
+                body.task_id,
+            ).list_my_freight_templates(
                 body.template_id,
                 query_sub_template=body.query_sub_template,
                 query_rate=body.query_rate,

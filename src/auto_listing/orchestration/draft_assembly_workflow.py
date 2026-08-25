@@ -83,10 +83,19 @@ class OperationsResolver(Protocol):
         *,
         category_id: int,
         style_codes: set[str],
+        shop_id: str | None,
         explicit_profile_id: str | None,
         freight_templates: list[dict[str, object]],
     ) -> EffectiveOperationsProfile:
         """解析并匹配唯一运营 profile。"""
+        ...
+
+
+class DraftSchemaClientResolver(Protocol):
+    """声明按任务获取 Schema/运费客户端的能力。"""
+
+    def for_task(self, task_id: str) -> DraftSchemaGateway:
+        """返回任务绑定店铺的 Schema 与运费网关。"""
         ...
 
 
@@ -100,10 +109,11 @@ class DraftAssemblyWorkflow:
         artifact_repository: ArtifactRepository,
         attribute_reader: AttributeResultReader,
         ai_reader: AiWorkflowResultReader,
-        schema_gateway: DraftSchemaGateway,
+        schema_gateway: DraftSchemaGateway | None,
         operations_workbook: Path,
         *,
         operations_resolver: OperationsResolver | None = None,
+        client_resolver: DraftSchemaClientResolver | None = None,
     ) -> None:
         """保存汇合所需的仓储、结果读取器、Schema 和运营配置依赖。"""
         self.task_repository = task_repository
@@ -112,6 +122,7 @@ class DraftAssemblyWorkflow:
         self.attribute_reader = attribute_reader
         self.ai_reader = ai_reader
         self.schema_gateway = schema_gateway
+        self.client_resolver = client_resolver
         self.operations_workbook = operations_workbook
         self.operations_resolver = operations_resolver or OperationsProfileResolver()
 
@@ -139,6 +150,7 @@ class DraftAssemblyWorkflow:
             task = self._advance(task, TaskState.WORKFLOWS_RUNNING)
         try:
             attribute, title, images = self._load_branch_results(job_id)
+            schema_gateway = self._schema_gateway_for(job_id)
             if task.state is TaskState.WORKFLOWS_RUNNING:
                 task = self._advance(task, TaskState.RESULTS_READY)
 
@@ -146,7 +158,7 @@ class DraftAssemblyWorkflow:
             if self.artifact_repository.exists(job_id, SCHEMA_BASE_RAW_PATH):
                 raw_schema = self.artifact_repository.read_json(job_id, SCHEMA_BASE_RAW_PATH)
             else:
-                raw_schema = self.schema_gateway.get_schema(
+                raw_schema = schema_gateway.get_schema(
                     attribute.category_id,
                     attribute.scene,
                 )
@@ -166,6 +178,7 @@ class DraftAssemblyWorkflow:
                 job_id,
                 attribute,
                 operations_profile_id,
+                schema_gateway,
             )
             videos = self._load_videos_config(job_id)
             intelligent_detail = self._load_intelligent_detail_config(job_id)
@@ -179,15 +192,25 @@ class DraftAssemblyWorkflow:
                 videos=videos,
                 intelligent_detail=intelligent_detail,
             )
-            preflight_raw, preflight_schema = self._preflight(draft, raw_schema)
+            preflight_raw, preflight_schema = self._preflight(
+                draft,
+                raw_schema,
+                schema_gateway,
+            )
             # 数量报价模式下，先用规格报价形态再调一次预检，让 Schema 包含 SKU
             # 初始化字段；最后再切换到数量报价形态收敛到最终规则。
             if draft.pricing.mode is DraftPricingMode.QUANTITY:
                 preflight_raw, preflight_schema = self._preflight(
-                    draft, preflight_raw, force_specification=True
+                    draft,
+                    preflight_raw,
+                    schema_gateway,
+                    force_specification=True,
                 )
                 preflight_raw, preflight_schema = self._preflight(
-                    draft, preflight_raw, force_specification=False
+                    draft,
+                    preflight_raw,
+                    schema_gateway,
+                    force_specification=False,
                 )
             self._save_schema(job_id, SCHEMA_PREFLIGHT_RAW_PATH, preflight_raw)
             self._save_schema(
@@ -210,7 +233,11 @@ class DraftAssemblyWorkflow:
                 intelligent_detail=intelligent_detail,
             )
             # 第二次 preflight：用包含二级属性的 draft 揭示三级及更深的级联属性
-            preflight_raw, preflight_schema = self._preflight(draft, preflight_raw)
+            preflight_raw, preflight_schema = self._preflight(
+                draft,
+                preflight_raw,
+                schema_gateway,
+            )
             # 用完整的 schema 做最终汇合
             final_draft = assemble_attribute_result_v2(
                 attribute,
@@ -232,6 +259,14 @@ class DraftAssemblyWorkflow:
                 expected_revision=latest.revision,
             )
             raise
+
+    def _schema_gateway_for(self, job_id: str) -> DraftSchemaGateway:
+        """在草稿首次读取 1688 数据前按任务解析店铺。"""
+        if self.client_resolver is not None:
+            return self.client_resolver.for_task(job_id)
+        if self.schema_gateway is None:
+            raise DraftValidationError(["1688 Schema 客户端尚未配置"])
+        return self.schema_gateway
 
     def _load_branch_results(self, job_id: str):
         """执行标题、图片和属性三路完成屏障。"""
@@ -356,6 +391,7 @@ class DraftAssemblyWorkflow:
         job_id: str,
         attribute: AttributeWorkflowOutputV2,
         requested_profile_id: str | None,
+        schema_gateway: DraftSchemaGateway,
     ) -> EffectiveOperationsProfile:
         """已锁定时只读快照；首次成功匹配时原子保存完整配置。"""
         if self.artifact_repository.exists(job_id, OPERATIONS_PROFILE_PATH):
@@ -369,13 +405,14 @@ class DraftAssemblyWorkflow:
             if isinstance(raw_addr, dict) and raw_addr.get("value") is not None
             else None
         )
-        freight_templates = self.schema_gateway.get_freight_templates(
+        freight_templates = schema_gateway.get_freight_templates(
             attribute.category_id, send_address_id
         )
         profile = self.operations_resolver.resolve(
             self.operations_workbook,
             category_id=attribute.category_id,
             style_codes={sku.style_code for sku in attribute.sku_table},
+            shop_id=self.task_repository.load(job_id).shop_id,
             explicit_profile_id=requested_profile_id,
             freight_templates=freight_templates,
         )
@@ -414,6 +451,7 @@ class DraftAssemblyWorkflow:
         self,
         draft: ProductDraft,
         base_raw: dict[str, object],
+        schema_gateway: DraftSchemaGateway,
         *,
         force_specification: bool = False,
     ):
@@ -422,7 +460,7 @@ class DraftAssemblyWorkflow:
         数量报价流水线需要在草稿层强制切换报价模式提交预检，借此让 Schema
         携带正确的 SKU 初始化或三档价规则。
         """
-        sub_schema = self.schema_gateway.get_sub_schema(
+        sub_schema = schema_gateway.get_sub_schema(
             draft.category.category_id,
             draft.category.scene,
             build_preflight_data_body(
@@ -431,7 +469,7 @@ class DraftAssemblyWorkflow:
         )
         merged = merge_sub_schema(base_raw, sub_schema)
         if merged.requires_full_reload:
-            resolved_raw = self.schema_gateway.get_schema(
+            resolved_raw = schema_gateway.get_schema(
                 draft.category.category_id,
                 draft.category.scene,
             )

@@ -39,6 +39,7 @@ class TaskInputSnapshot(BaseModel):
 
     version: Literal[1] = 1
     task_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    shop_id: str | None = None
     album_name: str | None = None
     workflow_parameters: dict[str, object]
     files: list[TaskInputFile]
@@ -48,6 +49,7 @@ class TaskInputSnapshot(BaseModel):
 def build_task_input_snapshot(
     *,
     task_id: str,
+    shop_id: str | None = None,
     album_name: str | None = None,
     workflow_parameters: dict[str, object],
     files: list[TaskInputFile],
@@ -60,6 +62,7 @@ def build_task_input_snapshot(
     canonical = {
         "version": 1,
         "task_id": task_id,
+        "shop_id": shop_id,
         "album_name": album_name,
         "workflow_parameters": workflow_parameters,
         "files": [item.model_dump(mode="json") for item in ordered_files],
@@ -73,6 +76,7 @@ def build_task_input_snapshot(
     return TaskInputSnapshot(
         version=1,
         task_id=task_id,
+        shop_id=shop_id,
         album_name=album_name,
         workflow_parameters=workflow_parameters,
         files=ordered_files,

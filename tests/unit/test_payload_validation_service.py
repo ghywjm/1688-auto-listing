@@ -24,7 +24,7 @@ def test_validate_payload_reports_missing_main_image_and_sensitive_value() -> No
 
 
 def test_validate_payload_rejects_mixed_or_invalid_quantity_pricing() -> None:
-    """数量报价不得携带 skuTable，且价格阶梯必须非空递增。"""
+    """数量报价需要非空 skuTable，且价格阶梯必须非空递增。"""
     payload = PublishPayload(
         cat_id=1001,
         scene="cbu",
@@ -50,7 +50,7 @@ def test_validate_payload_rejects_mixed_or_invalid_quantity_pricing() -> None:
 
     codes = {issue.code for issue in validate_payload(payload)}
 
-    assert "QUANTITY_SKU_TABLE_FORBIDDEN" in codes
+    assert "QUANTITY_SKU_TABLE_REQUIRED" in codes
     assert "PRICE_RANGE_INVALID" in codes
 
 

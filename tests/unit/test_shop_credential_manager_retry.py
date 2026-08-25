@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
+from threading import Event
 
 import httpx
 import pytest
@@ -50,6 +52,22 @@ class _FakeHttpClient:
         if isinstance(item, BaseException):
             raise item
         return item
+
+
+class _BlockingFakeHttpClient(_FakeHttpClient):
+    """在首次 OAuth 请求中停顿，用于复现同店铺并发刷新。"""
+
+    def __init__(self, scripted: list[object]) -> None:
+        """初始化脚本响应与进入、释放事件。"""
+        super().__init__(scripted)
+        self.entered = Event()
+        self.release = Event()
+
+    def post(self, url: str, data: dict[str, str], timeout: float) -> _FakeResponse:
+        """通知测试请求已进入，等待显式释放后返回。"""
+        self.entered.set()
+        assert self.release.wait(timeout=2)
+        return super().post(url, data, timeout)
 
 
 def _build_credential(tmp_path: Path) -> ShopCredential:
@@ -147,3 +165,105 @@ def test_refresh_gives_up_after_max_retries(
         manager.refresh_shop_token("SHOP-1")
 
     assert fake_client.calls == 3
+
+
+def test_import_refresh_token_validates_and_persists_rotated_token(
+    tmp_path: Path,
+) -> None:
+    """导入长效令牌时必须立即向 1688 换取 Access Token 并保存旋转后令牌。"""
+    repository = ShopCredentialRepository(tmp_path / "creds.db")
+    client = _FakeHttpClient([_FakeResponse(_success_payload())])
+    manager = ShopCredentialManager(repository, client)
+
+    saved = manager.import_refresh_token(
+        shop_id="SHOP-1",
+        shop_name="测试店铺",
+        app_key="appkey-1",
+        app_secret="secret-1",
+        refresh_token="long-lived-refresh",
+    )
+
+    assert client.calls == 1
+    assert saved.member_id == "member-1"
+    assert saved.access_token.get_secret_value() == "new-access"
+    assert saved.refresh_token.get_secret_value() == "new-refresh"
+    assert repository.load("SHOP-1").refresh_token.get_secret_value() == "new-refresh"
+    assert saved.refresh_token_expires_at == datetime(2027, 8, 22, 4, 0)
+
+
+def test_import_refresh_token_rejects_placeholder_without_network(
+    tmp_path: Path,
+) -> None:
+    """历史脚本写入的占位长效令牌必须被显式拒绝。"""
+    repository = ShopCredentialRepository(tmp_path / "creds.db")
+    client = _FakeHttpClient([])
+    manager = ShopCredentialManager(repository, client)
+
+    with pytest.raises(TokenRefreshError, match="占位"):
+        manager.import_refresh_token(
+            shop_id="SHOP-1",
+            shop_name="测试店铺",
+            app_key="appkey-1",
+            app_secret="secret-1",
+            refresh_token="PLACEHOLDER_REFRESH_TOKEN",
+        )
+
+    assert client.calls == 0
+
+
+def test_import_refresh_token_rejects_whitespace_shop_identity(tmp_path: Path) -> None:
+    """店铺 ID 或名称只有空白时不得请求 1688 或写库。"""
+    repository = ShopCredentialRepository(tmp_path / "creds.db")
+    client = _FakeHttpClient([])
+    manager = ShopCredentialManager(repository, client)
+
+    with pytest.raises(TokenRefreshError, match="店铺ID和名称"):
+        manager.import_refresh_token(
+            shop_id="   ",
+            shop_name="A店",
+            app_key="app-key",
+            app_secret="app-secret",
+            refresh_token="long-refresh-token",
+        )
+
+    assert client.calls == 0
+    assert manager.list_shops(active_only=False) == []
+
+
+def test_all_credential_write_paths_reject_placeholder_refresh_token(
+    tmp_path: Path,
+) -> None:
+    """旧新 API 共用的 add_shop 也必须拒绝占位令牌。"""
+    repository = ShopCredentialRepository(tmp_path / "creds.db")
+    manager = ShopCredentialManager(repository, _FakeHttpClient([]))
+    payload = _success_payload()
+    payload["refresh_token"] = "PLACEHOLDER_REFRESH_TOKEN"
+
+    with pytest.raises(TokenRefreshError, match="占位"):
+        manager.add_shop(
+            shop_id="SHOP-1",
+            shop_name="A店",
+            app_key="app-key",
+            app_secret="app-secret",
+            oauth_response=payload,
+        )
+
+    assert manager.list_shops(active_only=False) == []
+
+
+def test_same_shop_refresh_is_single_flight(tmp_path: Path) -> None:
+    """并发请求只能用旧长效令牌刷新一次。"""
+    repository = ShopCredentialRepository(tmp_path / "creds.db")
+    _build_credential(tmp_path)
+    client = _BlockingFakeHttpClient([_FakeResponse(_success_payload())])
+    manager = ShopCredentialManager(repository, client)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(manager.get_valid_token, "SHOP-1")
+        assert client.entered.wait(timeout=2)
+        second = executor.submit(manager.get_valid_token, "SHOP-1")
+        client.release.set()
+        assert first.result(timeout=2) == "new-access"
+        assert second.result(timeout=2) == "new-access"
+
+    assert client.calls == 1

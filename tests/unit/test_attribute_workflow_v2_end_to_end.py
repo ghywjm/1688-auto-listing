@@ -240,7 +240,7 @@ def test_attribute_workflow_v2_reaches_publish_ready(tmp_path: Path) -> None:
 
     form_values = payload.data_body["formValues"]
     assert repository.load("JOB-1").state is TaskState.READY_FOR_PUBLISH
-    assert "skuTable" not in form_values
+    assert form_values["skuTable"]
     assert "priceRange" in form_values
     assert len(form_values["officialLogistics"]["skuInfo"]) == 4
     assert all("93.184.216.34" not in str(request) for request in alibaba.sub_requests)

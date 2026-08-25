@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from auto_listing.domain.errors import AlibabaApiError
+from auto_listing.domain.errors import AlibabaApiError, WorkflowInputError
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 from auto_listing.web.server import create_app
 
@@ -79,6 +79,70 @@ class FailingWorkflowLogisticsService(FakeWorkflowLogisticsService):
         raise AlibabaApiError("1688 接口失败：401 access token invalid")
 
 
+class _TaskClientResolver:
+    """按任务返回店铺物流客户端。"""
+
+    def __init__(self, clients: dict[str, FakeWorkflowLogisticsService]) -> None:
+        """保存任务与物流客户端的测试映射。"""
+        self.clients = clients
+        self.requested: list[str] = []
+
+    def for_task(self, task_id: str) -> FakeWorkflowLogisticsService:
+        """返回任务绑定的物流客户端。"""
+        self.requested.append(task_id)
+        return self.clients[task_id]
+
+
+class _InvalidTaskResolver:
+    """模拟任务未绑定店铺的物流客户端解析器。"""
+
+    def for_task(self, task_id: str) -> object:
+        """报告任务无店铺上下文。"""
+        raise WorkflowInputError(f"任务 {task_id} 未绑定店铺")
+
+
+def test_workflow_logistics_maps_invalid_task_shop_to_409(tmp_path: Path) -> None:
+    """物流工作流应将未绑定店铺映射为可操作冲突。"""
+    client = TestClient(
+        create_app(
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
+            task_alibaba_client_resolver=_InvalidTaskResolver(),
+            api_key="147258",
+        )
+    )
+
+    response = client.post(
+        "/workflow/1688/logistics/addresses/list",
+        headers={"X-API-Key": "147258"},
+        json={"task_id": "LEGACY"},
+    )
+
+    assert response.status_code == 409
+
+
+def test_workflow_logistics_resolves_client_from_task_id(tmp_path: Path) -> None:
+    """属性工作流只传任务ID，后端必须解析该任务店铺客户端。"""
+    service_a = FakeWorkflowLogisticsService()
+    resolver = _TaskClientResolver({"TASK-A": service_a})
+    client = TestClient(
+        create_app(
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
+            task_alibaba_client_resolver=resolver,
+            api_key="147258",
+        )
+    )
+
+    response = client.post(
+        "/workflow/1688/logistics/freight-templates/list",
+        headers={"X-API-Key": "147258"},
+        json={"task_id": "TASK-A", "category_id": 1829, "address_id": 5523650},
+    )
+
+    assert response.status_code == 200
+    assert resolver.requested == ["TASK-A"]
+    assert service_a.freight_list_calls == [(1829, 5523650)]
+
+
 def test_workflow_logistics_addresses_are_normalized_and_private(
     tmp_path: Path,
 ) -> None:
@@ -95,7 +159,7 @@ def test_workflow_logistics_addresses_are_normalized_and_private(
     response = client.post(
         "/workflow/1688/logistics/addresses/list",
         headers={"X-API-Key": "147258"},
-        json={},
+        json={"task_id": "TASK-1"},
     )
 
     assert response.status_code == 200
@@ -138,13 +202,14 @@ def test_workflow_logistics_templates_forward_selection_parameters(
     available = client.post(
         "/workflow/1688/logistics/freight-templates/list",
         headers=headers,
-        json={"category_id": 1829, "address_id": 5523650},
+        json={"task_id": "TASK-1", "category_id": 1829, "address_id": 5523650},
     )
     details = client.post(
         "/workflow/1688/logistics/freight-templates/details",
         headers=headers,
         json={
             "template_id": 11864709,
+            "task_id": "TASK-1",
             "query_sub_template": True,
             "query_rate": False,
         },
@@ -188,7 +253,7 @@ def test_workflow_logistics_routes_return_stable_errors(tmp_path: Path) -> None:
     missing = unavailable.post(
         "/workflow/1688/logistics/addresses/list",
         headers=headers,
-        json={},
+        json={"task_id": "TASK-1"},
     )
 
     assert missing.status_code == 503
@@ -203,7 +268,7 @@ def test_workflow_logistics_routes_return_stable_errors(tmp_path: Path) -> None:
     rejected = failing.post(
         "/workflow/1688/logistics/addresses/list",
         headers=headers,
-        json={},
+        json={"task_id": "TASK-1"},
     )
 
     assert rejected.status_code == 502

@@ -80,6 +80,7 @@ class InputUploadService:
         images: list[UploadedInputImage],
         workflow_parameters: dict[str, object],
         *,
+        shop_id: str | None = None,
         album_name: str | None = None,
         videos: list[UploadedInputVideo] | None = None,
     ) -> MaterializedInputDirectory:
@@ -149,6 +150,7 @@ class InputUploadService:
 
         snapshot = build_task_input_snapshot(
             task_id=reference,
+            shop_id=shop_id,
             album_name=album_name,
             workflow_parameters=workflow_parameters,
             files=[

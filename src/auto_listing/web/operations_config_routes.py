@@ -11,7 +11,10 @@ from fastapi import APIRouter, HTTPException, Request, UploadFile, status
 from openpyxl import Workbook, load_workbook
 from pydantic import BaseModel, Field
 
-from auto_listing.services.operations_workbook_service import SHEET_COLUMNS
+from auto_listing.services.operations_workbook_service import (
+    SHEET_COLUMNS,
+    SHOP_LOGISTICS_COLUMNS,
+)
 
 
 class LogisticsProfileRow(BaseModel):
@@ -19,6 +22,12 @@ class LogisticsProfileRow(BaseModel):
 
     model_config = {"populate_by_name": True}
 
+    shop_id: str | None = Field(
+        default=None,
+        alias="店铺ID",
+        min_length=1,
+        serialization_alias="shop_id",
+    )
     style_code: str = Field(alias="款式编码", min_length=1, serialization_alias="style_code")
     freight_template_name: str = Field(alias="运费模板名称", min_length=1, serialization_alias="freight_template_name")
 
@@ -89,7 +98,10 @@ def _read_operations_config(path: Path) -> OperationsConfig:
                     detail=f"工作表 {sheet_name} 缺少表头",
                 ) from exc
 
-            if header != expected_columns:
+            valid_headers = {expected_columns}
+            if sheet_name == "logistics_profiles":
+                valid_headers.add(SHOP_LOGISTICS_COLUMNS)
+            if header not in valid_headers:
                 raise HTTPException(
                     status_code=422,
                     detail=f"工作表 {sheet_name} 列名或顺序不符: 期望 {expected_columns}, 实际 {header}",
@@ -99,12 +111,12 @@ def _read_operations_config(path: Path) -> OperationsConfig:
             for row_number, values in enumerate(iterator, start=2):
                 if all(value is None or value == "" for value in values):
                     continue
-                if len(values) != len(expected_columns):
+                if len(values) != len(header):
                     raise HTTPException(
                         status_code=422,
                         detail=f"工作表 {sheet_name} 第 {row_number} 行列数不正确",
                     )
-                records.append(dict(zip(expected_columns, values, strict=True)))
+                records.append(dict(zip(header, values, strict=True)))
 
             result[sheet_name] = records
 
@@ -127,9 +139,11 @@ def _write_operations_config(path: Path, config: OperationsConfig) -> None:
 
     # 写入物流配置表
     logistics_sheet = workbook.create_sheet("logistics_profiles")
-    logistics_sheet.append(SHEET_COLUMNS["logistics_profiles"])
+    logistics_sheet.append(SHOP_LOGISTICS_COLUMNS)
     for row in config.logistics_profiles:
-        logistics_sheet.append([row.style_code, row.freight_template_name])
+        logistics_sheet.append(
+            [row.shop_id or "*", row.style_code, row.freight_template_name]
+        )
 
     # 写入数量报价表
     pricing_sheet = workbook.create_sheet("pricing_rules")
@@ -177,7 +191,10 @@ def _validate_excel_file(content: bytes) -> None:
                     detail=f"工作表 {sheet_name} 缺少表头",
                 ) from exc
 
-            if header != expected_columns:
+            valid_headers = {expected_columns}
+            if sheet_name == "logistics_profiles":
+                valid_headers.add(SHOP_LOGISTICS_COLUMNS)
+            if header not in valid_headers:
                 raise HTTPException(
                     status_code=422,
                     detail=f"工作表 {sheet_name} 列名或顺序不符: 期望 {expected_columns}, 实际 {header}",

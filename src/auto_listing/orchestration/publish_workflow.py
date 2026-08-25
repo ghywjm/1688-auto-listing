@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
+from typing import Protocol
 
 from auto_listing.application.ports import (
     ArtifactRepository,
@@ -27,6 +28,14 @@ from auto_listing.domain.operations import EffectiveOperationsProfile
 from auto_listing.domain.task import TaskState, transition_task_state
 
 
+class PublisherResolver(Protocol):
+    """声明按任务获取发布网关的能力。"""
+
+    def for_task(self, task_id: str) -> PublisherGateway:
+        """返回任务绑定店铺的发布网关。"""
+        ...
+
+
 class PublishWorkflow:
     """确保发布前确认、发布中保留意图、发布后保存可恢复结果。"""
 
@@ -35,13 +44,16 @@ class PublishWorkflow:
         task_repository: TaskRepository,
         draft_reader: DraftReaderRepository,
         artifacts: ArtifactRepository,
-        publisher: PublisherGateway,
+        publisher: PublisherGateway | None,
+        *,
+        client_resolver: PublisherResolver | None = None,
     ) -> None:
         """保存任务、产物和可替换的远程发布客户端。"""
         self.task_repository = task_repository
         self.draft_reader = draft_reader
         self.artifacts = artifacts
         self.publisher = publisher
+        self.client_resolver = client_resolver
 
     def publish(self, job_id: str, confirmation: str) -> dict[str, object]:
         """在确认词精确匹配后提交一次发布，绝不为不确定结果重试。"""
@@ -65,6 +77,8 @@ class PublishWorkflow:
         if existing is not None:
             return existing
         payload, manifest = self._load_verified_payload(job_id)
+        # 先验证任务店铺授权，成功后才能写入“已开始远程提交”意图。
+        publisher = self._publisher_for(job_id)
         if self.artifacts.exists(job_id, "publish_intent.json"):
             intent = self.artifacts.read_json(job_id, "publish_intent.json")
             if isinstance(intent, dict) and intent.get("status") in {
@@ -89,7 +103,7 @@ class PublishWorkflow:
             payload_sha256=digest,
         )
         try:
-            response = self.publisher.publish_product(payload)
+            response = publisher.publish_product(payload)
         except AlibabaApiError as exc:
             rejection = {
                 "job_id": job_id,
@@ -146,8 +160,16 @@ class PublishWorkflow:
             payload_sha256=digest,
             published_item_id=str(item_id),
         )
-        self._attach_intro_video(job_id, str(item_id))
+        self._attach_intro_video(job_id, str(item_id), publisher)
         return result
+
+    def _publisher_for(self, job_id: str) -> PublisherGateway:
+        """在远程写入发生前按任务解析店铺客户端。"""
+        if self.client_resolver is not None:
+            return self.client_resolver.for_task(job_id)
+        if self.publisher is None:
+            raise PublishPreconditionError("1688 发布客户端尚未配置")
+        return self.publisher
 
     def reconcile(self, job_id: str) -> dict[str, object] | None:
         """核对重启后的发布中任务，只依据已落盘事实恢复或转未知。"""
@@ -178,7 +200,11 @@ class PublishWorkflow:
                             payload_sha256=digest,
                             published_item_id=str(item_id),
                         )
-                        self._attach_intro_video(job_id, str(item_id))
+                        self._attach_intro_video(
+                            job_id,
+                            str(item_id),
+                            self._publisher_for(job_id),
+                        )
                         return result
         message = "服务重启后无法确认已开始的发布请求结果"
         self._record_unknown(
@@ -308,7 +334,12 @@ class PublishWorkflow:
             raise PublishPreconditionError("发布参数 SHA 与发布清单不一致，请重新准备发布参数")
         return payload, manifest
 
-    def _attach_intro_video(self, job_id: str, item_id: str) -> None:
+    def _attach_intro_video(
+        self,
+        job_id: str,
+        item_id: str,
+        publisher: PublisherGateway | None = None,
+    ) -> None:
         """把已缓存的介绍视频关联到商品详情视频位，失败仅记录不影响发布结果。"""
         cache_path = "video/intro_video_id.json"
         if not self.artifacts.exists(job_id, cache_path):
@@ -322,9 +353,13 @@ class PublishWorkflow:
         if not isinstance(cached, dict) or "video_id" not in cached:
             return
         video_id = int(cached["video_id"])
+        resolved_publisher = publisher or self._publisher_for(job_id)
         time.sleep(5)
         try:
-            success = self.publisher.attach_video(item_id, video_id, "detailVideo")
+            attach_video = getattr(resolved_publisher, "attach_video", None)
+            if not callable(attach_video):
+                return
+            success = attach_video(item_id, video_id, "detailVideo")
         except Exception as exc:
             self.artifacts.write_json(
                 job_id,

@@ -25,7 +25,7 @@ from auto_listing.domain.task import (
     transition_task_state,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 PROTECTED_CLEANUP_STATES = (TaskState.PUBLISHING, TaskState.PUBLISH_UNKNOWN)
 
 
@@ -53,13 +53,20 @@ class SQLiteTaskRepository:
             row = connection.execute("PRAGMA user_version").fetchone()
         return int(row[0])
 
-    def create(self, task_id: str, *, auto_publish: bool = True) -> ListingTask:
+    def create(
+        self,
+        task_id: str,
+        *,
+        auto_publish: bool = True,
+        shop_id: str | None = None,
+    ) -> ListingTask:
         """创建任务并在同一事务写入 CREATED 初始事件。"""
         self._validate_task_id(task_id)
         task = create_listing_task(
             task_id,
             self._utc_datetime(self.clock()),
             auto_publish=auto_publish,
+            shop_id=shop_id,
         )
         task = self.retention_policy.apply(task, now=task.created_at)
         connection = self._connect()
@@ -69,9 +76,9 @@ class SQLiteTaskRepository:
                 """
                 INSERT INTO listing_tasks (
                     task_id, state, revision, created_at, updated_at,
-                    retention_until, active_payload_sha256, published_item_id, last_error, album_name,
-                    auto_publish, automation_failure_count, automation_halted
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    retention_until, active_payload_sha256, published_item_id, last_error, shop_id,
+                    album_name, auto_publish, automation_failure_count, automation_halted
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 self._task_values(task),
             )
@@ -123,6 +130,8 @@ class SQLiteTaskRepository:
                 raise RevisionConflictError(
                     f"任务 revision 已变化：期望 {expected_revision}，实际 {current.revision}"
                 )
+            if task.shop_id != current.shop_id:
+                raise RevisionConflictError("任务绑定店铺不可修改")
             state_changed = task.state is not current.state
             if state_changed:
                 transition_task_state(current.state, task.state)
@@ -146,7 +155,7 @@ class SQLiteTaskRepository:
                 UPDATE listing_tasks
                 SET state = ?, revision = ?, created_at = ?, updated_at = ?,
                     retention_until = ?, active_payload_sha256 = ?,
-                    published_item_id = ?, last_error = ?, album_name = ?,
+                    published_item_id = ?, last_error = ?, shop_id = ?, album_name = ?,
                     auto_publish = ?, automation_failure_count = ?, automation_halted = ?
                 WHERE task_id = ? AND revision = ?
                 """,
@@ -159,6 +168,7 @@ class SQLiteTaskRepository:
                     updated.active_payload_sha256,
                     updated.published_item_id,
                     updated.last_error,
+                    updated.shop_id,
                     updated.album_name,
                     int(updated.auto_publish),
                     updated.automation_failure_count,
@@ -352,6 +362,7 @@ class SQLiteTaskRepository:
                         active_payload_sha256 TEXT,
                         published_item_id TEXT,
                         last_error TEXT,
+                        shop_id TEXT,
                         album_name TEXT,
                         auto_publish INTEGER NOT NULL DEFAULT 0 CHECK (auto_publish IN (0, 1)),
                         automation_failure_count INTEGER NOT NULL DEFAULT 0
@@ -392,6 +403,10 @@ class SQLiteTaskRepository:
                         "auto_publish INTEGER NOT NULL DEFAULT 0 "
                         "CHECK (auto_publish IN (0, 1))"
                     )
+                if "shop_id" not in columns:
+                    connection.execute(
+                        "ALTER TABLE listing_tasks ADD COLUMN shop_id TEXT"
+                    )
                 if "automation_failure_count" not in columns:
                     connection.execute(
                         "ALTER TABLE listing_tasks ADD COLUMN "
@@ -427,6 +442,7 @@ class SQLiteTaskRepository:
             task.active_payload_sha256,
             task.published_item_id,
             task.last_error,
+            task.shop_id,
             task.album_name,
             int(task.auto_publish),
             task.automation_failure_count,
@@ -450,6 +466,7 @@ class SQLiteTaskRepository:
             active_payload_sha256=row["active_payload_sha256"],
             published_item_id=row["published_item_id"],
             last_error=row["last_error"],
+            shop_id=row["shop_id"] if "shop_id" in row.keys() else None,
             album_name=row["album_name"] if "album_name" in row.keys() else None,
             auto_publish=bool(row["auto_publish"]) if "auto_publish" in row.keys() else False,
             automation_failure_count=(

@@ -590,6 +590,9 @@ function createTaskDetailApp() {
                       <el-descriptions-item label="发布方式">
                         {{ task.auto_publish ? '后端自动发布' : '人工确认发布' }}
                       </el-descriptions-item>
+                      <el-descriptions-item label="绑定店铺">
+                        <span class="mono">{{ task.shop_id || '旧任务未绑定' }}</span>
+                      </el-descriptions-item>
                       <el-descriptions-item label="版本">
                         <span class="mono">{{ task.revision }}</span>
                       </el-descriptions-item>

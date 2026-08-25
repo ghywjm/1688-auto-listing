@@ -12,6 +12,7 @@ import uvicorn
 from pydantic import SecretStr
 
 from auto_listing.adapters.alibaba1688_client import Alibaba1688Client
+from auto_listing.adapters.alibaba1688_client_factory import Alibaba1688ClientFactory
 from auto_listing.adapters.alibaba_listing_mapper import AlibabaListingMapper
 from auto_listing.adapters.bailian_client import BailianAsyncClient
 from auto_listing.adapters.coze_client import CozeAsyncClient
@@ -27,15 +28,16 @@ from auto_listing.orchestration.draft_video_workflow import DraftVideoWorkflow
 from auto_listing.orchestration.intelligent_detail_workflow import IntelligentDetailWorkflow
 from auto_listing.orchestration.payload_workflow import PayloadWorkflow
 from auto_listing.orchestration.publish_workflow import PublishWorkflow
-from auto_listing.services.category_service import CategoryService
 from auto_listing.services.intelligent_detail_service import IntelligentDetailPageService
-from auto_listing.services.shop_credential_manager import build_shop_credential_manager
+from auto_listing.services.shop_credential_manager import ShopCredentialManager
 from auto_listing.services.task_cleanup_service import TaskCleanupService
+from auto_listing.services.task_alibaba_client_resolver import TaskAlibabaClientResolver
 from auto_listing.services.temporary_image_workspace import TemporaryImageWorkspace
 from auto_listing.services.token_refresh_service import build_token_refresh_service
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.draft_store import DraftStore
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
+from auto_listing.storage.shop_credential_repository import ShopCredentialRepository
 from auto_listing.storage.upload_event_store import UploadEventStore
 from auto_listing.storage.upload_store import UploadStore
 from auto_listing.web.server import create_app
@@ -210,10 +212,12 @@ def build_draft_assembly_workflow(
     alibaba_client: Alibaba1688Client | None,
     ai_workflow: AiWorkflow | None,
     attribute_ai_workflow: AttributeAiWorkflow | None,
+    *,
+    client_resolver: TaskAlibabaClientResolver | None = None,
 ) -> DraftAssemblyWorkflow | None:
     """三路 AI 和 1688 均可用时装配 V2 草稿汇合工作流。"""
     if (
-        alibaba_client is None
+        (alibaba_client is None and client_resolver is None)
         or ai_workflow is None
         or not ai_workflow.title_enabled
         or not ai_workflow.images_enabled
@@ -228,6 +232,7 @@ def build_draft_assembly_workflow(
         ai_workflow,
         alibaba_client,
         settings.resolved_operations_workbook,
+        client_resolver=client_resolver,
     )
 
 
@@ -236,9 +241,11 @@ def build_payload_workflow(
     task_repository: SQLiteTaskRepository,
     http_client: httpx.Client,
     alibaba_client: Alibaba1688Client | None,
+    *,
+    client_resolver: TaskAlibabaClientResolver | None = None,
 ) -> PayloadWorkflow | None:
     """在 1688 客户端可用时装配临时图片和发布参数流水线。"""
-    if alibaba_client is None:
+    if alibaba_client is None and client_resolver is None:
         return None
     return PayloadWorkflow(
         task_repository,
@@ -253,6 +260,7 @@ def build_payload_workflow(
         settings.alibaba_album_name,
         {"FHBZ": settings.alibaba_buyer_protection_fhbz_service_code},
         settings.resolved_input_dir,
+        client_resolver=client_resolver,
     )
 
 
@@ -271,14 +279,17 @@ def build_intelligent_detail_workflow(
     settings: Settings,
     task_repository: SQLiteTaskRepository,
     alibaba_client: Alibaba1688Client | None,
+    *,
+    client_resolver: TaskAlibabaClientResolver | None = None,
 ) -> IntelligentDetailWorkflow | None:
     """在 1688 客户端可用时装配智能详情页工作流。"""
-    if alibaba_client is None:
+    if alibaba_client is None and client_resolver is None:
         return None
     return IntelligentDetailWorkflow(
         task_repository,
         DraftStore(settings.resolved_output_dir),
-        IntelligentDetailPageService(alibaba_client),
+        IntelligentDetailPageService(alibaba_client) if alibaba_client else None,
+        client_resolver=client_resolver,
     )
 
 
@@ -308,15 +319,18 @@ def build_publish_workflow(
     settings: Settings,
     task_repository: SQLiteTaskRepository,
     alibaba_client: Alibaba1688Client | None,
+    *,
+    client_resolver: TaskAlibabaClientResolver | None = None,
 ) -> PublishWorkflow | None:
     """在 1688 客户端可用时装配正式发布安全边界。"""
-    if alibaba_client is None:
+    if alibaba_client is None and client_resolver is None:
         return None
     return PublishWorkflow(
         task_repository,
         DraftStore(settings.resolved_output_dir),
         ArtifactStore(settings.resolved_output_dir),
         alibaba_client,
+        client_resolver=client_resolver,
     )
 
 
@@ -348,7 +362,6 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     http_client = httpx.Client(timeout=30.0)
     token_refresh_service = None
     try:
-        alibaba_client = build_alibaba_client(settings, http_client)
         ai_workflow = build_ai_workflow(settings, task_repository, http_client)
         attribute_ai_workflow = build_attribute_ai_workflow(
             settings,
@@ -362,9 +375,17 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         # 构建店铺凭证管理器
         data_dir = settings.resolved_output_dir / ".state"
         data_dir.mkdir(parents=True, exist_ok=True)
-        shop_credential_manager = build_shop_credential_manager(
-            data_dir / "shop_credentials.db",
+        shop_credential_manager = ShopCredentialManager(
+            ShopCredentialRepository(data_dir / "shop_credentials.db"),
             http_client,
+        )
+        alibaba_client_factory = Alibaba1688ClientFactory(
+            shop_credential_manager,
+            http_client,
+        )
+        task_alibaba_client_resolver = TaskAlibabaClientResolver(
+            task_repository,
+            alibaba_client_factory,
         )
 
         # 启动Token自动刷新服务（2小时检查一次）
@@ -374,7 +395,6 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         )
         token_refresh_service.start()
 
-        category_service = CategoryService(alibaba_client) if alibaba_client else None
         app = create_app(
             task_repository=task_repository,
             ai_workflow=ai_workflow,
@@ -387,15 +407,17 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             draft_assembly_workflow=build_draft_assembly_workflow(
                 settings,
                 task_repository,
-                alibaba_client,
+                None,
                 ai_workflow,
                 attribute_ai_workflow,
+                client_resolver=task_alibaba_client_resolver,
             ),
             draft_video_workflow=build_draft_video_workflow(settings, task_repository),
             intelligent_detail_workflow=build_intelligent_detail_workflow(
                 settings,
                 task_repository,
-                alibaba_client,
+                None,
+                client_resolver=task_alibaba_client_resolver,
             ),
             image_optimization_workflow=build_image_optimization_workflow(
                 settings,
@@ -406,16 +428,19 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
                 settings,
                 task_repository,
                 http_client,
-                alibaba_client,
+                None,
+                client_resolver=task_alibaba_client_resolver,
             ),
             publish_workflow=build_publish_workflow(
                 settings,
                 task_repository,
-                alibaba_client,
+                None,
+                client_resolver=task_alibaba_client_resolver,
             ),
-            workflow_category_service=category_service,
+            workflow_category_service=None,
             workflow_jushuitan_sku_service=build_jushuitan_client(settings, http_client),
-            workflow_logistics_service=alibaba_client,
+            workflow_logistics_service=None,
+            task_alibaba_client_resolver=task_alibaba_client_resolver,
             task_cleanup_service=TaskCleanupService(
                 task_repository,
                 ArtifactStore(settings.resolved_output_dir),

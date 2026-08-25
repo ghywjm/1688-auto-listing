@@ -347,6 +347,7 @@ def test_submit_attributes_reuses_title_main_images(tmp_path: Path) -> None:
     assert remote.job_id == "JOB-1"
     assert remote.product_code == "ADXPC"
     assert remote.facts["lieu"] == "橡皮擦"
+    assert biz_params["task_id"] == "JOB-1"
     assert biz_params["lieu"] == "橡皮擦"
     assert biz_params["product_name"] == "按动橡皮擦"
     image = biz_params["image"]
@@ -391,7 +392,8 @@ def test_retry_attributes_rebuilds_exact_remote_mapping_from_directory(
     assert task_id == "JOB-1"
     assert retried.remote_id == "attribute-failed"
     assert snapshot.input_ref == "product"
-    assert set(biz_params) == {"image", "lieu", "product_name"}
+    assert set(biz_params) == {"image", "task_id", "lieu", "product_name"}
+    assert biz_params["task_id"] == "JOB-1"
     assert biz_params["lieu"] == "橡皮擦"
     assert biz_params["product_name"] == "按动橡皮擦"
     image = biz_params["image"]

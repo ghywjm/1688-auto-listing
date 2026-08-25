@@ -1,5 +1,6 @@
 """店铺凭证管理API路由。"""
 
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -12,32 +13,12 @@ from auto_listing.services.shop_credential_manager import (
 from auto_listing.storage.shop_credential_repository import ShopCredentialNotFoundError
 
 
-class OAuthResponse(BaseModel):
-    """OAuth getToken接口返回的响应。"""
+class ImportRefreshTokenRequest(BaseModel):
+    """使用服务器保管的应用凭证导入店铺长效令牌。"""
 
-    access_token: str
-    refresh_token: str
-    expires_in: str
-    memberId: str
-    refresh_token_timeout: str | None = None
-    aliId: str | None = None
-    resource_owner: str | None = None
-
-
-class AddShopRequest(BaseModel):
-    """添加店铺请求。"""
-
-    shop_id: str = Field(..., description="店铺唯一标识")
-    shop_name: str = Field(..., description="店铺名称")
-    app_key: str = Field(..., description="应用Key")
-    app_secret: str = Field(..., description="应用密钥")
-    oauth_response: OAuthResponse = Field(..., description="OAuth授权响应")
-
-
-class UpdateShopRequest(BaseModel):
-    """更新店铺请求。"""
-
-    oauth_response: OAuthResponse = Field(..., description="新的OAuth授权响应")
+    shop_id: str = Field(min_length=1)
+    shop_name: str = Field(min_length=1)
+    refresh_token: str = Field(min_length=1)
 
 
 class ShopCredentialResponse(BaseModel):
@@ -53,6 +34,7 @@ class ShopCredentialResponse(BaseModel):
     created_at: str
     updated_at: str
     last_refresh_at: str | None
+    authorization_status: str
 
 
 class ShopListResponse(BaseModel):
@@ -88,7 +70,28 @@ def _to_response(credential: Any) -> ShopCredentialResponse:
             if credential.last_refresh_at
             else None
         ),
+        authorization_status=_authorization_status(credential),
     )
+
+
+def _authorization_status(credential: Any) -> str:
+    """返回不泄漏令牌内容的可操作授权状态。"""
+    if not credential.is_active:
+        return "disabled"
+    if credential.refresh_token.get_secret_value() == "PLACEHOLDER_REFRESH_TOKEN":
+        return "reauthorization_required"
+    now = datetime.utcnow()
+    if credential.refresh_token_expires_at <= now:
+        return "reauthorization_required"
+    if credential.access_token_expires_at <= now:
+        return "refresh_required"
+    return "valid"
+
+
+def _configured_secret(settings: Any, name: str) -> str:
+    """只在服务端解密应用凭证。"""
+    value = getattr(settings, name, None)
+    return value.get_secret_value().strip() if value is not None else ""
 
 
 def create_shop_router() -> APIRouter:
@@ -110,6 +113,39 @@ def create_shop_router() -> APIRouter:
             total=len(shops),
         )
 
+    @router.post(
+        "/import-refresh-token",
+        response_model=ShopCredentialResponse,
+        status_code=201,
+    )
+    def import_refresh_token(
+        request: Request,
+        body: ImportRefreshTokenRequest,
+    ) -> ShopCredentialResponse:
+        """导入并立即验证店铺长效令牌。"""
+        manager: ShopCredentialManager = request.app.state.shop_credential_manager
+        if manager is None:
+            raise HTTPException(status_code=503, detail="店铺管理服务未启用")
+        settings = request.app.state.settings
+        app_key = _configured_secret(settings, "alibaba_app_key")
+        app_secret = _configured_secret(settings, "alibaba_app_secret")
+        if not app_key or not app_secret:
+            raise HTTPException(
+                status_code=503,
+                detail="服务器未配置 1688 App Key/App Secret",
+            )
+        try:
+            credential = manager.import_refresh_token(
+                shop_id=body.shop_id,
+                shop_name=body.shop_name,
+                app_key=app_key,
+                app_secret=app_secret,
+                refresh_token=body.refresh_token,
+            )
+            return _to_response(credential)
+        except TokenRefreshError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @router.get("/{shop_id}", response_model=ShopCredentialResponse)
     def get_shop(request: Request, shop_id: str) -> ShopCredentialResponse:
         """获取指定店铺的详情。"""
@@ -122,45 +158,6 @@ def create_shop_router() -> APIRouter:
             return _to_response(credential)
         except ShopCredentialNotFoundError:
             raise HTTPException(status_code=404, detail=f"店铺不存在: {shop_id}")
-
-    @router.post("", response_model=ShopCredentialResponse, status_code=201)
-    def add_shop(request: Request, body: AddShopRequest) -> ShopCredentialResponse:
-        """添加新店铺。"""
-        manager: ShopCredentialManager = request.app.state.shop_credential_manager
-        if manager is None:
-            raise HTTPException(status_code=503, detail="店铺管理服务未启用")
-
-        try:
-            credential = manager.add_shop(
-                shop_id=body.shop_id,
-                shop_name=body.shop_name,
-                app_key=body.app_key,
-                app_secret=body.app_secret,
-                oauth_response=body.oauth_response.model_dump(),
-            )
-            return _to_response(credential)
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"添加店铺失败: {e}")
-
-    @router.put("/{shop_id}", response_model=ShopCredentialResponse)
-    def update_shop(
-        request: Request, shop_id: str, body: UpdateShopRequest
-    ) -> ShopCredentialResponse:
-        """更新店铺凭证（手动更换refresh_token）。"""
-        manager: ShopCredentialManager = request.app.state.shop_credential_manager
-        if manager is None:
-            raise HTTPException(status_code=503, detail="店铺管理服务未启用")
-
-        try:
-            credential = manager.update_shop(
-                shop_id=shop_id,
-                oauth_response=body.oauth_response.model_dump(),
-            )
-            return _to_response(credential)
-        except ShopCredentialNotFoundError:
-            raise HTTPException(status_code=404, detail=f"店铺不存在: {shop_id}")
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"更新店铺失败: {e}")
 
     @router.delete("/{shop_id}", status_code=204)
     def delete_shop(request: Request, shop_id: str) -> None:

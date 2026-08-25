@@ -1,7 +1,7 @@
 // 新建任务页逻辑
 // 表单填写 + 文件上传 + 调用后端 API 创建任务
 
-const { createApp, ref, reactive, computed } = Vue;
+const { createApp, ref, reactive, computed, onMounted } = Vue;
 
 const PIPELINE_STEPS = [
   { key: 'snapshot', title: '保存不可变输入', detail: '参数、图片和双视频形成一次快照' },
@@ -17,9 +17,12 @@ function createNewTaskApp() {
     setup() {
       const phase = ref('form'); // form | running | done | error
       const errorMessage = ref('');
+      const shops = ref([]);
+      const shopsLoading = ref(false);
 
       const form = reactive({
         taskId: '',
+        shopId: '',
         // 通用字段
         productName: '',
         // 标题工作流
@@ -50,6 +53,7 @@ function createNewTaskApp() {
 
       const canSubmit = computed(() =>
         /^[A-Za-z0-9_-]+$/.test(form.taskId) &&
+        form.shopId.length > 0 &&
         form.productName.trim().length > 0 &&
         form.lieu.trim().length > 0 &&
         form.parameters.trim().length > 0 &&
@@ -64,6 +68,26 @@ function createNewTaskApp() {
       }
 
       const taskIdError = computed(() => validateTaskId(form.taskId));
+
+      async function loadShops() {
+        shopsLoading.value = true;
+        try {
+          const result = await window.API.listShops({ activeOnly: true });
+          shops.value = (result.shops || []).filter(shop => (
+            shop.authorization_status !== 'reauthorization_required'
+            && shop.authorization_status !== 'disabled'
+          ));
+          if (!form.shopId && shops.value.length === 1) {
+            form.shopId = shops.value[0].shop_id;
+          }
+        } catch (error) {
+          ElementPlus.ElMessage.error(`加载店铺失败：${error.message}`);
+        } finally {
+          shopsLoading.value = false;
+        }
+      }
+
+      onMounted(loadShops);
 
       // 文件上传处理
       // 用独立 Map 存 blob URL，避免 el-upload 内部只读 url 字段失效
@@ -112,7 +136,7 @@ function createNewTaskApp() {
       // 提交表单
       async function submit() {
         if (!canSubmit.value) {
-          ElementPlus.ElMessage.warning('请完整填写任务 ID、产品名称、类目、SKU 颜色，并上传 SKU 图和主图');
+          ElementPlus.ElMessage.warning('请选择店铺，完整填写任务信息并上传必需素材');
           return;
         }
 
@@ -144,6 +168,7 @@ function createNewTaskApp() {
 
           const snapshotResult = await window.API.putTaskInputSnapshot({
             taskId: form.taskId,
+            shopId: form.shopId,
             albumName: form.albumName,
             autoPublish: form.autoPublish,
             skuImages: form.skuImages,
@@ -205,6 +230,7 @@ function createNewTaskApp() {
         phase.value = 'form';
         Object.assign(form, {
           taskId: '',
+          shopId: '',
           productName: '',
           taskType: 'optimize',
           maxResults: 10,
@@ -230,6 +256,8 @@ function createNewTaskApp() {
       return {
         phase,
         form,
+        shops,
+        shopsLoading,
         steps,
         currentStepIndex,
         canSubmit,
@@ -246,6 +274,7 @@ function createNewTaskApp() {
         goToTasks,
         reset,
         resetToForm,
+        loadShops,
       };
     },
     template: `
@@ -269,6 +298,22 @@ function createNewTaskApp() {
                 <el-form label-position="top">
                   <el-form-item label="任务 ID" :error="taskIdError" required>
                     <el-input v-model="form.taskId" placeholder="例如 TEST-001" style="max-width:400px" />
+                  </el-form-item>
+                  <el-form-item label="选择店铺" required>
+                    <el-select
+                      v-model="form.shopId"
+                      placeholder="请选择本任务要发布的店铺"
+                      :loading="shopsLoading"
+                      style="max-width:400px;width:100%">
+                      <el-option
+                        v-for="shop in shops"
+                        :key="shop.shop_id"
+                        :label="shop.shop_name + ' (' + shop.shop_id + ')'"
+                        :value="shop.shop_id" />
+                    </el-select>
+                    <div v-if="!shopsLoading && shops.length === 0" style="margin-top:8px;color:var(--s-red);font-size:13px">
+                      没有可用店铺，请先前往<a href="#/shops">店铺管理</a>导入长效令牌。
+                    </div>
                   </el-form-item>
                 </el-form>
               </el-card>
@@ -455,7 +500,7 @@ function createNewTaskApp() {
               <div class="action-bar-inner">
                 <div class="action-bar-hint">
                   <el-icon><InfoFilled /></el-icon>
-                  必填项：任务 ID、产品名称、类目、SKU 颜色、至少 1 张 SKU 图和 1 张主图
+                  必填项：店铺、任务 ID、产品名称、类目、SKU 颜色、至少 1 张 SKU 图和 1 张主图
                 </div>
                 <div class="new-task-submit-actions">
                   <div class="new-task-publish-mode">
