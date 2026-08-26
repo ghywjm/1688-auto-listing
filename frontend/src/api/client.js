@@ -101,32 +101,6 @@ function appendFiles(formData, field, files) {
 
 // API 方法集合
 const API = {
-  // ========== 店铺与授权 ==========
-
-  listShops({ activeOnly = true, signal } = {}) {
-    const query = queryString({ active_only: activeOnly });
-    return apiRequest('GET', `/api/v2/shops${query}`, { signal });
-  },
-
-  importShopRefreshToken({ shopId, shopName, refreshToken }) {
-    return apiRequest('POST', '/api/v2/shops/import-refresh-token', {
-      body: {
-        shop_id: shopId,
-        shop_name: shopName,
-        refresh_token: refreshToken,
-      },
-    });
-  },
-
-  refreshShopToken(shopId) {
-    return apiRequest('POST', `/api/v2/shops/${encodeURIComponent(shopId)}/refresh`);
-  },
-
-  setShopActive(shopId, isActive) {
-    const query = queryString({ is_active: isActive });
-    return apiRequest('PATCH', `/api/v2/shops/${encodeURIComponent(shopId)}/active${query}`);
-  },
-
   // ========== 任务管理 ==========
 
   // 创建任务
@@ -302,7 +276,6 @@ const API = {
   // 原子创建或恢复任务输入快照，包含四类图片和双视频。
   putTaskInputSnapshot({
     taskId,
-    shopId,
     albumName,
     autoPublish,
     workflowJson,
@@ -315,7 +288,6 @@ const API = {
     signal,
   }) {
     const formData = new FormData();
-    formData.append('shop_id', shopId);
     if (albumName) formData.append('album_name', albumName);
     formData.append('auto_publish', String(autoPublish ?? true));
     formData.append('workflow_json', JSON.stringify(workflowJson));

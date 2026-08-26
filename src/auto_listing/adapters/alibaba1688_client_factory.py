@@ -47,7 +47,7 @@ class Alibaba1688ClientFactory:
         credential = self.credential_manager.get_credential(shop_id)
 
         # 获取有效token（自动刷新）
-        access_token = self.credential_manager.get_valid_token(shop_id)
+        access_token = self.credential_manager.get_access_token(shop_id)
 
         return Alibaba1688Client(
             app_key=credential.app_key,
@@ -55,3 +55,18 @@ class Alibaba1688ClientFactory:
             access_token=access_token,
             http_client=self.http_client,
         )
+
+    def create_default_client(self) -> Alibaba1688Client | None:
+        """创建默认店铺的客户端（第一个启用的店铺）。
+
+        Returns:
+            Alibaba1688Client实例，如果没有配置店铺则返回None
+        """
+        shop_id = self.credential_manager.get_default_shop_id()
+        if shop_id is None:
+            return None
+        return self.create_client(shop_id)
+
+    def has_any_shop(self) -> bool:
+        """检查是否配置了任何店铺。"""
+        return self.credential_manager.has_any_shop()

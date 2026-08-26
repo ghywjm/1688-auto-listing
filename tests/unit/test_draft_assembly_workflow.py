@@ -191,45 +191,6 @@ def _workflow(
     return workflow, repository, artifacts, schema, resolver
 
 
-class _SchemaClientResolver:
-    """为草稿组装返回已绑定店铺的 Schema 客户端。"""
-
-    def __init__(self, gateway: FakeSchemaGateway) -> None:
-        """保存测试网关并记录解析请求。"""
-        self.gateway = gateway
-        self.requested: list[str] = []
-
-    def for_task(self, task_id: str) -> FakeSchemaGateway:
-        """返回任务对应的测试 Schema 网关。"""
-        self.requested.append(task_id)
-        return self.gateway
-
-
-def test_assemble_resolves_schema_and_freight_client_from_task(tmp_path: Path) -> None:
-    """Schema 和运费模板必须共用任务绑定店铺客户端。"""
-    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
-    repository.create("TASK-1", shop_id="shop-a")
-    dynamic_gateway = FakeSchemaGateway()
-    client_resolver = _SchemaClientResolver(dynamic_gateway)
-    workflow = DraftAssemblyWorkflow(
-        repository,
-        DraftStore(tmp_path),
-        ArtifactStore(tmp_path),
-        FakeAttributeReader(),
-        FakeAiReader(),
-        None,
-        tmp_path / "operations.xlsx",
-        operations_resolver=FakeOperationsResolver(),
-        client_resolver=client_resolver,
-    )
-
-    workflow.assemble("TASK-1")
-
-    assert client_resolver.requested == ["TASK-1"]
-    assert "get_schema" in dynamic_gateway.calls
-    assert "get_freight_templates" in dynamic_gateway.calls
-
-
 def test_assemble_advances_state_and_saves_snapshots(tmp_path: Path) -> None:
     """三路齐全时应预检 Schema、保存快照并进入草稿就绪。"""
     workflow, repository, artifacts, schema, resolver = _workflow(tmp_path)
@@ -247,18 +208,16 @@ def test_assemble_advances_state_and_saves_snapshots(tmp_path: Path) -> None:
         "get_sub_schema",
         "get_sub_schema",
         "get_sub_schema",
-        "get_sub_schema",
     ]
     # 数量报价流水线下：初次预检用价格阶梯；第二阶段以规格报价形态初始化
     # SKU 字段；第三阶段再切回数量报价形态收敛规则。
-    first_phase, second_phase, third_phase, final_phase = schema.sub_schema_calls
+    first_phase, second_phase, third_phase = schema.sub_schema_calls
     assert "priceRange" in first_phase["data"]
     assert "skuTable" not in first_phase["data"]
     assert "skuTable" in second_phase["data"]
     assert "priceRange" not in second_phase["data"]
     assert "priceRange" in third_phase["data"]
     assert "skuTable" not in third_phase["data"]
-    assert "priceRange" in final_phase["data"]
     assert resolver.calls == 1
 
 

@@ -44,7 +44,6 @@ import {
   Plus,
   Refresh,
   Setting,
-  Shop,
   Tickets,
   Upload,
   Warning,
@@ -69,7 +68,6 @@ await Promise.all([
   import('./pages/NewTask.js'),
   import('./pages/TaskDetail.js'),
   import('./pages/OperationsConfig.js'),
-  import('./pages/Shops.js'),
 ]);
 
 const router = buildRouter({
@@ -77,7 +75,6 @@ const router = buildRouter({
   create: window.createNewTaskApp(),
   task: window.createTaskDetailApp(),
   operations: window.createOperationsConfigApp(),
-  shops: window.createShopsApp(),
 });
 const pinia = createPinia();
 const app = VueRuntime.createApp({ template: '<router-view />' });
@@ -133,7 +130,6 @@ const icons = {
   Plus,
   Refresh,
   Setting,
-  Shop,
   Tickets,
   Upload,
   Warning,

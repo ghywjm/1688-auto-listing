@@ -104,7 +104,6 @@ class ListingTask(BaseModel):
     active_payload_sha256: str | None = None
     published_item_id: str | None = None
     last_error: str | None = None
-    shop_id: str | None = None
     album_name: str | None = None
     auto_publish: bool = True
     automation_failure_count: int = Field(default=0, ge=0)
@@ -127,7 +126,6 @@ def create_listing_task(
     now: datetime | None = None,
     *,
     auto_publish: bool = True,
-    shop_id: str | None = None,
 ) -> ListingTask:
     """创建 revision 为零的新流水线任务。"""
     current = now or datetime.now(UTC)
@@ -136,7 +134,6 @@ def create_listing_task(
         created_at=current,
         updated_at=current,
         auto_publish=auto_publish,
-        shop_id=shop_id,
     )
 
 

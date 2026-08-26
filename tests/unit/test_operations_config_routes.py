@@ -76,7 +76,7 @@ def test_update_operations_config(client, mock_settings):
     """测试在线编辑运营配置。"""
     new_config = {
         "logistics_profiles": [
-            {"店铺ID": "shop-a", "款式编码": "新款式", "运费模板名称": "新模板"}
+            {"款式编码": "新款式", "运费模板名称": "新模板"}
         ],
         "pricing_rules": [
             {"款式编码": "新款式", "起订量": 10, "单价": 5.5}
@@ -89,7 +89,6 @@ def test_update_operations_config(client, mock_settings):
     data = response.json()
 
     assert len(data["logistics_profiles"]) == 1
-    assert data["logistics_profiles"][0]["shop_id"] == "shop-a"
     assert data["logistics_profiles"][0]["style_code"] == "新款式"
     assert len(data["pricing_rules"]) == 1
     assert data["pricing_rules"][0]["unit_price"] == 5.5
@@ -98,32 +97,7 @@ def test_update_operations_config(client, mock_settings):
     response = client.get("/api/v2/operations-config")
     assert response.status_code == 200
     data = response.json()
-    assert data["logistics_profiles"][0]["shop_id"] == "shop-a"
     assert data["logistics_profiles"][0]["style_code"] == "新款式"
-
-
-def test_upload_shop_specific_logistics_config(client, tmp_path: Path) -> None:
-    """导入三列物流表时应保留店铺维度。"""
-    new_excel = tmp_path / "shop_operations.xlsx"
-    workbook = Workbook()
-    workbook.remove(workbook.active)
-    logistics_sheet = workbook.create_sheet("logistics_profiles")
-    logistics_sheet.append(("店铺ID", "款式编码", "运费模板名称"))
-    logistics_sheet.append(("shop-a", "贝雷帽", "A店模板"))
-    pricing_sheet = workbook.create_sheet("pricing_rules")
-    pricing_sheet.append(("款式编码", "起订量", "单价"))
-    pricing_sheet.append(("贝雷帽", 1, 8.24))
-    workbook.save(new_excel)
-    workbook.close()
-
-    with new_excel.open("rb") as stream:
-        response = client.post(
-            "/api/v2/operations-config/upload",
-            files={"file": ("operations.xlsx", stream, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
-        )
-
-    assert response.status_code == 200
-    assert response.json()["logistics_profiles"][0]["shop_id"] == "shop-a"
 
 
 def test_update_with_invalid_data(client):

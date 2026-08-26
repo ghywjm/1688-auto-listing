@@ -15,7 +15,6 @@ def test_api_client_uploads_one_snapshot_with_two_video_slots() -> None:
     assert "main_video" in source
     assert "intro_video" in source
     assert "auto_publish" in source
-    assert "shop_id" in source
     assert "apiRequest('PUT'" in source
 
 
@@ -29,7 +28,6 @@ def test_create_page_does_not_split_task_creation_or_store_task_facts() -> None:
     assert "TaskStorage" not in source
     assert "form.mainVideo" in source
     assert "form.introVideo" in source
-    assert "form.shopId" in source
 
 
 def test_create_page_delegates_all_workflow_submission_to_backend() -> None:

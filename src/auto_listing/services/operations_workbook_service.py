@@ -20,7 +20,6 @@ from auto_listing.domain.operations import (
 )
 
 LOGISTICS_COLUMNS = ("款式编码", "运费模板名称")
-SHOP_LOGISTICS_COLUMNS = ("店铺ID", "款式编码", "运费模板名称")
 PRICING_COLUMNS = ("款式编码", "起订量", "单价")
 SHEET_COLUMNS = {
     "logistics_profiles": LOGISTICS_COLUMNS,
@@ -37,7 +36,6 @@ class OperationsProfileResolver:
         *,
         category_id: int,
         style_codes: set[str],
-        shop_id: str | None = None,
         explicit_profile_id: str | None = None,
         freight_templates: list[dict[str, object]],
     ) -> EffectiveOperationsProfile:
@@ -53,7 +51,6 @@ class OperationsProfileResolver:
         logistics = self._select_logistics(
             rows["logistics_profiles"],
             style_code=style_code,
-            shop_id=shop_id,
             freight_templates=freight_templates,
         )
         pricing = self._select_pricing(
@@ -86,10 +83,7 @@ class OperationsProfileResolver:
                     header = tuple(next(iterator))
                 except StopIteration as exc:
                     raise WorkflowInputError(f"运营工作表 {sheet_name} 缺少表头") from exc
-                valid_headers = {expected_columns}
-                if sheet_name == "logistics_profiles":
-                    valid_headers.add(SHOP_LOGISTICS_COLUMNS)
-                if header not in valid_headers:
+                if header != expected_columns:
                     raise WorkflowInputError(
                         f"运营工作表 {sheet_name} 列名或顺序不符合契约"
                     )
@@ -97,7 +91,7 @@ class OperationsProfileResolver:
                 for row_number, values in enumerate(iterator, start=2):
                     if all(value is None or value == "" for value in values):
                         continue
-                    if len(values) != len(header):
+                    if len(values) != len(expected_columns):
                         raise WorkflowInputError(
                             f"运营工作表 {sheet_name} 第 {row_number} 行列数不正确"
                         )
@@ -108,7 +102,7 @@ class OperationsProfileResolver:
                         raise WorkflowInputError(
                             f"运营工作表 {sheet_name} 第 {row_number} 行不允许公式"
                         )
-                    records.append(dict(zip(header, values, strict=True)))
+                    records.append(dict(zip(expected_columns, values, strict=True)))
                 result[sheet_name] = records
             return result
         finally:
@@ -119,23 +113,12 @@ class OperationsProfileResolver:
         rows: list[dict[str, Any]],
         *,
         style_code: str,
-        shop_id: str | None,
         freight_templates: list[dict[str, object]],
     ) -> LogisticsProfile:
         """按款式编码匹配物流行并解析运费模板 ID。"""
-        style_matches = [
+        matches = [
             row for row in rows if self._text(row, "款式编码") == style_code
         ]
-        has_shop_column = any("店铺ID" in row for row in rows)
-        if has_shop_column:
-            if not shop_id:
-                raise WorkflowInputError("多店铺运营配置需要任务 shop_id")
-            exact = [row for row in style_matches if self._text(row, "店铺ID") == shop_id]
-            matches = exact or [
-                row for row in style_matches if self._text(row, "店铺ID") == "*"
-            ]
-        else:
-            matches = style_matches
         if len(matches) == 0:
             raise WorkflowInputError(f'运营物流配置无款式“{style_code}”的匹配行')
         if len(matches) > 1:
@@ -145,7 +128,7 @@ class OperationsProfileResolver:
             raise WorkflowInputError("运营物流配置的运费模板名称不能为空")
         template_id = next(
             (
-                int(str(t["id"]))
+                int(t["id"])  # type: ignore[arg-type]
                 for t in freight_templates
                 if str(t.get("name", "")).strip() == template_name
             ),
@@ -160,7 +143,6 @@ class OperationsProfileResolver:
         try:
             return LogisticsProfile(
                 style_code=style_code,
-                shop_id=shop_id,
                 freight_template_name=template_name,
                 freight_template_id=template_id,
             )

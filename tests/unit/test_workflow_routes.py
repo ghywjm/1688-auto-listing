@@ -4,11 +4,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from auto_listing.domain.errors import (
-    AlibabaApiError,
-    CategorySelectionError,
-    WorkflowInputError,
-)
+from auto_listing.domain.errors import AlibabaApiError, CategorySelectionError
 from auto_listing.domain.marketplace import CategoryCandidate, CategorySelection
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 from auto_listing.web.server import create_app
@@ -125,33 +121,6 @@ class InvalidCategoryWorkflowService(FakeWorkflowCategoryService):
         raise CategorySelectionError(f"类目 {category_id} 不是叶子类目")
 
 
-class _InvalidTaskResolver:
-    """模拟任务没有绑定店铺的客户端解析器。"""
-
-    def for_task(self, task_id: str) -> object:
-        """报告任务无店铺上下文。"""
-        raise WorkflowInputError(f"任务 {task_id} 未绑定店铺")
-
-
-def test_workflow_category_maps_invalid_task_shop_to_409(tmp_path: Path) -> None:
-    """确定性店铺上下文错误不得返回 500 诱导工作流重试。"""
-    client = TestClient(
-        create_app(
-            task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
-            task_alibaba_client_resolver=_InvalidTaskResolver(),
-            api_key="147258",
-        )
-    )
-
-    response = client.post(
-        "/workflow/1688/category/search",
-        headers={"X-API-Key": "147258"},
-        json={"task_id": "LEGACY", "keyword": "帽子"},
-    )
-
-    assert response.status_code == 409
-
-
 def test_workflow_category_search_does_not_require_local_job(tmp_path: Path) -> None:
     """无状态接口只接收关键词，不要求预先创建 JOB-001。"""
     service = FakeWorkflowCategoryService()
@@ -166,7 +135,7 @@ def test_workflow_category_search_does_not_require_local_job(tmp_path: Path) -> 
     response = client.post(
         "/workflow/1688/category/search",
         headers={"Authorization": "Bearer 147258"},
-        json={"task_id": "TASK-1", "keyword": "空气炸锅纸"},
+        json={"keyword": "空气炸锅纸"},
     )
 
     assert response.status_code == 200
@@ -188,7 +157,7 @@ def test_workflow_schema_get_returns_json_attribute_table(tmp_path: Path) -> Non
     response = client.post(
         "/workflow/1688/schema/get",
         headers={"Authorization": "Bearer 147258"},
-        json={"task_id": "TASK-1", "category_id": 125748004},
+        json={"category_id": 125748004},
     )
 
     assert response.status_code == 200
@@ -229,7 +198,6 @@ def test_workflow_subschema_forwards_request_and_returns_raw_result(
         headers={"Authorization": "Bearer 147258"},
         json={
             "category_id": 1829,
-            "task_id": "TASK-1",
             "scene": "popular",
             "data_body": data_body,
         },
@@ -265,7 +233,6 @@ def test_workflow_subschema_maps_alibaba_error_to_502(tmp_path: Path) -> None:
         headers={"Authorization": "Bearer 147258"},
         json={
             "category_id": 1829,
-            "task_id": "TASK-1",
             "scene": "popular",
             "data_body": {"global": {}, "data": {}},
         },
@@ -288,7 +255,7 @@ def test_workflow_schema_get_rejects_invalid_category(tmp_path: Path) -> None:
     response = client.post(
         "/workflow/1688/schema/get",
         headers={"Authorization": "Bearer 147258"},
-        json={"task_id": "TASK-1", "category_id": 1829},
+        json={"category_id": 1829},
     )
 
     assert response.status_code == 400
@@ -308,7 +275,7 @@ def test_workflow_schema_get_maps_alibaba_error_to_502(tmp_path: Path) -> None:
     response = client.post(
         "/workflow/1688/schema/get",
         headers={"Authorization": "Bearer 147258"},
-        json={"task_id": "TASK-1", "category_id": 1829},
+        json={"category_id": 1829},
     )
 
     assert response.status_code == 502
@@ -327,7 +294,7 @@ def test_workflow_category_search_requires_api_key(tmp_path: Path) -> None:
 
     response = client.post(
         "/workflow/1688/category/search",
-        json={"task_id": "TASK-1", "keyword": "空气炸锅纸"},
+        json={"keyword": "空气炸锅纸"},
     )
 
     assert response.status_code == 401
@@ -344,7 +311,7 @@ def test_workflow_category_search_returns_503_without_credentials(tmp_path: Path
     response = client.post(
         "/workflow/1688/category/search",
         headers={"Authorization": "Bearer 147258"},
-        json={"task_id": "TASK-1", "keyword": "空气炸锅纸"},
+        json={"keyword": "空气炸锅纸"},
     )
 
     assert response.status_code == 503
@@ -364,8 +331,10 @@ def test_workflow_category_search_maps_alibaba_error_to_502(tmp_path: Path) -> N
     response = client.post(
         "/workflow/1688/category/search",
         headers={"Authorization": "Bearer 147258"},
-        json={"task_id": "TASK-1", "keyword": "空气炸锅纸"},
+        json={"keyword": "空气炸锅纸"},
     )
 
     assert response.status_code == 502
     assert "access token invalid" in response.json()["detail"]
+
+

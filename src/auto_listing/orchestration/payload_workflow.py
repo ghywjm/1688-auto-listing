@@ -6,7 +6,6 @@ import json
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
 
 import httpx
 
@@ -44,14 +43,6 @@ from auto_listing.services.payload_validation_service import validate_payload
 from auto_listing.services.schema_service import merge_sub_schema, parse_schema
 
 
-class AlbumClientResolver(Protocol):
-    """声明按任务获取相册、Schema 和视频客户端的能力。"""
-
-    def for_task(self, task_id: str) -> SchemaAlbumGateway:
-        """返回任务绑定店铺的相册与 Schema 网关。"""
-        ...
-
-
 class PayloadWorkflow:
     """将确认草稿转换为已上传图片和最终发布参数，但绝不发布商品。"""
 
@@ -64,12 +55,11 @@ class PayloadWorkflow:
         upload_events: UploadEventRepository,
         listing_mapper: ListingMapper,
         image_workspace_factory: ImageWorkspaceFactory,
-        album_client: SchemaAlbumGateway | None,
+        album_client: SchemaAlbumGateway,
         http_client: httpx.Client,
         album_name: str,
         buyer_protection_required_group_service_codes: dict[str, str] | None = None,
         input_root: Path | None = None,
-        client_resolver: AlbumClientResolver | None = None,
     ) -> None:
         """保存任务、草稿、产物、相册和图片下载依赖。"""
         self.task_repository = task_repository
@@ -80,7 +70,6 @@ class PayloadWorkflow:
         self.listing_mapper = listing_mapper
         self.image_workspace_factory = image_workspace_factory
         self.album_client = album_client
-        self.client_resolver = client_resolver
         self.http_client = http_client
         self.album_name = album_name
         self.buyer_protection_required_group_service_codes = (
@@ -112,7 +101,6 @@ class PayloadWorkflow:
             task = self._save_task_state(task, TaskState.ASSET_PREPARING)
         elif task.state is not TaskState.ASSET_PREPARING:
             raise PayloadValidationError([f"任务处于 {task.state.value}，不能准备发布参数"])
-        album_client = self._album_client_for(job_id)
         workspace_stack = ExitStack()
         try:
             workspace = workspace_stack.enter_context(self.image_workspace_factory())
@@ -147,7 +135,7 @@ class PayloadWorkflow:
                     updated = upload_missing_images(
                         type(plan)(job_id=plan.job_id, entries=[entry]),
                         album_name,
-                        album_client,
+                        self.album_client,
                         references,
                         self.http_client,
                         local_root=local_root,
@@ -175,11 +163,7 @@ class PayloadWorkflow:
                     image_url=reference.image_url,
                 )
             self.upload_store.save_references(job_id, references)
-            main_video_id, intro_video_id = self._prepare_video(
-                job_id,
-                draft,
-                album_client,
-            )
+            main_video_id, intro_video_id = self._prepare_video(job_id, draft)
             normalized_path = (
                 "schema/preflight.normalized.json"
                 if self.artifact_store.exists(job_id, "schema/preflight.normalized.json")
@@ -200,15 +184,10 @@ class PayloadWorkflow:
                     raise PayloadValidationError([f"{raw_path} 必须是对象"])
                 raw_schema = raw_schema_value
             if raw_schema is not None and callable(
-                getattr(album_client, "get_sub_schema", None)
+                getattr(self.album_client, "get_sub_schema", None)
             ):
                 raw_schema, schema = self._refresh_dynamic_schema(
-                    album_client,
-                    draft,
-                    raw_schema,
-                    schema,
-                    plan,
-                    references,
+                    draft, raw_schema, schema, plan, references
                 )
             else:
                 self.artifact_store.write_json(
@@ -216,11 +195,7 @@ class PayloadWorkflow:
                     "schema/final.normalized.json",
                     schema.model_dump(mode="json"),
                 )
-            buyer_protection_codes = self._select_buyer_protection_codes(
-                job_id,
-                draft,
-                album_client,
-            )
+            buyer_protection_codes = self._select_buyer_protection_codes(job_id, draft)
             payload = self.listing_mapper.map_listing(
                 draft,
                 schema,
@@ -275,17 +250,8 @@ class PayloadWorkflow:
         finally:
             workspace_stack.close()
 
-    def _album_client_for(self, job_id: str) -> SchemaAlbumGateway:
-        """在店铺资产操作前按任务解析客户端。"""
-        if self.client_resolver is not None:
-            return self.client_resolver.for_task(job_id)
-        if self.album_client is None:
-            raise PayloadValidationError(["1688 相册客户端尚未配置"])
-        return self.album_client
-
     def _refresh_dynamic_schema(
         self,
-        album_client: SchemaAlbumGateway,
         draft: ProductDraft,
         raw_schema: dict[str, object],
         schema: NormalizedSchema,
@@ -296,12 +262,7 @@ class PayloadWorkflow:
         current_raw = raw_schema
         current_schema = schema
         current_raw = self._enrich_freight_options(
-            album_client,
-            draft,
-            current_raw,
-            current_schema,
-            plan,
-            references,
+            draft, current_raw, current_schema, plan, references
         )
         current_schema = parse_schema(
             current_raw,
@@ -322,14 +283,14 @@ class PayloadWorkflow:
             self._assert_asset_bound(candidate, plan)
             global_values = candidate.data_body.get("global", {})
             form_values = candidate.data_body.get("formValues", {})
-            sub_schema = album_client.get_sub_schema(
+            sub_schema = self.album_client.get_sub_schema(
                 draft.category.category_id,
                 draft.category.scene,
                 {"global": global_values, "data": form_values},
             )
             merged = merge_sub_schema(current_raw, sub_schema)
             if merged.requires_full_reload:
-                next_raw = album_client.get_schema(
+                next_raw = self.album_client.get_schema(
                     draft.category.category_id, draft.category.scene
                 )
             else:
@@ -401,7 +362,6 @@ class PayloadWorkflow:
 
     def _enrich_freight_options(
         self,
-        album_client: SchemaAlbumGateway,
         draft: ProductDraft,
         raw_schema: dict[str, object],
         schema: NormalizedSchema,
@@ -409,7 +369,7 @@ class PayloadWorkflow:
         references: dict[str, UploadedImageReference],
     ) -> dict[str, object]:
         """用官方运费模板接口补全 Schema 未携带的模板 ID/名称选项。"""
-        loader = getattr(album_client, "get_freight_templates", None)
+        loader = getattr(self.album_client, "get_freight_templates", None)
         if not callable(loader):
             return raw_schema
         preliminary = self.listing_mapper.map_listing(
@@ -443,10 +403,9 @@ class PayloadWorkflow:
         self,
         job_id: str,
         draft: ProductDraft,
-        album_client: SchemaAlbumGateway,
     ) -> list[str] | None:
         """只读查询账号已开通的买家保障服务并选定要提交的服务码。"""
-        loader = getattr(album_client, "query_pts_tags", None)
+        loader = getattr(self.album_client, "query_pts_tags", None)
         if not callable(loader):
             return None
         query_result = loader(draft.category.category_id)
@@ -466,28 +425,21 @@ class PayloadWorkflow:
         )
         return codes
 
-    def _prepare_video(
-        self,
-        job_id: str,
-        draft: ProductDraft,
-        album_client: SchemaAlbumGateway,
-    ) -> tuple[int | None, int | None]:
+    def _prepare_video(self, job_id: str, draft: ProductDraft) -> tuple[int | None, int | None]:
         """按草稿视频来源上传主图视频和介绍视频，转码未完成前阻断并等待下次重试。"""
         main_video_id = self._upload_single_video(
             job_id,
             draft.videos.main_video_url,
             draft.videos.main_video_local_path,
             "main_video.mp4",
-            "video/main_video_id.json",
-            album_client,
+            "video/main_video_id.json"
         )
         intro_video_id = self._upload_single_video(
             job_id,
             draft.videos.intro_video_url,
             draft.videos.intro_video_local_path,
             "intro_video.mp4",
-            "video/intro_video_id.json",
-            album_client,
+            "video/intro_video_id.json"
         )
         return main_video_id, intro_video_id
 
@@ -497,8 +449,7 @@ class PayloadWorkflow:
         video_url: str | None,
         video_local_path: str | None,
         filename: str,
-        cache_path: str,
-        album_client: SchemaAlbumGateway,
+        cache_path: str
     ) -> int | None:
         """上传单个视频并检查转码状态，使用两阶段缓存避免重复上传。"""
         if not video_url and not video_local_path:
@@ -514,7 +465,7 @@ class PayloadWorkflow:
             video_id = int(cached["video_id"])
         else:
             # 首次上传视频
-            upload_video = getattr(album_client, "upload_video", None)
+            upload_video = getattr(self.album_client, "upload_video", None)
             if not callable(upload_video):
                 raise PayloadValidationError(["1688 客户端未配置视频上传能力"])
             if video_url:
@@ -537,7 +488,7 @@ class PayloadWorkflow:
             self.artifact_store.write_json(job_id, cache_path, cached_data)
 
         # 阶段2：查询转码状态
-        get_video = getattr(album_client, "get_video", None)
+        get_video = getattr(self.album_client, "get_video", None)
         if not callable(get_video):
             raise PayloadValidationError(["1688 客户端未配置视频查询能力"])
 

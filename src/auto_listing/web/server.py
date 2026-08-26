@@ -48,6 +48,7 @@ from auto_listing.web.operations_config_routes import create_operations_config_r
 from auto_listing.web.full_pipeline_routes import create_full_pipeline_router
 from auto_listing.web.input_upload_routes import create_input_upload_router
 from auto_listing.web.shop_routes import create_shop_router
+from auto_listing.web.oauth_routes import create_oauth_router
 
 
 def create_app(
@@ -61,7 +62,6 @@ def create_app(
     workflow_category_service: WorkflowCategoryServiceProtocol | None = None,
     workflow_jushuitan_sku_service: WorkflowJushuitanSkuServiceProtocol | None = None,
     workflow_logistics_service: WorkflowLogisticsServiceProtocol | None = None,
-    task_alibaba_client_resolver: object | None = None,
     task_cleanup_service: TaskCleanupService | None = None,
     attribute_pipeline_service: AttributePipelineService | None = None,
     draft_assembly_workflow: DraftAssemblyProtocol | None = None,
@@ -127,7 +127,6 @@ def create_app(
     app.state.workflow_category_service = workflow_category_service
     app.state.workflow_jushuitan_sku_service = workflow_jushuitan_sku_service
     app.state.workflow_logistics_service = workflow_logistics_service
-    app.state.task_alibaba_client_resolver = task_alibaba_client_resolver
     app.state.task_repository = task_repository
     app.state.task_cleanup_service = task_cleanup_service
     app.state.task_stop_service = TaskStopService(task_repository)
@@ -151,6 +150,7 @@ def create_app(
     app.include_router(create_full_pipeline_router())
     app.include_router(create_input_upload_router())
     app.include_router(create_shop_router())
+    app.include_router(create_oauth_router())
 
     app.add_middleware(SecurityHeadersMiddleware)
     if api_key:

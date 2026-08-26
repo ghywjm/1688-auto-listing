@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from auto_listing.application.contracts import AttributeWorkflowInputV1
@@ -12,15 +12,12 @@ from auto_listing.domain.errors import (
     InvalidJobIdError,
     TaskAlreadyExistsError,
 )
-from auto_listing.services.shop_credential_manager import TokenRefreshError
-from auto_listing.storage.shop_credential_repository import ShopCredentialNotFoundError
 
 
 class FullPipelineInput(BaseModel):
     """声明一键运行全流程所需的完整输入。"""
 
     task_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
-    shop_id: str | None = None
     title_input: TitleWorkflowInput
     image_input: ImageWorkflowInput
     attribute_input: dict  # 原始workflow.json格式
@@ -61,19 +58,8 @@ def create_full_pipeline_router() -> APIRouter:
         if task_repository is None:
             raise HTTPException(status_code=503, detail="v2 任务仓储尚未配置")
 
-        shop_id = (body.shop_id or "").strip() or None
-        manager = request.app.state.shop_credential_manager
-        if manager is not None:
-            if shop_id is None:
-                raise HTTPException(status_code=422, detail="请选择任务所属店铺")
-            try:
-                manager.get_valid_token(shop_id)
-            except ShopCredentialNotFoundError as exc:
-                raise HTTPException(status_code=422, detail=f"店铺不存在: {shop_id}") from exc
-            except TokenRefreshError as exc:
-                raise HTTPException(status_code=422, detail=f"店铺授权不可用: {exc}") from exc
         try:
-            task_repository.create(task_id, shop_id=shop_id)
+            task_repository.create(task_id)
         except InvalidJobIdError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except TaskAlreadyExistsError as exc:
@@ -96,7 +82,7 @@ def create_full_pipeline_router() -> APIRouter:
         try:
             title_result = ai_workflow.submit_title(task_id, body.title_input)
             title_remote_id = title_result.remote_id
-        except Exception:
+        except Exception as exc:
             # 标题失败不阻塞其他工作流
             pass
 
@@ -104,7 +90,7 @@ def create_full_pipeline_router() -> APIRouter:
         try:
             image_result = ai_workflow.submit_images(task_id, body.image_input)
             image_remote_id = image_result.remote_id
-        except Exception:
+        except Exception as exc:
             # 图片失败不阻塞其他工作流
             pass
 

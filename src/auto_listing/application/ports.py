@@ -23,33 +23,8 @@ from auto_listing.domain.payload import (
     UploadPlan,
     UploadedImageReference,
 )
-from auto_listing.domain.shop_credential import ShopCredential
 from auto_listing.domain.task import ListingTask, TaskState, TaskStateEvent
 from auto_listing.domain.video import VideoCenterGetResult
-
-
-class ShopCredentialRepositoryPort(Protocol):
-    """声明店铺凭证管理所需的持久化能力。"""
-
-    def load(self, shop_id: str) -> ShopCredential:
-        """读取指定店铺凭证。"""
-        ...
-
-    def save(self, credential: ShopCredential) -> None:
-        """保存店铺凭证。"""
-        ...
-
-    def list_all(self, active_only: bool = False) -> list[ShopCredential]:
-        """列出店铺凭证。"""
-        ...
-
-    def delete(self, shop_id: str) -> None:
-        """删除指定店铺凭证。"""
-        ...
-
-    def set_active(self, shop_id: str, is_active: bool) -> None:
-        """更新店铺启用状态。"""
-        ...
 
 
 class DraftReaderRepository(Protocol):
@@ -346,13 +321,7 @@ class ExpiredTaskRepository(Protocol):
 class TaskRepository(ExpiredTaskRepository, Protocol):
     """声明新流水线任务的创建、CAS 保存和状态事件读取能力。"""
 
-    def create(
-        self,
-        task_id: str,
-        *,
-        auto_publish: bool = True,
-        shop_id: str | None = None,
-    ) -> ListingTask:
+    def create(self, task_id: str, *, auto_publish: bool = True) -> ListingTask:
         """创建任务。"""
         ...
 

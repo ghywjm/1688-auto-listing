@@ -32,8 +32,6 @@ from auto_listing.services.input_upload_service import (
     UploadedInputImage,
     UploadedInputVideo,
 )
-from auto_listing.services.shop_credential_manager import TokenRefreshError
-from auto_listing.storage.shop_credential_repository import ShopCredentialNotFoundError
 
 _MAX_TOTAL_UPLOAD_BYTES = 100 * 1024 * 1024
 _MAX_TASK_INPUT_BYTES = 300 * 1024 * 1024
@@ -68,7 +66,6 @@ def create_input_upload_router() -> APIRouter:
         task_id: str,
         request: Request,
         response: Response,
-        shop_id: str | None = Form(default=None),
         album_name: str | None = Form(default=None),
         auto_publish: bool = Form(default=True),
         workflow_json: str = Form(...),
@@ -84,17 +81,6 @@ def create_input_upload_router() -> APIRouter:
         repository = request.app.state.task_repository
         if settings is None or repository is None:
             raise HTTPException(status_code=503, detail="服务配置尚未装配")
-        manager = request.app.state.shop_credential_manager
-        normalized_shop_id = (shop_id or "").strip() or None
-        if manager is not None:
-            if normalized_shop_id is None:
-                raise HTTPException(status_code=422, detail="请选择任务所属店铺")
-            try:
-                manager.get_valid_token(normalized_shop_id)
-            except ShopCredentialNotFoundError as exc:
-                raise HTTPException(status_code=422, detail=f"店铺不存在: {normalized_shop_id}") from exc
-            except TokenRefreshError as exc:
-                raise HTTPException(status_code=422, detail=f"店铺授权不可用: {exc}") from exc
         parameters = _parse_workflow_json(workflow_json)
         images: list[UploadedInputImage] = []
         videos: list[UploadedInputVideo] = []
@@ -145,8 +131,6 @@ def create_input_upload_router() -> APIRouter:
         )
         if task is not None and task.auto_publish is not auto_publish:
             raise HTTPException(status_code=409, detail="任务发布策略与输入快照请求不一致")
-        if task is not None and task.shop_id != normalized_shop_id:
-            raise HTTPException(status_code=409, detail="任务已绑定其他店铺，禁止更换")
         if (
             task is not None
             and task.album_name is not None
@@ -164,7 +148,6 @@ def create_input_upload_router() -> APIRouter:
                 task_id,
                 images,
                 parameters,
-                shop_id=normalized_shop_id,
                 album_name=album_name,
                 videos=videos,
             )
@@ -176,29 +159,10 @@ def create_input_upload_router() -> APIRouter:
         task_created = False
         if task is None:
             try:
-                task = repository.create(
-                    task_id,
-                    auto_publish=auto_publish,
-                    shop_id=normalized_shop_id,
-                )
+                task = repository.create(task_id, auto_publish=auto_publish)
                 task_created = True
             except TaskAlreadyExistsError:
                 task = repository.load(task_id)
-                if task.auto_publish is not auto_publish:
-                    raise HTTPException(
-                        status_code=409,
-                        detail="任务发布策略已被并发请求锁定",
-                    )
-                if task.shop_id != normalized_shop_id:
-                    raise HTTPException(
-                        status_code=409,
-                        detail="任务店铺已被并发请求锁定",
-                    )
-                if task.album_name is not None and task.album_name != album_name:
-                    raise HTTPException(
-                        status_code=409,
-                        detail="任务相册已被并发请求锁定",
-                    )
         if task.state is TaskState.CREATED:
             updated = task.model_copy(
                 update={

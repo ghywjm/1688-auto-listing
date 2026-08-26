@@ -211,7 +211,6 @@ class DirectoryAiWorkflow:
             task_id,
             remote_input,
             {
-                "task_id": task_id,
                 "image": [
                     {"name": f"image-{i + 1}.jpg", "url": url}
                     for i, url in enumerate(prepared.image_urls)
@@ -259,7 +258,6 @@ class DirectoryAiWorkflow:
             failed,
             input_snapshot,
             {
-                "task_id": task_id,
                 "image": [
                     {"name": f"image-{i + 1}.jpg", "url": url}
                     for i, url in enumerate(prepared.image_urls)

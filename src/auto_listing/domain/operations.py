@@ -36,7 +36,6 @@ class LogisticsProfile(StrictOperationsModel):
     """表示运费模板选择，freight_template_id 由解析器通过 API 匹配名称得到。"""
 
     style_code: str = Field(min_length=1)
-    shop_id: str | None = None
     freight_template_name: str = Field(min_length=1)
     freight_template_id: int = Field(gt=0)
 

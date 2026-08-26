@@ -60,11 +60,10 @@ def _create_ready_workflow(
     publisher: object,
     *,
     auto_publish: bool = False,
-    shop_id: str | None = None,
 ) -> tuple[PublishWorkflow, SQLiteTaskRepository, DraftStore, ArtifactStore]:
     """创建状态、草稿、Payload 和清单彼此一致的可发布任务。"""
     tasks = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
-    task = tasks.create("JOB-1", auto_publish=auto_publish, shop_id=shop_id)
+    task = tasks.create("JOB-1", auto_publish=auto_publish)
     for state in (
         TaskState.CONTEXT_READY,
         TaskState.WORKFLOWS_RUNNING,
@@ -113,76 +112,6 @@ def _create_ready_workflow(
         ).model_dump(mode="json"),
     )
     return PublishWorkflow(tasks, drafts, artifacts, publisher), tasks, drafts, artifacts
-
-
-class _PublisherResolver:
-    """按任务返回已选店铺的发布网关。"""
-
-    def __init__(self, publisher: FakePublisher) -> None:
-        """保存测试发布网关并记录请求。"""
-        self.publisher = publisher
-        self.requested: list[str] = []
-
-    def for_task(self, task_id: str) -> FakePublisher:
-        """返回任务绑定的发布网关。"""
-        self.requested.append(task_id)
-        return self.publisher
-
-
-class _FailingPublisherResolver:
-    """模拟店铺授权无法解析为发布网关。"""
-
-    def for_task(self, task_id: str) -> FakePublisher:
-        """在任何远程写入前报告店铺授权失效。"""
-        raise RuntimeError(f"任务 {task_id} 店铺授权失效")
-
-
-def test_publish_resolves_publisher_from_bound_task_at_call_time(tmp_path: Path) -> None:
-    """发布不得复用服务启动时的固定店铺客户端。"""
-    dynamic_publisher = FakePublisher()
-    workflow, tasks, drafts, artifacts = _create_ready_workflow(
-        tmp_path,
-        FakePublisher(),
-        shop_id="shop-a",
-    )
-    resolver = _PublisherResolver(dynamic_publisher)
-    workflow = PublishWorkflow(
-        tasks,
-        drafts,
-        artifacts,
-        None,
-        client_resolver=resolver,
-    )
-
-    result = workflow.publish("JOB-1", "PUBLISH-JOB-1")
-
-    assert result["item_id"] == "123456"
-    assert resolver.requested == ["JOB-1"]
-    assert dynamic_publisher.calls == 1
-
-
-def test_publish_resolves_shop_before_persisting_submission_intent(
-    tmp_path: Path,
-) -> None:
-    """店铺授权失效时不得误写已开始远程发布的意图。"""
-    workflow, tasks, drafts, artifacts = _create_ready_workflow(
-        tmp_path,
-        FakePublisher(),
-        shop_id="shop-a",
-    )
-    workflow = PublishWorkflow(
-        tasks,
-        drafts,
-        artifacts,
-        None,
-        client_resolver=_FailingPublisherResolver(),
-    )
-
-    with pytest.raises(RuntimeError, match="授权失效"):
-        workflow.publish("JOB-1", "PUBLISH-JOB-1")
-
-    assert tasks.load("JOB-1").state is TaskState.READY_FOR_PUBLISH
-    assert not artifacts.exists("JOB-1", "publish_intent.json")
 
 
 def test_publish_requires_exact_confirmation_before_calling_remote(tmp_path: Path) -> None:

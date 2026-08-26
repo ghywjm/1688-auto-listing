@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import UTC, datetime, timedelta
-from threading import Lock
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
+
 import httpx
 from pydantic import SecretStr
 
-from auto_listing.application.ports import ShopCredentialRepositoryPort
 from auto_listing.domain.errors import AutoListingError
 from auto_listing.domain.shop_credential import ShopCredential
+from auto_listing.storage.shop_credential_repository import (
+    ShopCredentialNotFoundError,
+    ShopCredentialRepository,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -35,77 +42,32 @@ class ShopCredentialManager:
 
     def __init__(
         self,
-        repository: ShopCredentialRepositoryPort,
+        repository: ShopCredentialRepository,
         http_client: httpx.Client,
     ) -> None:
         """初始化凭证管理器。"""
         self.repository = repository
         self.http_client = http_client
         self._refresh_threshold = timedelta(hours=2)  # 提前2小时刷新
-        self._refresh_locks: dict[str, Lock] = {}
-        self._refresh_locks_guard = Lock()
 
     def get_valid_token(self, shop_id: str) -> str:
         """获取有效的access_token，如果即将过期则自动刷新。"""
-        credential, _ = self._refresh_if_needed(shop_id)
+        credential = self.repository.load(shop_id)
+
+        if not credential.is_active:
+            raise TokenRefreshError(f"店铺 {shop_id} 已被禁用")
+
+        # 检查是否需要刷新
+        now = datetime.utcnow()
+        if credential.access_token_expires_at - now < self._refresh_threshold:
+            logger.info(f"Token即将过期，自动刷新: {shop_id}")
+            credential = self._refresh_token(credential)
 
         return credential.access_token.get_secret_value()
 
     def get_credential(self, shop_id: str) -> ShopCredential:
         """获取店铺凭证对象。"""
         return self.repository.load(shop_id)
-
-    def import_refresh_token(
-        self,
-        *,
-        shop_id: str,
-        shop_name: str,
-        app_key: str,
-        app_secret: str,
-        refresh_token: str,
-    ) -> ShopCredential:
-        """验证长效令牌并将 1688 返回的完整凭证持久化。"""
-        normalized_shop_id = shop_id.strip()
-        normalized_shop_name = shop_name.strip()
-        if not normalized_shop_id or not normalized_shop_name:
-            raise TokenRefreshError("店铺ID和名称不能为空")
-        normalized_app_key = app_key.strip()
-        if not normalized_app_key or not app_secret.strip():
-            raise TokenRefreshError("1688 App Key/App Secret 不能为空")
-        normalized_refresh_token = self._validated_refresh_token(refresh_token)
-        url = (
-            "https://gw.open.1688.com/openapi/http/1/"
-            f"system.oauth2/getToken/{normalized_app_key}"
-        )
-        data = {
-            "grant_type": "refresh_token",
-            "client_id": normalized_app_key,
-            "client_secret": app_secret,
-            "refresh_token": normalized_refresh_token,
-        }
-        try:
-            response = self.http_client.post(url, data=data, timeout=10.0)
-            response.raise_for_status()
-            result = response.json()
-        except httpx.HTTPError as exc:
-            raise TokenRefreshError(f"长效令牌验证网络失败: {exc}") from exc
-        if not isinstance(result, dict) or not result.get("access_token"):
-            detail = result if isinstance(result, dict) else {}
-            raise TokenRefreshError(
-                f"长效令牌验证失败: {detail.get('errorCode', 'unknown')} - "
-                f"{detail.get('errorMessage', 'No error message')}"
-            )
-        oauth_response = dict(result)
-        oauth_response.setdefault("refresh_token", normalized_refresh_token)
-        if not oauth_response.get("memberId"):
-            raise TokenRefreshError("1688 换取 Token 响应缺少 memberId")
-        return self.add_shop(
-            shop_id=normalized_shop_id,
-            shop_name=normalized_shop_name,
-            app_key=normalized_app_key,
-            app_secret=app_secret,
-            oauth_response=oauth_response,
-        )
 
     def list_shops(self, active_only: bool = True) -> list[ShopCredential]:
         """列出所有店铺凭证。"""
@@ -131,21 +93,27 @@ class ShopCredentialManager:
         Returns:
             保存后的店铺凭证
         """
-        normalized_shop_id = shop_id.strip()
-        normalized_shop_name = shop_name.strip()
-        if not normalized_shop_id or not normalized_shop_name:
-            raise TokenRefreshError("店铺ID和名称不能为空")
-        access_token, refresh_token, expires_in, member_id = self._oauth_fields(
-            oauth_response
-        )
-        refresh_expires_at = self._parse_refresh_expiry(
-            oauth_response.get("refresh_token_timeout")
-        )
+        # 解析OAuth响应
+        access_token = oauth_response["access_token"]
+        refresh_token = oauth_response["refresh_token"]
+        expires_in = int(oauth_response["expires_in"])  # 秒
+        member_id = oauth_response["memberId"]
+
+        # 解析refresh_token过期时间
+        refresh_token_timeout = oauth_response.get("refresh_token_timeout", "")
+        if refresh_token_timeout:
+            # 格式: "20260820120000+0800"
+            refresh_expires_at = datetime.strptime(
+                refresh_token_timeout[:14], "%Y%m%d%H%M%S"
+            )
+        else:
+            # 默认6个月
+            refresh_expires_at = datetime.utcnow() + timedelta(days=180)
 
         now = datetime.utcnow()
         credential = ShopCredential(
-            shop_id=normalized_shop_id,
-            shop_name=normalized_shop_name,
+            shop_id=shop_id,
+            shop_name=shop_name,
             member_id=member_id,
             app_key=app_key,
             app_secret=SecretStr(app_secret),
@@ -159,9 +127,8 @@ class ShopCredentialManager:
             last_refresh_at=None,
         )
 
-        with self._refresh_lock(normalized_shop_id):
-            self.repository.save(credential)
-        logger.info(f"成功添加店铺凭证: {normalized_shop_id} ({normalized_shop_name})")
+        self.repository.save(credential)
+        logger.info(f"成功添加店铺凭证: {shop_id} ({shop_name})")
         return credential
 
     def update_shop(
@@ -170,19 +137,29 @@ class ShopCredentialManager:
         oauth_response: dict,
     ) -> ShopCredential:
         """更新店铺凭证（用于手动更换refresh_token）。"""
-        access_token, refresh_token, expires_in, _ = self._oauth_fields(oauth_response)
-        refresh_expires_at = self._parse_refresh_expiry(
-            oauth_response.get("refresh_token_timeout")
-        )
-        with self._refresh_lock(shop_id):
-            credential = self.repository.load(shop_id)
-            now = datetime.utcnow()
-            credential.access_token = SecretStr(access_token)
-            credential.refresh_token = SecretStr(refresh_token)
-            credential.access_token_expires_at = now + timedelta(seconds=expires_in)
-            credential.refresh_token_expires_at = refresh_expires_at
-            credential.updated_at = now
-            self.repository.save(credential)
+        credential = self.repository.load(shop_id)
+
+        # 更新token信息
+        access_token = oauth_response["access_token"]
+        refresh_token = oauth_response["refresh_token"]
+        expires_in = int(oauth_response["expires_in"])
+
+        refresh_token_timeout = oauth_response.get("refresh_token_timeout", "")
+        if refresh_token_timeout:
+            refresh_expires_at = datetime.strptime(
+                refresh_token_timeout[:14], "%Y%m%d%H%M%S"
+            )
+        else:
+            refresh_expires_at = datetime.utcnow() + timedelta(days=180)
+
+        now = datetime.utcnow()
+        credential.access_token = SecretStr(access_token)
+        credential.refresh_token = SecretStr(refresh_token)
+        credential.access_token_expires_at = now + timedelta(seconds=expires_in)
+        credential.refresh_token_expires_at = refresh_expires_at
+        credential.updated_at = now
+
+        self.repository.save(credential)
         logger.info(f"成功更新店铺凭证: {shop_id}")
         return credential
 
@@ -199,9 +176,8 @@ class ShopCredentialManager:
 
     def refresh_shop_token(self, shop_id: str) -> ShopCredential:
         """手动刷新指定店铺的token。"""
-        with self._refresh_lock(shop_id):
-            credential = self.repository.load(shop_id)
-            return self._refresh_token(credential)
+        credential = self.repository.load(shop_id)
+        return self._refresh_token(credential)
 
     def refresh_all_shops(self) -> dict[str, str]:
         """批量刷新所有需要刷新的店铺token。
@@ -221,70 +197,14 @@ class ShopCredentialManager:
                 continue
 
             try:
-                _, refreshed = self._refresh_if_needed(shop_id)
-                results[shop_id] = "success" if refreshed else "skipped"
+                self._refresh_token(credential)
+                results[shop_id] = "success"
             except Exception as e:
                 error_msg = f"error: {e}"
                 results[shop_id] = error_msg
                 logger.error(f"店铺 {shop_id} token刷新失败: {e}")
 
         return results
-
-    def _refresh_lock(self, shop_id: str) -> Lock:
-        """返回指定店铺的进程内刷新互斥锁。"""
-        with self._refresh_locks_guard:
-            return self._refresh_locks.setdefault(shop_id, Lock())
-
-    def _refresh_if_needed(self, shop_id: str) -> tuple[ShopCredential, bool]:
-        """锁内重读凭证，仅在 Token 仍将过期时刷新。"""
-        with self._refresh_lock(shop_id):
-            credential = self.repository.load(shop_id)
-            if not credential.is_active:
-                raise TokenRefreshError(f"店铺 {shop_id} 已被禁用")
-            now = datetime.utcnow()
-            if credential.access_token_expires_at - now >= self._refresh_threshold:
-                return credential, False
-            logger.info(f"Token即将过期，自动刷新: {shop_id}")
-            return self._refresh_token(credential), True
-
-    @staticmethod
-    def _validated_refresh_token(value: object) -> str:
-        """返回真实长效令牌，统一拒绝空值和历史占位符。"""
-        token = value.strip() if isinstance(value, str) else ""
-        if not token:
-            raise TokenRefreshError("长效令牌不能为空")
-        if token == "PLACEHOLDER_REFRESH_TOKEN":
-            raise TokenRefreshError("占位长效令牌不可用，请导入真实 refresh_token")
-        return token
-
-    def _oauth_fields(
-        self,
-        oauth_response: dict,
-    ) -> tuple[str, str, int, str]:
-        """验证 OAuth 响应必需字段并返回规范值。"""
-        try:
-            access_token = str(oauth_response["access_token"]).strip()
-            refresh_token = self._validated_refresh_token(
-                oauth_response["refresh_token"]
-            )
-            expires_in = int(oauth_response["expires_in"])
-            member_id = str(oauth_response["memberId"]).strip()
-        except (KeyError, TypeError, ValueError) as exc:
-            raise TokenRefreshError(f"1688 OAuth 响应不完整: {exc}") from exc
-        if not access_token or not member_id or expires_in <= 0:
-            raise TokenRefreshError("1688 OAuth 响应包含空值或无效过期时间")
-        return access_token, refresh_token, expires_in, member_id
-
-    @staticmethod
-    def _parse_refresh_expiry(value: object) -> datetime:
-        """将 1688 带时区的长效令牌过期时间转为无时区 UTC。"""
-        if value in (None, ""):
-            return datetime.utcnow() + timedelta(days=180)
-        try:
-            parsed = datetime.strptime(str(value), "%Y%m%d%H%M%S%z")
-        except ValueError as exc:
-            raise TokenRefreshError(f"长效令牌过期时间不合法: {value}") from exc
-        return parsed.astimezone(UTC).replace(tzinfo=None)
 
     def _refresh_token(self, credential: ShopCredential) -> ShopCredential:
         """调用1688 OAuth API刷新access_token，连接级错误自动重试。
@@ -355,15 +275,13 @@ class ShopCredentialManager:
         # refresh_token可能会更新
         new_refresh_token = result.get("refresh_token")
         if new_refresh_token:
-            credential.refresh_token = SecretStr(
-                self._validated_refresh_token(new_refresh_token)
-            )
+            credential.refresh_token = SecretStr(new_refresh_token)
 
             # 更新refresh_token过期时间
             refresh_token_timeout = result.get("refresh_token_timeout", "")
             if refresh_token_timeout:
-                credential.refresh_token_expires_at = self._parse_refresh_expiry(
-                    refresh_token_timeout
+                credential.refresh_token_expires_at = datetime.strptime(
+                    refresh_token_timeout[:14], "%Y%m%d%H%M%S"
                 )
 
         now = datetime.utcnow()
@@ -375,3 +293,20 @@ class ShopCredentialManager:
         self.repository.save(credential)
         logger.info(f"Token刷新成功: {credential.shop_id}")
         return credential
+
+
+def build_shop_credential_manager(
+    database_path: Path,
+    http_client: httpx.Client,
+) -> ShopCredentialManager:
+    """构建店铺凭证管理器。
+
+    Args:
+        database_path: SQLite数据库文件路径
+        http_client: HTTP客户端
+
+    Returns:
+        店铺凭证管理器实例
+    """
+    repository = ShopCredentialRepository(database_path)
+    return ShopCredentialManager(repository, http_client)

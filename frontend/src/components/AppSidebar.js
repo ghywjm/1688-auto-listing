@@ -27,10 +27,6 @@ const AppSidebar = {
                 :aria-current="active==='operations-config' ? 'page' : null" @click="go('/operations')">
           <el-icon><Setting /></el-icon> 运营配置
         </button>
-        <button type="button" class="sidebar-nav-item sidebar-button" :class="{active: active==='shops'}"
-                :aria-current="active==='shops' ? 'page' : null" @click="go('/shops')">
-          <el-icon><Shop /></el-icon> 店铺管理
-        </button>
       </nav>
       <div class="sidebar-foot">第一版生产控制台</div>
     </aside>

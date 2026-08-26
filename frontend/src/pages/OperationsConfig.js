@@ -17,7 +17,6 @@ function createOperationsConfigApp() {
 
       // 物流配置表格数据
       const logisticsData = ref([]);
-      const shops = ref([]);
 
       // 数量报价表格数据
       const pricingData = ref([]);
@@ -32,15 +31,6 @@ function createOperationsConfigApp() {
           ElementPlus.ElMessage.error(`加载配置失败: ${error.message}`);
         } finally {
           loading.value = false;
-        }
-      }
-
-      async function loadShops() {
-        try {
-          const result = await window.API.listShops({ activeOnly: false });
-          shops.value = result.shops || [];
-        } catch (error) {
-          ElementPlus.ElMessage.error(`加载店铺失败: ${error.message}`);
         }
       }
 
@@ -68,7 +58,6 @@ function createOperationsConfigApp() {
       // 添加新物流配置行
       function addLogistics() {
         logisticsData.value.push({
-          shop_id: '*',
           style_code: '',
           freight_template_name: '',
         });
@@ -110,10 +99,6 @@ function createOperationsConfigApp() {
         const seen = new Set();
         for (let i = 0; i < logisticsData.value.length; i++) {
           const row = logisticsData.value[i];
-          if (!row.shop_id || !row.shop_id.trim()) {
-            ElementPlus.ElMessage.error(`物流配置第 ${i + 1} 行：适用店铺不能为空`);
-            return false;
-          }
           if (!row.style_code || !row.style_code.trim()) {
             ElementPlus.ElMessage.error(`物流配置第 ${i + 1} 行：款式编码不能为空`);
             return false;
@@ -122,12 +107,12 @@ function createOperationsConfigApp() {
             ElementPlus.ElMessage.error(`物流配置第 ${i + 1} 行：运费模板名称不能为空`);
             return false;
           }
-          const key = `${row.shop_id.trim()}::${row.style_code.trim()}`;
-          if (seen.has(key)) {
-            ElementPlus.ElMessage.error(`物流配置第 ${i + 1} 行：同一店铺的款式编码重复`);
+          const styleCode = row.style_code.trim();
+          if (seen.has(styleCode)) {
+            ElementPlus.ElMessage.error(`物流配置第 ${i + 1} 行：款式编码重复`);
             return false;
           }
-          seen.add(key);
+          seen.add(styleCode);
         }
         return true;
       }
@@ -165,10 +150,7 @@ function createOperationsConfigApp() {
 
       function applyConfig(config) {
         trackingChanges.value = false;
-        logisticsData.value = (config.logistics_profiles || []).map(row => ({
-          ...row,
-          shop_id: row.shop_id || '*',
-        }));
+        logisticsData.value = (config.logistics_profiles || []).map(row => ({ ...row }));
         pricingData.value = (config.pricing_rules || []).map(row => ({ ...row }));
         dirty.value = false;
         Vue.nextTick(() => { trackingChanges.value = true; });
@@ -176,7 +158,6 @@ function createOperationsConfigApp() {
 
       function normalizedLogistics() {
         return logisticsData.value.map(row => ({
-          shop_id: row.shop_id.trim(),
           style_code: row.style_code.trim(),
           freight_template_name: row.freight_template_name.trim(),
         }));
@@ -248,7 +229,6 @@ function createOperationsConfigApp() {
       onMounted(() => {
         window.addEventListener('beforeunload', handleBeforeUnload);
         loadConfig();
-        loadShops();
       });
       onBeforeUnmount(() => window.removeEventListener('beforeunload', handleBeforeUnload));
 
@@ -259,7 +239,6 @@ function createOperationsConfigApp() {
         downloading,
         importInput,
         dirty,
-        shops,
         logisticsData,
         pricingData,
         addLogistics,
@@ -305,18 +284,6 @@ function createOperationsConfigApp() {
               </template>
 
               <el-table :data="logisticsData" border>
-                <el-table-column label="适用店铺" min-width="220">
-                  <template #default="{row}">
-                    <el-select v-model="row.shop_id" placeholder="选择店铺" style="width:100%">
-                      <el-option label="全部店铺（通配）" value="*" />
-                      <el-option
-                        v-for="shop in shops"
-                        :key="shop.shop_id"
-                        :label="shop.shop_name + ' (' + shop.shop_id + ')'"
-                        :value="shop.shop_id" />
-                    </el-select>
-                  </template>
-                </el-table-column>
                 <el-table-column label="款式编码" min-width="200">
                   <template #default="{row}">
                     <el-input v-model="row.style_code" placeholder="例如 贝雷帽" />

@@ -181,10 +181,7 @@ def test_v2_task_api_creates_reads_and_lists_events(tmp_path: Path) -> None:
     """v2 接口只暴露结构化任务，不依赖旧目录任务模型。"""
     client = _client(tmp_path)
 
-    created = client.post(
-        "/api/v2/tasks",
-        json={"task_id": "TASK-1", "shop_id": "shop-a"},
-    )
+    created = client.post("/api/v2/tasks", json={"task_id": "TASK-1"})
     loaded = client.get("/api/v2/tasks/TASK-1")
     events = client.get("/api/v2/tasks/TASK-1/events")
 
@@ -193,7 +190,6 @@ def test_v2_task_api_creates_reads_and_lists_events(tmp_path: Path) -> None:
     assert created.json()["auto_publish"] is True
     assert created.json()["retention_until"] is not None
     assert loaded.json()["task_id"] == "TASK-1"
-    assert loaded.json()["shop_id"] == "shop-a"
     assert loaded.json()["product_url"] is None
     assert loaded.json()["automation_failure_count"] == 0
     assert loaded.json()["automation_halted"] is False

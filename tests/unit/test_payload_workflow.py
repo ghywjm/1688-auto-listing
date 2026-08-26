@@ -55,14 +55,10 @@ class FakeDraftReader:
         )
 
 
-def _draft_ready_repository(
-    tmp_path: Path,
-    *,
-    shop_id: str | None = None,
-) -> SQLiteTaskRepository:
+def _draft_ready_repository(tmp_path: Path) -> SQLiteTaskRepository:
     """创建并推进到草稿就绪的新任务仓储。"""
     repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
-    task = repository.create("JOB-1", shop_id=shop_id)
+    task = repository.create("JOB-1")
     for state in (
         TaskState.CONTEXT_READY,
         TaskState.WORKFLOWS_RUNNING,
@@ -509,55 +505,6 @@ def _minimal_normalized_schema(artifacts: ArtifactStore, job_id: str) -> None:
             "schema_hash": "a" * 64,
         },
     )
-
-
-class _AlbumClientResolver:
-    """按任务返回相册客户端的测试解析器。"""
-
-    def __init__(self, client: FakeAlbumClient) -> None:
-        """保存测试客户端并记录请求。"""
-        self.client = client
-        self.requested: list[str] = []
-
-    def for_task(self, task_id: str) -> FakeAlbumClient:
-        """返回任务绑定的相册客户端。"""
-        self.requested.append(task_id)
-        return self.client
-
-
-def test_prepare_resolves_album_client_from_bound_task(tmp_path: Path) -> None:
-    """相册上传和最终 Schema 必须使用任务店铺客户端。"""
-    tasks = _draft_ready_repository(tmp_path, shop_id="shop-a")
-    artifacts = ArtifactStore(tmp_path)
-    _minimal_normalized_schema(artifacts, "JOB-1")
-    http_client = httpx.Client(
-        transport=httpx.MockTransport(
-            lambda _: httpx.Response(
-                200,
-                content=b"image",
-                headers={"content-type": "image/jpeg"},
-            )
-        )
-    )
-    dynamic_client = FakeAlbumClient()
-    resolver = _AlbumClientResolver(dynamic_client)
-    workflow = PayloadWorkflow(
-        tasks,
-        FakeDraftReader(),
-        artifacts,
-        UploadStore(tmp_path),
-        UploadEventStore(tmp_path),
-        AlibabaListingMapper(),
-        lambda: TemporaryImageWorkspace(http_client, base_directory=tmp_path),
-        None,
-        http_client,
-        "自动上架",
-        client_resolver=resolver,
-    )
-
-    workflow.prepare("JOB-1")
-
-    assert resolver.requested == ["JOB-1"]
 
 
 def test_prepare_uploads_video_by_url_and_submits_video_id(tmp_path: Path) -> None:
