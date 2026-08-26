@@ -619,7 +619,7 @@ def test_prepare_raises_pending_without_blocking_when_video_is_transcoding(
 def test_prepare_uploads_local_video_using_input_resolver(tmp_path: Path) -> None:
     """草稿配置本地相对路径时必须经 InputDirectoryResolver 校验后再上传。"""
     input_root = tmp_path / "inputs"
-    video_path = input_root / "videos" / "main.mp4"
+    video_path = input_root / "JOB-1" / "videos" / "main.mp4"
     video_path.parent.mkdir(parents=True)
     video_path.write_bytes(b"video-bytes")
 

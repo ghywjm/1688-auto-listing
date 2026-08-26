@@ -474,7 +474,9 @@ class PayloadWorkflow:
                 if self.input_resolver is None:
                     raise PayloadValidationError(["本地视频输入根目录尚未配置"])
                 assert video_local_path is not None
-                path = self.input_resolver.resolve_file(video_local_path)
+                path = self.input_resolver.resolve_file(
+                    str(Path(job_id) / video_local_path)
+                )
                 file_data, _ = read_local_video(path)
                 video_id = upload_video(path.name, file_data=file_data)
 
