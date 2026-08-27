@@ -414,6 +414,22 @@ def test_refresh_title_persists_normalized_result_and_resumes(tmp_path: Path) ->
     assert bailian.retrieve_calls == ["resp-1"]
 
 
+def test_refresh_title_keeps_empty_completed_result_for_manual_completion(tmp_path: Path) -> None:
+    """远程标题完成但无可用内容时应留下空规范化结果而非丢失其它结果。"""
+    workflow, bailian, _ = _workflow(tmp_path)
+    workflow.submit_title("JOB-1", _title_input())
+    bailian.result = RemoteRunResult(
+        remote_id="resp-1",
+        status=RemoteRunStatus.COMPLETED,
+        raw_response={"id": "resp-1", "status": "completed", "output": []},
+    )
+
+    result = workflow.refresh_title("JOB-1")
+
+    assert result.status is RemoteRunStatus.COMPLETED
+    assert workflow.artifact_store.read_json("JOB-1", "title/normalized.json")["candidates"] == []
+
+
 def test_refresh_title_redacts_data_urls_from_remote_evidence(tmp_path: Path) -> None:
     """刷新响应与状态快照中的平台回显不得持久化 Base64 图片。"""
     workflow, bailian, _ = _workflow(tmp_path)

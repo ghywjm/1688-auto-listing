@@ -16,6 +16,8 @@ def test_task_detail_uses_v2_workflow_summaries_and_assemble_action() -> None:
     assert "remaining_attempts" in source
     assert "API.assembleDraft" in source
     assert "API.submitAttributesFromDirectory" in source
+    assert "API.updatePartialDraft" in source
+    assert "保存并组装草稿" in source
 
 
 def test_task_detail_preserves_last_successful_data_on_refresh_error() -> None:

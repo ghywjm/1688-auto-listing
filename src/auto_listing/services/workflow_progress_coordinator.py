@@ -13,6 +13,7 @@ from auto_listing.domain.directory_workflows import (
 )
 from auto_listing.domain.errors import (
     AssetPendingError,
+    DraftValidationError,
     PublishRejectedError,
     PublishUnknownError,
 )
@@ -242,6 +243,9 @@ class WorkflowProgressCoordinator:
             self.draft_assembly.assemble(task_id, operations_profile_id=None)
             logger.info("任务 %s 草稿组装完成", task_id)
             self._reset_auto_advance_failures(task_id)
+        except DraftValidationError as exc:
+            logger.info("任务 %s 需要人工补全草稿: %s", task_id, exc)
+            self._halt_for_manual_recovery(task_id, str(exc))
         except Exception:
             logger.exception("任务 %s 自动组装草稿失败", task_id)
             self._record_auto_advance_failure(task_id, failures)
@@ -298,6 +302,21 @@ class WorkflowProgressCoordinator:
             )
         with self._locks_guard:
             self._auto_advance_failures[task_id] = next_failures
+
+    def _halt_for_manual_recovery(self, task_id: str, last_error: str) -> None:
+        """确定性草稿校验失败时立即转人工，不重复自动组装。"""
+        current = self.task_repository.load(task_id)
+        saved = self.task_repository.save(
+            current.model_copy(
+                update={
+                    "automation_halted": True,
+                    "last_error": last_error,
+                }
+            ),
+            expected_revision=current.revision,
+        )
+        with self._locks_guard:
+            self._auto_advance_failures[task_id] = saved.automation_failure_count
 
     def _auto_publish(self, task_id: str, task: object, failures: int) -> None:
         """在重试上限内触发自动发布，明确终态绝不重发。"""

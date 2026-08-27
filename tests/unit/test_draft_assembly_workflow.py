@@ -42,6 +42,19 @@ class FakeAttributeReader:
         return _result()
 
 
+class IncompleteAttributeReader(FakeAttributeReader):
+    """返回缺少一个必填普通属性的结果。"""
+
+    def load_result(self, job_id: str):
+        result = _result()
+        missing_name = next(
+            name for name, prop in result.cat_prop.items() if prop.required
+        )
+        return result.model_copy(
+            update={"cat_prop": {**result.cat_prop, missing_name: None}}
+        )
+
+
 class FakeAiReader:
     """模拟标题和图片规范化结果读取器。"""
 
@@ -171,6 +184,7 @@ def _workflow(
     tmp_path: Path,
     *,
     ai_reader: FakeAiReader | None = None,
+    attribute_reader: FakeAttributeReader | None = None,
 ):
     """创建包含真实仓储和可观察假依赖的汇合工作流。"""
     repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
@@ -182,7 +196,7 @@ def _workflow(
         repository,
         DraftStore(tmp_path),
         artifacts,
-        FakeAttributeReader(),
+        attribute_reader or FakeAttributeReader(),
         ai_reader or FakeAiReader(),
         schema,
         tmp_path / "operations.xlsx",
@@ -235,6 +249,58 @@ def test_missing_branch_stays_workflows_running_and_records_error(tmp_path: Path
     assert task.state is TaskState.WORKFLOWS_RUNNING
     assert "标题" in (task.last_error or "")
     assert schema.calls == []
+
+
+def test_incomplete_attribute_result_is_saved_as_editable_partial_draft(
+    tmp_path: Path,
+) -> None:
+    """属性不完整时也应保存已生成内容，供运营在详情页补全。"""
+    workflow, repository, _, _, _ = _workflow(
+        tmp_path,
+        attribute_reader=IncompleteAttributeReader(),
+    )
+
+    with pytest.raises(DraftValidationError, match="必填普通属性"):
+        workflow.assemble("TASK-1")
+
+    draft = DraftStore(tmp_path).load("TASK-1")
+    missing_name = next(name for name, item in draft.attributes.items() if item.value is None)
+    assert draft.confirmed is False
+    assert draft.selected_title == "1688 新标题"
+    assert draft.attributes[missing_name].text is None
+    assert repository.load("TASK-1").state is TaskState.RESULTS_READY
+
+
+def test_manual_partial_draft_values_are_used_on_resume(tmp_path: Path) -> None:
+    """运营补全部分草稿后，重新组装应使用修改后的值并进入就绪。"""
+    workflow, repository, _, _, _ = _workflow(
+        tmp_path,
+        attribute_reader=IncompleteAttributeReader(),
+    )
+
+    with pytest.raises(DraftValidationError):
+        workflow.assemble("TASK-1")
+    store = DraftStore(tmp_path)
+    partial = store.load("TASK-1")
+    missing_name = next(name for name, item in partial.attributes.items() if item.value is None)
+    updated = partial.model_copy(
+        update={
+            "selected_title": "人工标题",
+            "attributes": {
+                **partial.attributes,
+                missing_name: partial.attributes[missing_name].model_copy(
+                    update={"text": "人工补全", "value": None}
+                ),
+            },
+        }
+    )
+    store.save(updated, expected_revision=partial.revision)
+
+    draft = workflow.assemble("TASK-1")
+
+    assert draft.selected_title == "人工标题"
+    assert draft.attributes[missing_name].text == "人工补全"
+    assert repository.load("TASK-1").state is TaskState.DRAFT_READY
 
 
 def test_completed_assembly_is_idempotent_and_keeps_locked_profile(tmp_path: Path) -> None:

@@ -158,6 +158,17 @@ const API = {
     });
   },
 
+  // 保存结果汇合阶段的部分草稿人工修改
+  updatePartialDraft(taskId, expectedRevision, selectedTitle, attributes) {
+    return apiRequest('PATCH', `/api/v2/tasks/${encodeURIComponent(taskId)}/draft`, {
+      body: {
+        expected_revision: expectedRevision,
+        selected_title: selectedTitle,
+        attributes,
+      },
+    });
+  },
+
   // ========== 视频管理 ==========
 
   // 设置任务视频

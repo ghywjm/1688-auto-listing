@@ -175,6 +175,35 @@ def test_matches_properties_by_schema_name_and_keeps_custom_sale_values() -> Non
     assert draft.skus[0].sale_values["p-1234"] == "超萌Puppy 3159（1支装）"
 
 
+def test_assembly_uses_manual_values_from_partial_draft() -> None:
+    """重新组装时应优先使用运营在部分草稿中修改的标题和属性。"""
+    original = _assemble()
+    manual = original.model_copy(
+        update={
+            "selected_title": "人工修正标题",
+            "attributes": {
+                **original.attributes,
+                "p-446": original.attributes["p-446"].model_copy(
+                    update={"text": "人工尺寸", "value": None}
+                ),
+            },
+        }
+    )
+
+    rebuilt = assemble_attribute_result_v2(
+        _result(),
+        _schema(_result()),
+        TitleResult(raw_text="标题", candidates=["自动标题"]),
+        _images(),
+        _profile(),
+        job_id="TASK-1",
+        existing_draft=manual,
+    )
+
+    assert rebuilt.selected_title == "人工修正标题"
+    assert rebuilt.attributes["p-446"].text == "人工尺寸"
+
+
 def test_ignores_attribute_name_missing_from_live_schema() -> None:
     """属性结果包含最新 Schema 未定义的 name 时应静默跳过，不阻断组装。"""
     result = _result()

@@ -29,7 +29,7 @@ from auto_listing.domain.errors import (
     SchemaStructureError,
     WorkflowInputError,
 )
-from auto_listing.domain.draft import IntelligentDetailPage, ProductDraft
+from auto_listing.domain.draft import DraftValidationIssue, IntelligentDetailPage, ProductDraft
 from auto_listing.domain.payload import PayloadValidationIssue, PublishPayload
 from auto_listing.domain.task import (
     ListingTask,
@@ -39,6 +39,7 @@ from auto_listing.domain.task import (
 )
 from auto_listing.domain.workflow_attempts import WorkflowBranch
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
+from auto_listing.orchestration.draft_assembly_workflow import DRAFT_ISSUES_PATH
 from auto_listing.application.contracts import AttributeWorkflowInputV1
 from auto_listing.services.task_cleanup_service import (
     TaskCleanupReport,
@@ -50,7 +51,9 @@ from auto_listing.services.workflow_progress_service import (
     WorkflowProgressReport,
     WorkflowProgressService,
 )
+from auto_listing.services.partial_draft_service import apply_partial_draft_edits
 from auto_listing.storage.artifact_store import ArtifactStore
+from auto_listing.storage.draft_store import DraftStore
 
 DELETE_CONFIRMATION = "DELETE_EXPIRED_TASKS"
 
@@ -237,6 +240,7 @@ class TaskWithDraft(BaseModel):
     automation_halted: bool
     workflows: dict[str, "WorkflowExecutionSummary"]
     draft: ProductDraft | None = None
+    draft_issues: list[DraftValidationIssue] = Field(default_factory=list)
 
 
 class WorkflowExecutionSummary(BaseModel):
@@ -326,6 +330,14 @@ class AssembleDraftRequest(BaseModel):
     """允许多款式任务显式选择运营 profile。"""
 
     operations_profile_id: str | None = Field(default=None, min_length=1)
+
+
+class UpdatePartialDraftRequest(BaseModel):
+    """声明结果汇合阶段人工修改部分草稿所需的内容。"""
+
+    expected_revision: int = Field(ge=0)
+    selected_title: str = ""
+    attributes: dict[str, str] = Field(default_factory=dict)
 
 
 def _task_repository(request: Request) -> TaskRepository:
@@ -614,6 +626,7 @@ def create_task_v2_router() -> APIRouter:
 
         # 尝试加载 draft 数据
         draft = None
+        draft_issues: list[DraftValidationIssue] = []
         try:
             from auto_listing.storage.draft_store import DraftStore
 
@@ -623,6 +636,11 @@ def create_task_v2_router() -> APIRouter:
                 output_dir = Path(settings.resolved_output_dir)
                 draft_store = DraftStore(output_dir)
                 draft = draft_store.load(task_id)
+                issues_store = ArtifactStore(output_dir)
+                if issues_store.exists(task_id, DRAFT_ISSUES_PATH):
+                    raw_issues = issues_store.read_json(task_id, DRAFT_ISSUES_PATH)
+                    if isinstance(raw_issues, list):
+                        draft_issues = [DraftValidationIssue.model_validate(item) for item in raw_issues]
         except (DraftNotFoundError, FileNotFoundError, AttributeError):
             # draft 不存在是正常的（任务可能还在早期阶段）
             pass
@@ -644,6 +662,7 @@ def create_task_v2_router() -> APIRouter:
             automation_halted=task.automation_halted,
             workflows=_workflow_summaries(task.task_id, _execution_budget(request)),
             draft=draft,
+            draft_issues=draft_issues,
         )
 
     @router.post(
@@ -658,6 +677,46 @@ def create_task_v2_router() -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except RevisionConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.patch("/tasks/{task_id}/draft", response_model=ProductDraft)
+    def update_partial_draft(
+        task_id: str,
+        value: UpdatePartialDraftRequest,
+        request: Request,
+    ) -> ProductDraft:
+        """保存结果汇合阶段标题和普通属性的人工修改。"""
+        task = _load_task(task_id, request)
+        if task.state is not TaskState.RESULTS_READY:
+            raise HTTPException(status_code=409, detail="只有结果汇合阶段可以编辑部分草稿")
+        settings = getattr(request.app.state, "settings", None)
+        output_dir = getattr(settings, "resolved_output_dir", None)
+        if output_dir is None:
+            raise HTTPException(status_code=503, detail="输出目录尚未配置")
+        try:
+            store = DraftStore(Path(output_dir))
+            draft = store.load(task_id)
+            if draft.confirmed:
+                raise HTTPException(status_code=409, detail="草稿已经确认，不能编辑")
+            if draft.revision != value.expected_revision:
+                raise RevisionConflictError(
+                    f"草稿 revision 已变化：期望 {value.expected_revision}，实际 {draft.revision}"
+                )
+            updated = apply_partial_draft_edits(
+                draft,
+                selected_title=value.selected_title,
+                attributes=value.attributes,
+            )
+            saved = store.save(updated, expected_revision=value.expected_revision)
+            ArtifactStore(Path(output_dir)).delete(task_id, DRAFT_ISSUES_PATH)
+            return saved
+        except HTTPException:
+            raise
+        except DraftNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RevisionConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.post("/tasks/{task_id}/stop", response_model=ListingTask)
     def stop_task(

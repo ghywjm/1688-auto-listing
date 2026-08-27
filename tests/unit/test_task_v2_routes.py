@@ -228,6 +228,46 @@ def test_v2_task_detail_returns_published_product_url(tmp_path: Path) -> None:
     assert response.json()["product_url"] == "https://detail.1688.com/offer/123456.html"
 
 
+def test_v2_partial_draft_route_saves_manual_title_and_attributes(tmp_path: Path) -> None:
+    """结果汇合阶段允许运营保存标题和属性人工修改。"""
+    from auto_listing.domain.draft import DraftAttribute, DraftCategory, create_product_draft
+
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    task = repository.create("TASK-EDIT")
+    for state in (TaskState.CONTEXT_READY, TaskState.WORKFLOWS_RUNNING, TaskState.RESULTS_READY):
+        task = repository.save(
+            task.model_copy(update={"state": state}),
+            expected_revision=task.revision,
+        )
+    DraftStore(tmp_path).create(
+        create_product_draft(
+            "TASK-EDIT",
+            DraftCategory(category_id=1, name="类目", scene="popular", schema_hash="a" * 64),
+            attributes={
+                "p-1": DraftAttribute(
+                    name="p-1", property_id=1, label="材质", ui_type="input",
+                    field_type="string", required=True,
+                )
+            },
+            confirmed=False,
+        )
+    )
+    client = TestClient(create_app(
+        task_repository=repository,
+        settings=SimpleNamespace(resolved_output_dir=tmp_path),
+    ))
+
+    response = client.patch(
+        "/api/v2/tasks/TASK-EDIT/draft",
+        json={"expected_revision": 0, "selected_title": "人工标题", "attributes": {"p-1": "棉"}},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["selected_title"] == "人工标题"
+    assert response.json()["attributes"]["p-1"]["text"] == "棉"
+    assert response.json()["revision"] == 1
+
+
 def test_v2_task_api_can_create_manual_publish_task(tmp_path: Path) -> None:
     """创建接口必须把按任务选择的手动发布策略持久化。"""
     client = _client(tmp_path)

@@ -32,6 +32,10 @@ function createTaskDetailApp() {
       const workflowAction = ref(null);
       const stopping = ref(false);
       const assembling = ref(false);
+      const partialEditing = ref(false);
+      const partialSaving = ref(false);
+      const partialTitle = ref('');
+      const partialAttributes = ref({});
       const preparingPayload = ref(false);
       const publishDialog = ref(false);
       const publishing = ref(false);
@@ -107,6 +111,15 @@ function createTaskDetailApp() {
         try {
           const taskData = await window.API.getTask(taskId);
           task.value = taskData;
+          if (!partialEditing.value && taskData.draft && !taskData.draft.confirmed) {
+            partialTitle.value = taskData.draft.selected_title || '';
+            partialAttributes.value = Object.fromEntries(
+              Object.entries(taskData.draft.attributes || {}).map(([name, item]) => [
+                name,
+                item.text || (item.value == null ? '' : String(item.value)),
+              ])
+            );
+          }
           error.value = null;
           if (['ASSET_PREPARING', 'READY_FOR_PUBLISH', 'PUBLISHING', 'PUBLISHED', 'PUBLISH_REJECTED', 'PUBLISH_UNKNOWN'].includes(taskData.state)) {
             await loadValidation();
@@ -229,6 +242,49 @@ function createTaskDetailApp() {
           ElementPlus.ElMessage.error(`草稿组装失败：${err.message}`);
         } finally {
           assembling.value = false;
+        }
+      }
+
+      function startPartialEdit() {
+        if (!task.value?.draft || task.value.draft.confirmed) return;
+        partialTitle.value = task.value.draft.selected_title || '';
+        partialAttributes.value = Object.fromEntries(
+          Object.entries(task.value.draft.attributes || {}).map(([name, item]) => [
+            name,
+            item.text || (item.value == null ? '' : String(item.value)),
+          ])
+        );
+        partialEditing.value = true;
+      }
+
+      function cancelPartialEdit() {
+        partialEditing.value = false;
+      }
+
+      async function savePartialDraft(andAssemble = false) {
+        if (!task.value?.draft || partialSaving.value) return;
+        partialSaving.value = true;
+        try {
+          await window.API.updatePartialDraft(
+            taskId,
+            task.value.draft.revision,
+            partialTitle.value,
+            partialAttributes.value,
+          );
+          partialEditing.value = false;
+          await loadTask();
+          if (andAssemble) {
+            await window.API.assembleDraft(taskId);
+            ElementPlus.ElMessage.success('草稿组装完成，运营配置已锁定');
+            await loadTask();
+          } else {
+            ElementPlus.ElMessage.success('草稿修改已保存');
+          }
+        } catch (err) {
+          ElementPlus.ElMessage.error(`保存草稿失败：${err.message || err}`);
+          await loadTask();
+        } finally {
+          partialSaving.value = false;
         }
       }
 
@@ -467,6 +523,10 @@ function createTaskDetailApp() {
         workflowAction,
         stopping,
         assembling,
+        partialEditing,
+        partialSaving,
+        partialTitle,
+        partialAttributes,
         preparingPayload,
         publishDialog,
         publishing,
@@ -476,6 +536,9 @@ function createTaskDetailApp() {
         publishResult,
         retryWorkflow,
         assembleDraft,
+        startPartialEdit,
+        cancelPartialEdit,
+        savePartialDraft,
         preparePayload,
         openPublishDialog,
         publishTask,
@@ -516,6 +579,19 @@ function createTaskDetailApp() {
                 </div>
               </div>
               <div style="display:flex;gap:10px">
+                <el-button v-if="task?.draft && !task.draft.confirmed && task.state === 'RESULTS_READY' && !partialEditing"
+                           @click="startPartialEdit">
+                  编辑部分草稿
+                </el-button>
+                <el-button v-if="partialEditing" @click="cancelPartialEdit" :disabled="partialSaving">
+                  取消修改
+                </el-button>
+                <el-button v-if="partialEditing" type="primary" @click="savePartialDraft(false)" :loading="partialSaving">
+                  保存修改
+                </el-button>
+                <el-button v-if="partialEditing" type="success" @click="savePartialDraft(true)" :loading="partialSaving">
+                  保存并组装草稿
+                </el-button>
                 <el-button v-if="canAssemble" type="primary" @click="assembleDraft" :loading="assembling">
                   组装草稿
                 </el-button>
@@ -635,13 +711,26 @@ function createTaskDetailApp() {
                 <template #header><strong>草稿内容</strong></template>
 
                 <div class="subhead">商品标题</div>
-                <div>{{ task.draft.selected_title || '尚未选择标题' }}</div>
+                <el-input v-if="partialEditing" v-model="partialTitle" placeholder="请输入商品标题" />
+                <div v-else>{{ task.draft.selected_title || '尚未选择标题' }}</div>
+
+                <el-alert v-if="task.draft_issues?.length" type="warning" :closable="false" style="margin-top:12px">
+                  <template #title>请补全以下字段后再组装草稿</template>
+                  <div v-for="issue in task.draft_issues" :key="issue.field + issue.message" style="margin-top:4px">
+                    {{ issue.message }}
+                  </div>
+                </el-alert>
 
                 <!-- 属性 -->
                 <div class="subhead">属性</div>
                 <el-table :data="attributes" size="small">
                   <el-table-column label="属性名" prop="name" width="200" />
-                  <el-table-column label="值" prop="displayValue" />
+                  <el-table-column label="值">
+                    <template #default="{row}">
+                      <el-input v-if="partialEditing" v-model="partialAttributes[row.name]" size="small" placeholder="请输入属性值" />
+                      <span v-else>{{ row.displayValue || '尚未填写' }}</span>
+                    </template>
+                  </el-table-column>
                   <el-table-column label="必填" width="80" align="center">
                     <template #default="{row}">
                       <el-tag v-if="row.required" type="danger" size="small" effect="plain">必填</el-tag>
