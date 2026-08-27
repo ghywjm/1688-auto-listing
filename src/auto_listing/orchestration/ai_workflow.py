@@ -302,8 +302,19 @@ class AiWorkflow:
 
             if result.status is RemoteRunStatus.COMPLETED:
                 print(f"[标题工作流] 解析输出结果: job_id={job_id}")
-                raw_text = extract_bailian_output_text(result.raw_response)
-                normalized = parse_title_candidates(raw_text)
+                raw_text = ""
+                try:
+                    raw_text = extract_bailian_output_text(result.raw_response)
+                    normalized = parse_title_candidates(raw_text)
+                except WorkflowOutputError as exc:
+                    # 远程任务已完成但没有可用标题时，保留空结果进入结果汇合，
+                    # 由运营在部分草稿中人工补全，而不是让页面丢失其它分支结果。
+                    normalized = TitleResult(raw_text=raw_text, candidates=[])
+                    self._write_artifact(
+                        job_id,
+                        "title/validation.json",
+                        {"code": "TITLE_REQUIRED", "field": "title", "message": str(exc)},
+                    )
                 self._write_artifact(
                     job_id,
                     "title/normalized.json",

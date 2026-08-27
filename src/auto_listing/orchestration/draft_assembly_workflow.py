@@ -16,6 +16,7 @@ from auto_listing.domain.attribute_workflows import AttributeWorkflowOutputV2
 from auto_listing.domain.draft import DraftPricingMode, DraftVideos, IntelligentDetailPage, ProductDraft
 from auto_listing.domain.errors import (
     DraftAlreadyExistsError,
+    DraftNotFoundError,
     DraftValidationError,
     InvalidStateTransitionError,
 )
@@ -23,6 +24,7 @@ from auto_listing.domain.operations import EffectiveOperationsProfile
 from auto_listing.domain.task import ListingTask, TaskState, transition_task_state
 from auto_listing.services.attribute_result_v2_assembler import (
     assemble_attribute_result_v2,
+    build_partial_attribute_result_v2,
     build_preflight_data_body,
 )
 from auto_listing.services.operations_workbook_service import OperationsProfileResolver
@@ -35,6 +37,7 @@ SCHEMA_BASE_RAW_PATH = "schema/base.raw.json"
 SCHEMA_BASE_NORMALIZED_PATH = "schema/base.normalized.json"
 SCHEMA_PREFLIGHT_RAW_PATH = "schema/preflight.raw.json"
 SCHEMA_PREFLIGHT_NORMALIZED_PATH = "schema/preflight.normalized.json"
+DRAFT_ISSUES_PATH = "draft/validation.v1.json"
 
 
 class AttributeResultReader(Protocol):
@@ -137,6 +140,7 @@ class DraftAssemblyWorkflow:
             task = self._advance(task, TaskState.CONTEXT_READY)
         if task.state is TaskState.CONTEXT_READY:
             task = self._advance(task, TaskState.WORKFLOWS_RUNNING)
+        partial_context = None
         try:
             attribute, title, images = self._load_branch_results(job_id)
             if task.state is TaskState.WORKFLOWS_RUNNING:
@@ -157,6 +161,7 @@ class DraftAssemblyWorkflow:
                 category_id=attribute.category_id,
                 scene=attribute.scene,
             )
+            partial_context = (attribute, title, images, schema)
             self._save_schema(
                 job_id,
                 SCHEMA_BASE_NORMALIZED_PATH,
@@ -169,6 +174,7 @@ class DraftAssemblyWorkflow:
             )
             videos = self._load_videos_config(job_id)
             intelligent_detail = self._load_intelligent_detail_config(job_id)
+            existing_draft = self._load_existing_draft(job_id)
             draft = assemble_attribute_result_v2(
                 attribute,
                 schema,
@@ -178,6 +184,7 @@ class DraftAssemblyWorkflow:
                 job_id=job_id,
                 videos=videos,
                 intelligent_detail=intelligent_detail,
+                existing_draft=existing_draft,
             )
             preflight_raw, preflight_schema = self._preflight(draft, raw_schema)
             # 数量报价模式下，先用规格报价形态再调一次预检，让 Schema 包含 SKU
@@ -208,6 +215,7 @@ class DraftAssemblyWorkflow:
                 job_id=job_id,
                 videos=videos,
                 intelligent_detail=intelligent_detail,
+                existing_draft=existing_draft,
             )
             # 第二次 preflight：用包含二级属性的 draft 揭示三级及更深的级联属性
             preflight_raw, preflight_schema = self._preflight(draft, preflight_raw)
@@ -221,17 +229,62 @@ class DraftAssemblyWorkflow:
                 job_id=job_id,
                 videos=videos,
                 intelligent_detail=intelligent_detail,
+                existing_draft=existing_draft,
             )
             saved = self._create_or_verify(final_draft)
+            self.artifact_repository.delete(job_id, DRAFT_ISSUES_PATH)
             self._advance(task, TaskState.DRAFT_READY)
             return saved
         except Exception as exc:
+            if isinstance(exc, DraftValidationError) and partial_context is not None:
+                self._save_partial_draft(job_id, *partial_context)
+                issues = list(exc.issues)
+                title_result = partial_context[1]
+                if not getattr(title_result, "candidates", []) and not any(
+                    str(issue) == "商品标题尚未填写" for issue in issues
+                ):
+                    issues.append("商品标题尚未填写")
+                self.artifact_repository.write_json(
+                    job_id,
+                    DRAFT_ISSUES_PATH,
+                    [
+                        issue.model_dump(mode="json")
+                        if hasattr(issue, "model_dump")
+                        else {"code": "VALIDATION", "field": "", "message": str(issue)}
+                        for issue in issues
+                    ],
+                )
             latest = self.task_repository.load(job_id)
             self.task_repository.save(
                 latest.model_copy(update={"last_error": str(exc)}),
                 expected_revision=latest.revision,
             )
             raise
+
+    def _save_partial_draft(
+        self,
+        job_id: str,
+        attribute: AttributeWorkflowOutputV2,
+        title: object,
+        images: object,
+        schema: object,
+    ) -> None:
+        """首次汇合校验失败时保存可编辑的部分草稿，不覆盖人工修改。"""
+        try:
+            self.draft_repository.load(job_id)
+            return
+        except DraftNotFoundError:
+            pass
+        partial = build_partial_attribute_result_v2(
+            attribute,
+            schema,
+            title,
+            images,
+            job_id=job_id,
+            videos=self._load_videos_config(job_id),
+            intelligent_detail=self._load_intelligent_detail_config(job_id),
+        )
+        self.draft_repository.create(partial)
 
     def _load_branch_results(self, job_id: str):
         """执行标题、图片和属性三路完成屏障。"""
@@ -450,10 +503,20 @@ class DraftAssemblyWorkflow:
             return self.draft_repository.create(draft)
         except DraftAlreadyExistsError:
             existing = self.draft_repository.load(draft.job_id)
+            if not existing.confirmed:
+                return self.draft_repository.save(draft, expected_revision=existing.revision)
             excluded = {"revision", "created_at", "updated_at"}
             if existing.model_dump(exclude=excluded) != draft.model_dump(exclude=excluded):
                 raise DraftValidationError(["既有草稿与当前 V2 汇合结果不一致"])
             return existing
+
+    def _load_existing_draft(self, job_id: str) -> ProductDraft | None:
+        """读取尚未确认的部分草稿，用于保留人工修正。"""
+        try:
+            draft = self.draft_repository.load(job_id)
+        except Exception:
+            return None
+        return draft if not draft.confirmed else None
 
     def _save_schema(self, job_id: str, path: str, value: object) -> None:
         """写入可恢复 Schema 快照。"""
@@ -461,10 +524,13 @@ class DraftAssemblyWorkflow:
 
     def _advance(self, task: ListingTask, target: TaskState) -> ListingTask:
         """执行一次合法状态迁移并清除旧错误。"""
+        updates = {
+            "state": transition_task_state(task.state, target),
+            "last_error": None,
+        }
+        if target is TaskState.DRAFT_READY:
+            updates.update({"automation_failure_count": 0, "automation_halted": False})
         updated = task.model_copy(
-            update={
-                "state": transition_task_state(task.state, target),
-                "last_error": None,
-            }
+            update=updates
         )
         return self.task_repository.save(updated, expected_revision=task.revision)

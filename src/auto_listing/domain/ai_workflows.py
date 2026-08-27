@@ -88,7 +88,7 @@ class TitleResult(BaseModel):
     """保存百炼原始文本及从中稳定提取出的标题候选。"""
 
     raw_text: str
-    candidates: list[str] = Field(min_length=1)
+    candidates: list[str] = Field(default_factory=list)
 
 
 class ImageWorkflowInput(BaseModel):

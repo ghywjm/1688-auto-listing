@@ -40,10 +40,11 @@ def assemble_attribute_result_v2(
     job_id: str,
     videos: DraftVideos | None = None,
     intelligent_detail: IntelligentDetailPage | None = None,
+    existing_draft: ProductDraft | None = None,
 ) -> ProductDraft:
     """严格校验四路事实并构造上传前草稿。"""
     _validate_context(attribute_result, schema)
-    attributes = _build_attributes(schema, attribute_result)
+    attributes = _build_attributes(schema, attribute_result, existing_draft)
     sale_properties = _build_sale_properties(schema, attribute_result)
     _validate_inventory(attribute_result)
     pricing = _build_pricing(attribute_result, operations_profile)
@@ -53,6 +54,15 @@ def assemble_attribute_result_v2(
     ]
     skus, sale_properties = _bind_sku_images(skus, sale_properties, image_groups)
     trade, logistics = _build_dynamic_values(attribute_result, operations_profile)
+    selected_title = (
+        existing_draft.selected_title.strip()
+        if existing_draft is not None and existing_draft.selected_title.strip()
+        else title_result.candidates[0]
+        if title_result.candidates
+        else ""
+    )
+    if not selected_title:
+        raise DraftValidationError(["商品标题尚未填写"])
     return create_product_draft(
         job_id,
         DraftCategory(
@@ -62,7 +72,7 @@ def assemble_attribute_result_v2(
             schema_hash=schema.schema_hash,
         ),
         title_candidates=title_result.candidates,
-        selected_title=title_result.candidates[0],
+        selected_title=selected_title,
         attributes=attributes,
         sale_properties=sale_properties,
         skus=skus,
@@ -80,6 +90,63 @@ def assemble_attribute_result_v2(
         customization=attribute_result.customization,
         operations_sha256=operations_profile.source_sha256,
         confirmed=True,
+    )
+
+
+def build_partial_attribute_result_v2(
+    attribute_result: AttributeWorkflowOutputV2,
+    schema: NormalizedSchema,
+    title_result: TitleResult,
+    image_groups: ImageGroups,
+    *,
+    job_id: str,
+    videos: DraftVideos | None = None,
+    intelligent_detail: IntelligentDetailPage | None = None,
+) -> ProductDraft:
+    """构造允许未完成字段的中间草稿，供详情页人工补全。"""
+    attributes: dict[str, DraftAttribute] = {}
+    for prop in schema.item_properties:
+        raw = attribute_result.cat_prop.get(prop.name)
+        text = raw.text.strip() if raw is not None else ""
+        value = raw.value if raw is not None else None
+        if raw is not None and value is None and text:
+            try:
+                value = _resolve_text(prop, text)
+            except DraftValidationError:
+                value = None
+        attributes[prop.name] = DraftAttribute(
+            name=prop.name,
+            property_id=prop.property_id,
+            label=prop.label,
+            ui_type=prop.ui_type,
+            field_type=prop.field_type,
+            required=prop.required,
+            options=prop.options,
+            customizable=prop.customizable,
+            rules=prop.rules,
+            value=value,
+            text=text or None,
+        )
+    return create_product_draft(
+        job_id,
+        DraftCategory(
+            category_id=attribute_result.category_id,
+            name=attribute_result.category_name,
+            scene=attribute_result.scene,
+            schema_hash=schema.schema_hash,
+        ),
+        title_candidates=title_result.candidates,
+        selected_title=title_result.candidates[0] if title_result.candidates else "",
+        attributes=attributes,
+        images=DraftImages(
+            image_urls_id=image_groups.image_urls_id,
+            main_images=image_groups.main_images,
+            detail_images=image_groups.detail_images,
+            sku_images=image_groups.sku_images,
+        ),
+        videos=videos or DraftVideos(),
+        intelligent_detail=intelligent_detail,
+        confirmed=False,
     )
 
 
@@ -150,6 +217,7 @@ def _validate_context(
 def _build_attributes(
     schema: NormalizedSchema,
     result: AttributeWorkflowOutputV2,
+    existing_draft: ProductDraft | None = None,
 ) -> dict[str, DraftAttribute]:
     """按 Schema name 解析全部普通属性。"""
     # schema drift: Bailian may output property IDs no longer in live schema — silently skip them
@@ -157,9 +225,22 @@ def _build_attributes(
     issues: list[str] = []
     for prop in schema.item_properties:
         raw = result.cat_prop.get(prop.name)
-        text = raw.text.strip() if raw is not None else ""
+        override = existing_draft.attributes.get(prop.name) if existing_draft else None
+        text = (
+            override.text.strip()
+            if override is not None and override.text
+            else raw.text.strip()
+            if raw is not None
+            else ""
+        )
         # 优先使用工作流返回的 value，如果没有则通过 text 反查
-        if raw is not None and raw.value is not None:
+        if override is not None and override.text:
+            try:
+                value = _resolve_text(prop, text)
+            except DraftValidationError as exc:
+                issues.extend(str(issue) for issue in exc.issues)
+                value = None
+        elif raw is not None and raw.value is not None:
             value = raw.value
         else:
             try:

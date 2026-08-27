@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from auto_listing.domain.ai_workflows import TitleWorkflowInput
+from auto_listing.domain.ai_workflows import TitleResult, TitleWorkflowInput
 from auto_listing.domain.errors import WorkflowOutputError
 from auto_listing.services.title_service import (
     build_bailian_biz_params,
@@ -85,3 +85,10 @@ def test_parse_title_candidates_rejects_empty_output() -> None:
     """空标题结果必须阻止后续草稿生成。"""
     with pytest.raises(WorkflowOutputError, match="没有可用候选"):
         parse_title_candidates("\n")
+
+
+def test_title_result_can_record_completed_workflow_without_candidates() -> None:
+    """远程完成但无标题时保留空结果，交给部分草稿人工补全。"""
+    result = TitleResult(raw_text="", candidates=[])
+
+    assert result.candidates == []
