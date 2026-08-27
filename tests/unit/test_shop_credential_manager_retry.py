@@ -40,10 +40,12 @@ class _FakeHttpClient:
         """保存脚本化响应/异常队列并初始化计数器。"""
         self.scripted = list(scripted)
         self.calls = 0
+        self.urls: list[str] = []
 
     def post(self, url: str, data: dict[str, str], timeout: float) -> _FakeResponse:
         """弹出下一个脚本项：异常则抛出，否则返回响应。"""
         self.calls += 1
+        self.urls.append(url)
         if not self.scripted:
             raise AssertionError("post() 调用次数超过脚本长度")
         item = self.scripted.pop(0)
@@ -105,6 +107,10 @@ def test_refresh_retries_on_connection_refused_then_succeeds(
     result = manager.refresh_shop_token(credential.shop_id)
 
     assert fake_client.calls == 2
+    assert fake_client.urls == [
+        "https://gw.open.1688.com/openapi/param2/1/system.oauth2/getToken/appkey-1",
+        "https://gw.open.1688.com/openapi/param2/1/system.oauth2/getToken/appkey-1",
+    ]
     assert result.access_token.get_secret_value() == "new-access"
     assert result.refresh_token.get_secret_value() == "new-refresh"
 

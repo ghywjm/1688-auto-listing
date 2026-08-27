@@ -248,7 +248,7 @@ class ShopCredentialManager:
 
     def _call_token_api(self, credential: ShopCredential) -> ShopCredential:
         """单次调用1688 OAuth API，不做重试也不包装网络异常。"""
-        url = f"https://gw.open.1688.com/openapi/http/1/system.oauth2/getToken/{credential.app_key}"
+        url = f"https://gw.open.1688.com/openapi/param2/1/system.oauth2/getToken/{credential.app_key}"
 
         data = {
             "grant_type": "refresh_token",
