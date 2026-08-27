@@ -10,6 +10,57 @@ const PIPELINE_STEPS = [
 
 const VIDEO_MAX_BYTES = 50 * 1024 * 1024;
 const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'avi']);
+const DRAFT_CACHE_KEY = 'new_task_draft_cache';
+
+// 表单草稿缓存服务
+const DraftCache = {
+  save(formData) {
+    try {
+      const draft = {
+        timestamp: Date.now(),
+        taskId: formData.taskId,
+        productName: formData.productName,
+        taskType: formData.taskType,
+        maxResults: formData.maxResults,
+        topK: formData.topK,
+        candidateCount: formData.candidateCount,
+        parameters: formData.parameters,
+        platform: formData.platform,
+        lieu: formData.lieu,
+        albumName: formData.albumName,
+        autoPublish: formData.autoPublish,
+      };
+      localStorage.setItem(DRAFT_CACHE_KEY, JSON.stringify(draft));
+    } catch (e) {
+      console.warn('草稿保存失败:', e);
+    }
+  },
+
+  load() {
+    try {
+      const cached = localStorage.getItem(DRAFT_CACHE_KEY);
+      if (!cached) return null;
+      const draft = JSON.parse(cached);
+      // 24小时后过期
+      if (Date.now() - draft.timestamp > 24 * 60 * 60 * 1000) {
+        this.clear();
+        return null;
+      }
+      return draft;
+    } catch (e) {
+      console.warn('草稿加载失败:', e);
+      return null;
+    }
+  },
+
+  clear() {
+    try {
+      localStorage.removeItem(DRAFT_CACHE_KEY);
+    } catch (e) {
+      console.warn('草稿清除失败:', e);
+    }
+  }
+};
 
 function createNewTaskApp() {
   return {
@@ -47,6 +98,39 @@ function createNewTaskApp() {
 
       const steps = ref(PIPELINE_STEPS.map(s => ({ ...s, status: 'wait' })));
       const currentStepIndex = ref(-1);
+      const hasDraftCache = ref(false);
+
+      // 页面加载时尝试恢复草稿
+      const loadDraft = () => {
+        const draft = DraftCache.load();
+        if (draft) {
+          Object.assign(form, {
+            taskId: draft.taskId || '',
+            productName: draft.productName || '',
+            taskType: draft.taskType || 'optimize',
+            maxResults: draft.maxResults || 10,
+            topK: draft.topK || 10,
+            candidateCount: draft.candidateCount || 3,
+            parameters: draft.parameters || '',
+            platform: draft.platform || '1688',
+            lieu: draft.lieu || '',
+            albumName: draft.albumName || '1688自动上架',
+            autoPublish: draft.autoPublish ?? true,
+          });
+          hasDraftCache.value = true;
+          ElementPlus.ElMessage.success('已恢复上次未完成的草稿');
+        }
+      };
+
+      // 初始化时加载草稿
+      loadDraft();
+
+      // 监听表单变化，自动保存草稿
+      Vue.watch(() => ({ ...form }), (newForm) => {
+        if (phase.value === 'form' && newForm.taskId) {
+          DraftCache.save(newForm);
+        }
+      }, { deep: true });
 
       const canSubmit = computed(() =>
         /^[A-Za-z0-9_-]+$/.test(form.taskId) &&
@@ -171,7 +255,8 @@ function createNewTaskApp() {
             ? '已启动后端全自动执行，将持续到商品发布完成'
             : '已启动后端执行，发布参数就绪后等待人工确认';
 
-          // 完成
+          // 完成，清除草稿缓存
+          DraftCache.clear();
           phase.value = 'done';
           goToTask();
 
@@ -201,7 +286,9 @@ function createNewTaskApp() {
       }
 
       function reset() {
-        // 清空所有数据
+        // 清空所有数据和草稿缓存
+        DraftCache.clear();
+        hasDraftCache.value = false;
         phase.value = 'form';
         Object.assign(form, {
           taskId: '',
@@ -227,6 +314,13 @@ function createNewTaskApp() {
         errorMessage.value = '';
       }
 
+      function clearDraft() {
+        // 清除草稿缓存
+        DraftCache.clear();
+        hasDraftCache.value = false;
+        ElementPlus.ElMessage.info('已清除草稿缓存');
+      }
+
       return {
         phase,
         form,
@@ -235,6 +329,7 @@ function createNewTaskApp() {
         canSubmit,
         taskIdError,
         errorMessage,
+        hasDraftCache,
         handleSkuImagesChange,
         handleMainImagesChange,
         handleTemplateImageChange,
@@ -246,6 +341,7 @@ function createNewTaskApp() {
         goToTasks,
         reset,
         resetToForm,
+        clearDraft,
       };
     },
     template: `
@@ -254,9 +350,17 @@ function createNewTaskApp() {
         <div class="main-area">
           <div class="container">
             <div class="breadcrumb"><a href="#/tasks" @click.prevent="goToTasks">任务列表</a> / 新建任务</div>
-            <div class="page-title">新建任务</div>
+            <div class="page-title">
+              新建任务
+              <el-tag v-if="hasDraftCache" type="info" size="small" style="margin-left:12px">
+                <el-icon style="margin-right:4px"><Document /></el-icon>已恢复草稿
+              </el-tag>
+            </div>
             <div class="page-sub" style="margin-bottom:24px">
               填写产品信息并上传素材，点击「一键创建」后系统会自动创建任务、准备上下文、启动三路工作流
+              <span v-if="hasDraftCache" style="margin-left:12px">
+                <el-button link type="primary" size="small" @click="clearDraft">清除草稿</el-button>
+              </span>
             </div>
 
             <!-- 表单 -->
