@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from auto_listing.domain.customization import CustomizationDraft
 
 
 class StrictAttributeModel(BaseModel):
@@ -171,6 +172,7 @@ class AttributeWorkflowOutputV2(StrictAttributeModel):
     component_values: dict[str, JsonValue]
     cat_prop: dict[str, CategoryPropertyResultV2]
     pricing_values: PricingResultV2
+    customization: CustomizationDraft | None = None
 
     @model_validator(mode="after")
     def validate_unique_skus(self) -> Self:
