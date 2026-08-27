@@ -9,6 +9,7 @@ from enum import StrEnum
 from pydantic import BaseModel, Field, JsonValue, model_validator
 
 from auto_listing.domain.marketplace import SchemaOption
+from auto_listing.domain.customization import CustomizationDraft
 from auto_listing.domain.operations import QuantityPriceRange
 
 
@@ -168,6 +169,7 @@ class ProductDraft(BaseModel):
     logistics: dict[str, JsonValue] = Field(default_factory=dict)
     trade: dict[str, JsonValue] = Field(default_factory=dict)
     pricing: DraftPricing = Field(default_factory=DraftPricing)
+    customization: CustomizationDraft | None = None
     operations_sha256: str = ""
     confirmed: bool = False
     created_at: datetime

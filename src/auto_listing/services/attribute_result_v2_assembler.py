@@ -77,6 +77,7 @@ def assemble_attribute_result_v2(
         trade=trade,
         logistics=logistics,
         pricing=pricing,
+        customization=attribute_result.customization,
         operations_sha256=operations_profile.source_sha256,
         confirmed=True,
     )

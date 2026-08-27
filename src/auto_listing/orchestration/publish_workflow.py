@@ -147,6 +147,7 @@ class PublishWorkflow:
             published_item_id=str(item_id),
         )
         self._attach_intro_video(job_id, str(item_id))
+        self._attach_customization(job_id, str(item_id))
         return result
 
     def reconcile(self, job_id: str) -> dict[str, object] | None:
@@ -179,6 +180,7 @@ class PublishWorkflow:
                             published_item_id=str(item_id),
                         )
                         self._attach_intro_video(job_id, str(item_id))
+                        self._attach_customization(job_id, str(item_id))
                         return result
         message = "服务重启后无法确认已开始的发布请求结果"
         self._record_unknown(
@@ -358,3 +360,25 @@ class PublishWorkflow:
                 "attached_at": datetime.now(UTC).isoformat(),
             },
         )
+
+    def _attach_customization(self, job_id: str, item_id: str) -> None:
+        """发布成功后绑定定制服务，失败只记录不影响发布结果。"""
+        draft = self.draft_reader.load(job_id)
+        customization = draft.customization
+        if customization is None or not customization.enabled or not customization.value_ids:
+            return
+        marker_path = "customization/bind_result.json"
+        if self.artifacts.exists(job_id, marker_path):
+            marker = self.artifacts.read_json(job_id, marker_path)
+            if isinstance(marker, dict) and marker.get("product_id") == item_id and marker.get("value_ids") == customization.value_ids:
+                return
+        self.artifacts.write_json(job_id, "customization/bind_intent.json", {"product_id": item_id, "value_ids": customization.value_ids, "status": "SUBMISSION_STARTED"})
+        try:
+            success = self.publisher.save_custom_services([int(item_id)], customization.value_ids)
+        except Exception as exc:
+            self.artifacts.write_json(job_id, "customization/bind_error.json", {"product_id": item_id, "value_ids": customization.value_ids, "error": str(exc), "failed_at": datetime.now(UTC).isoformat()})
+            return
+        if not success:
+            self.artifacts.write_json(job_id, "customization/bind_error.json", {"product_id": item_id, "value_ids": customization.value_ids, "error": "1688 返回绑定失败", "failed_at": datetime.now(UTC).isoformat()})
+            return
+        self.artifacts.write_json(job_id, marker_path, {"product_id": item_id, "value_ids": customization.value_ids, "status": "BOUND", "bound_at": datetime.now(UTC).isoformat()})

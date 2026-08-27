@@ -212,6 +212,10 @@ class PublisherGateway(Protocol):
         """将视频中心的视频关联到商品指定展示位。"""
         ...
 
+    def save_custom_services(self, offer_ids: list[int], value_ids: list[int], source: str = "ISV") -> bool:
+        """将定制服务 V 值绑定到已发布商品。"""
+        ...
+
 
 class AttributeWorkflowGateway(Protocol):
     """声明属性工作流适配器必须实现的版本化边界。"""

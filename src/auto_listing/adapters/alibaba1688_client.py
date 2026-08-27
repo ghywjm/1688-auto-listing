@@ -123,6 +123,47 @@ class Alibaba1688Client:
         )
         return self._decode_business_data(payload, "getSchema")
 
+    def query_custom_services(
+        self,
+        offer_id: int | None,
+        cate1_id: int,
+        cate2_id: int,
+        cate3_id: int,
+    ) -> dict[str, object]:
+        """查询类目下商家可用的商品定制服务。"""
+        params: dict[str, object] = {
+            "cate1Id": cate1_id,
+            "cate2Id": cate2_id,
+            "cate3Id": cate3_id,
+        }
+        if offer_id is not None:
+            params["offerId"] = offer_id
+        payload = self._call(
+            "custom.query.byCate",
+            params,
+            namespace="com.alibaba.factory",
+        )
+        self._raise_top_level_error(payload)
+        return payload
+
+    def save_custom_services(
+        self,
+        offer_ids: list[int],
+        value_ids: list[int],
+        source: str = "ISV",
+    ) -> bool:
+        """将已选择的定制服务 V 值绑定到已发布商品。"""
+        payload = self._call(
+            "custom.offerV.save",
+            {"offerIds": offer_ids, "valueIds": value_ids, "source": source},
+            namespace="com.alibaba.factory",
+        )
+        self._raise_top_level_error(payload)
+        result = payload.get("result")
+        if isinstance(result, Mapping):
+            return _is_success(result.get("success"))
+        return bool(result)
+
     def get_sub_schema(
         self,
         category_id: int,

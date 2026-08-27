@@ -49,6 +49,7 @@ from auto_listing.web.full_pipeline_routes import create_full_pipeline_router
 from auto_listing.web.input_upload_routes import create_input_upload_router
 from auto_listing.web.shop_routes import create_shop_router
 from auto_listing.web.oauth_routes import create_oauth_router
+from auto_listing.web.customization_routes import create_customization_router
 
 
 def create_app(
@@ -62,6 +63,7 @@ def create_app(
     workflow_category_service: WorkflowCategoryServiceProtocol | None = None,
     workflow_jushuitan_sku_service: WorkflowJushuitanSkuServiceProtocol | None = None,
     workflow_logistics_service: WorkflowLogisticsServiceProtocol | None = None,
+    workflow_customization_service: object | None = None,
     task_cleanup_service: TaskCleanupService | None = None,
     attribute_pipeline_service: AttributePipelineService | None = None,
     draft_assembly_workflow: DraftAssemblyProtocol | None = None,
@@ -127,6 +129,7 @@ def create_app(
     app.state.workflow_category_service = workflow_category_service
     app.state.workflow_jushuitan_sku_service = workflow_jushuitan_sku_service
     app.state.workflow_logistics_service = workflow_logistics_service
+    app.state.workflow_customization_service = workflow_customization_service
     app.state.task_repository = task_repository
     app.state.task_cleanup_service = task_cleanup_service
     app.state.task_stop_service = TaskStopService(task_repository)
@@ -144,6 +147,7 @@ def create_app(
     app.include_router(create_workflow_router())
     app.include_router(create_jushuitan_workflow_router())
     app.include_router(create_logistics_workflow_router())
+    app.include_router(create_customization_router())
     app.include_router(create_task_compatibility_router())
     app.include_router(create_task_v2_router())
     app.include_router(create_operations_config_router())

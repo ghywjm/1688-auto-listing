@@ -416,6 +416,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             workflow_category_service=category_service,
             workflow_jushuitan_sku_service=build_jushuitan_client(settings, http_client),
             workflow_logistics_service=alibaba_client,
+            workflow_customization_service=alibaba_client,
             task_cleanup_service=TaskCleanupService(
                 task_repository,
                 ArtifactStore(settings.resolved_output_dir),
