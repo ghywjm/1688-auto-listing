@@ -694,10 +694,10 @@ def generate_titles_node(state: TitleGraphState) -> dict:
         )
 
         # 提取标题文本（保持兼容性）
-        candidate_texts = [c.title for c in result.candidates]
+        candidate_texts = [c.title for c in result.candidate_titles]
 
         return {
-            "title_candidates": result.candidates,
+            "title_candidates": result.candidate_titles,
             "candidates": candidate_texts,
             "error": None,
         }

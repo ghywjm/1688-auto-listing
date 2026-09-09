@@ -50,5 +50,11 @@ def test_title_generator_and_reviewer_interfaces_match_graph():
     assert not hasattr(TitleSemanticReviewer, "review_title")
 
 
+def test_generation_result_uses_candidate_titles_field():
+    from auto_listing.services.title_generator_service import TitleGenerationResult
+    assert hasattr(TitleGenerationResult, "model_fields")
+    assert "candidate_titles" in TitleGenerationResult.model_fields
+
+
 def test_rule_loading_uses_existing_rule_fields():
     assert load_title_writing_rules_node({})["error"] is None
