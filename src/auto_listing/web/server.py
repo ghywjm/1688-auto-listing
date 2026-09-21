@@ -8,9 +8,9 @@ from auto_listing.application.ports import TaskRepository
 from auto_listing.config import DEFAULT_MAX_REQUEST_BODY_BYTES
 from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.services.task_cleanup_service import TaskCleanupService
+from auto_listing.services.task_commit_service import TaskCommitService
+from auto_listing.services.agent_run_scheduler import AgentRunScheduler
 from auto_listing.services.task_stop_service import TaskStopService
-from auto_listing.services.workflow_progress_service import WorkflowProgressService
-from auto_listing.services.workflow_progress_coordinator import WorkflowProgressCoordinator
 from auto_listing.web.ai_routes import AiWorkflowProtocol, create_ai_router
 from auto_listing.web.attribute_workflow_routes import (
     AttributeAiWorkflowProtocol,
@@ -50,6 +50,9 @@ from auto_listing.web.input_upload_routes import create_input_upload_router
 from auto_listing.web.shop_routes import create_shop_router
 from auto_listing.web.oauth_routes import create_oauth_router
 from auto_listing.web.customization_routes import create_customization_router
+from auto_listing.web.agent_routes import router as agent_router
+from auto_listing.storage.session_asset_store import SessionAssetStore
+from auto_listing.application.ports import AgentSessionRepository
 
 
 def create_app(
@@ -74,20 +77,23 @@ def create_app(
     settings: object | None = None,
     api_key: str | None = None,
     max_request_body_bytes: int = DEFAULT_MAX_REQUEST_BODY_BYTES,
+    agent_session_repository: AgentSessionRepository | None = None,
+    session_asset_store: SessionAssetStore | None = None,
+    task_commit_service: TaskCommitService | None = None,
+    agent_run_scheduler: AgentRunScheduler | None = None,
 ) -> FastAPI:
     """创建注入 v2 任务仓储、兼容路由和工作流依赖的 API 服务。"""
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
-        """随 Web 应用生命周期启停后端工作流协调器。"""
-        coordinator = application.state.workflow_progress_coordinator
-        if coordinator is not None:
-            coordinator.start()
-        try:
-            yield
-        finally:
-            if coordinator is not None:
-                coordinator.stop()
+        """恢复提交意图和主 Agent run；业务推进由主图决定。"""
+        commit_service = application.state.task_commit_service
+        scheduler = application.state.agent_run_scheduler
+        if commit_service is not None:
+            await commit_service.recover_pending_intents()
+        if scheduler is not None:
+            await scheduler.recover_runs()
+        yield
 
     app = FastAPI(
         title="1688 商品自动上架准备工具",
@@ -99,31 +105,9 @@ def create_app(
     app.state.payload_workflow = payload_workflow
     app.state.ai_workflow = ai_workflow
     app.state.attribute_ai_workflow = attribute_ai_workflow
-    app.state.workflow_progress_service = (
-        WorkflowProgressService(
-            task_repository,
-            ai_workflow,
-            attribute_ai_workflow,
-            title_retry=directory_ai_workflow,
-            attribute_retry=directory_ai_workflow,
-        )
-        if ai_workflow is not None and attribute_ai_workflow is not None
-        else None
-    )
-    poll_interval = float(getattr(settings, "workflow_poll_interval_seconds", 10.0))
-    app.state.workflow_progress_coordinator = (
-        WorkflowProgressCoordinator(
-            task_repository,
-            app.state.workflow_progress_service,
-            directory_workflow=directory_ai_workflow,
-            draft_assembly=draft_assembly_workflow,
-            payload_workflow=payload_workflow,
-            publish_workflow=publish_workflow,
-            interval_seconds=poll_interval,
-        )
-        if app.state.workflow_progress_service is not None
-        else None
-    )
+    # 兼容路由仍可返回稳定的 503，但 canonical runtime 不再装配固定三路协调器。
+    app.state.workflow_progress_service = None
+    app.state.workflow_progress_coordinator = None
     app.state.directory_ai_workflow = directory_ai_workflow
     app.state.publish_workflow = publish_workflow
     app.state.workflow_category_service = workflow_category_service
@@ -140,6 +124,10 @@ def create_app(
     app.state.image_optimization_workflow = image_optimization_workflow
     app.state.shop_credential_manager = shop_credential_manager
     app.state.settings = settings
+    app.state.agent_session_repository = agent_session_repository
+    app.state.session_asset_store = session_asset_store
+    app.state.task_commit_service = task_commit_service
+    app.state.agent_run_scheduler = agent_run_scheduler
     app.include_router(create_api_router())
     app.include_router(create_ai_router())
     app.include_router(create_attribute_workflow_router())
@@ -155,6 +143,7 @@ def create_app(
     app.include_router(create_input_upload_router())
     app.include_router(create_shop_router())
     app.include_router(create_oauth_router())
+    app.include_router(agent_router)  # Agent API routes
 
     app.add_middleware(SecurityHeadersMiddleware)
     if api_key:

@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.worksheet.worksheet import Worksheet
 
 from auto_listing.domain.errors import WorkflowInputError
@@ -198,12 +198,23 @@ def test_rule_id_is_deterministic(tmp_path: Path) -> None:
 def test_repository_operations_template_matches_parser_contract() -> None:
     """仓库交付的运营模板必须能被正式解析器直接读取。"""
     template = Path(__file__).parents[2] / "config/operations.xlsx"
+    workbook = load_workbook(template, read_only=True, data_only=False)
+    try:
+        configured_template = next(
+            row[1]
+            for row in workbook["logistics_profiles"].iter_rows(
+                min_row=2, values_only=True
+            )
+            if row[0] == "贝雷帽"
+        )
+    finally:
+        workbook.close()
 
     profile = OperationsProfileResolver().resolve(
         template,
         category_id=1033061,
         style_codes={"贝雷帽"},
-        freight_templates=[{"id": 11864709, "name": "运费模版-气泡袋"}],
+        freight_templates=[{"id": 11864709, "name": configured_template}],
     )
 
     assert profile.logistics.freight_template_id == 11864709

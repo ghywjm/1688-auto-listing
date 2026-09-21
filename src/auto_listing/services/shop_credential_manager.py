@@ -5,20 +5,12 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
-
 import httpx
 from pydantic import SecretStr
 
+from auto_listing.application.ports import ShopCredentialRepositoryPort
 from auto_listing.domain.errors import AutoListingError
 from auto_listing.domain.shop_credential import ShopCredential
-from auto_listing.storage.shop_credential_repository import (
-    ShopCredentialNotFoundError,
-    ShopCredentialRepository,
-)
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +34,7 @@ class ShopCredentialManager:
 
     def __init__(
         self,
-        repository: ShopCredentialRepository,
+        repository: ShopCredentialRepositoryPort,
         http_client: httpx.Client,
     ) -> None:
         """初始化凭证管理器。"""
@@ -293,20 +285,3 @@ class ShopCredentialManager:
         self.repository.save(credential)
         logger.info(f"Token刷新成功: {credential.shop_id}")
         return credential
-
-
-def build_shop_credential_manager(
-    database_path: Path,
-    http_client: httpx.Client,
-) -> ShopCredentialManager:
-    """构建店铺凭证管理器。
-
-    Args:
-        database_path: SQLite数据库文件路径
-        http_client: HTTP客户端
-
-    Returns:
-        店铺凭证管理器实例
-    """
-    repository = ShopCredentialRepository(database_path)
-    return ShopCredentialManager(repository, http_client)

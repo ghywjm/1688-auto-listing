@@ -18,5 +18,6 @@ frontend/dist/
 .spreadsheet-preview/
 *.inspect.ndjson
 logs/
+data/checkpoints/
 output/*
 !output/.gitkeep

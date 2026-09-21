@@ -12,6 +12,10 @@ from auto_listing.domain.payload import (
     UploadPlan,
     UploadedImageReference,
 )
+from auto_listing.services.pricing_sku_compatibility import (
+    PricingSkuCompatibilityProtocol,
+)
+from auto_listing.services.scheduled_sale_contract import normalize_cbu_shelf_time
 
 
 def build_publish_payload(
@@ -25,6 +29,7 @@ def build_publish_payload(
     intro_video_id: int | None = None,
 ) -> PublishPayload:
     """构造不含认证数据的新版商品发布参数，要求所有图片已有相册引用。"""
+    PricingSkuCompatibilityProtocol().validate(draft)
     url_mapping = _album_url_mapping(upload_plan, references)
     sale_values = _resolve_sale_values(draft)
     sale_prop = _build_sale_properties(draft, url_mapping, sale_values)
@@ -206,6 +211,8 @@ def _resolve_component_value(
     """依据组件的实时类型、默认结构和选项解析提交值。"""
     ui_type = str(fields.get("uiType") or "").lower()
     default_value = fields.get("value")
+    if ui_type == "cbushelftime":
+        return normalize_cbu_shelf_time(selected, fields)
     if ui_type == "cbucheckbox":
         # 多选复选框提交数组，单选提交单个值；selected 可能是 Mapping{"value":...} 或直接值
         # API 要求返回 [{value, text}, ...] 格式

@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from auto_listing.app import publish_agent_task
+from auto_listing.domain.agent_session import PublishPolicy
 from auto_listing.domain.draft import DraftCategory, ProductDraft
 from auto_listing.domain.errors import (
     AlibabaApiError,
@@ -142,6 +144,26 @@ def test_automatic_publish_uses_task_policy_without_manual_confirmation(tmp_path
     )
 
     result = workflow.publish_automatically("JOB-1")
+
+    assert result["item_id"] == "123456"
+    assert tasks.load("JOB-1").state is TaskState.PUBLISHED
+    assert publisher.calls == 1
+
+
+def test_confirmed_agent_run_uses_manual_publish_contract(tmp_path: Path) -> None:
+    """Agent 确认恢复后必须使用人工任务入口，不能误走自动发布策略。"""
+    publisher = FakePublisher()
+    workflow, tasks, _, _ = _create_ready_workflow(
+        tmp_path,
+        publisher,
+        auto_publish=False,
+    )
+
+    result = publish_agent_task(
+        workflow,
+        PublishPolicy.CONFIRM_BEFORE_PUBLISH,
+        "JOB-1",
+    )
 
     assert result["item_id"] == "123456"
     assert tasks.load("JOB-1").state is TaskState.PUBLISHED

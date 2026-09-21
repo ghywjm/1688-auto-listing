@@ -40,8 +40,8 @@ class FakeAttributeWorkflow:
         return _failed("attributes-1", "401 Unauthorized")
 
 
-def test_refresh_all_endpoint_persists_workflow_failed_state(tmp_path: Path) -> None:
-    """统一刷新必须把远程失败汇总为本地可删除终态。"""
+def test_legacy_refresh_all_is_not_mounted_into_canonical_runtime(tmp_path: Path) -> None:
+    """即使注入旧客户端，应用也不再创建固定三路进度协调器。"""
     repository = SQLiteTaskRepository(tmp_path / "tasks.sqlite3")
     created = repository.create("TASK-1")
     repository.save(
@@ -58,13 +58,8 @@ def test_refresh_all_endpoint_persists_workflow_failed_state(tmp_path: Path) -> 
 
     response = client.post("/api/v2/tasks/TASK-1/workflows/refresh-all")
 
-    assert response.status_code == 200
-    assert response.json()["task_state"] == "WORKFLOW_FAILED"
-    detail = client.get("/api/v2/tasks/TASK-1").json()
-    assert detail["state"] == "WORKFLOW_FAILED"
-    assert "API_KEY_DISABLED" in detail["last_error"]
-    listed = client.get("/api/v2/tasks").json()["items"][0]
-    assert listed["can_delete"] is True
+    assert response.status_code == 503
+    assert repository.load("TASK-1").state is TaskState.CONTEXT_READY
 
 
 def test_refresh_all_endpoint_reports_missing_workflow_configuration(tmp_path: Path) -> None:

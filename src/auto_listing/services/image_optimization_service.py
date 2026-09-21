@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 
 from auto_listing.domain.draft import (
     DraftImageReview,
-    DraftImages,
     ImageOptimizationTarget,
     ProductDraft,
 )

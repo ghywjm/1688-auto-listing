@@ -14,3 +14,4 @@ def test_attribute_output_accepts_optional_customization() -> None:
         }
     }
     assert AttributeWorkflowOutputV2.model_fields["customization"].is_required() is False
+    assert raw["customization"]["enabled"] is True

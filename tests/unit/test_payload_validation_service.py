@@ -2,6 +2,7 @@
 
 from auto_listing.domain.payload import PublishPayload
 from auto_listing.services.payload_validation_service import validate_payload
+from auto_listing.domain.marketplace import NormalizedSchema, SchemaComponent
 
 
 def test_validate_payload_reports_missing_main_image_and_sensitive_value() -> None:
@@ -24,7 +25,7 @@ def test_validate_payload_reports_missing_main_image_and_sensitive_value() -> No
 
 
 def test_validate_payload_rejects_mixed_or_invalid_quantity_pricing() -> None:
-    """数量报价不得携带 skuTable，且价格阶梯必须非空递增。"""
+    """数量报价必须携带非空 skuTable，且价格阶梯必须合法。"""
     payload = PublishPayload(
         cat_id=1001,
         scene="cbu",
@@ -50,7 +51,7 @@ def test_validate_payload_rejects_mixed_or_invalid_quantity_pricing() -> None:
 
     codes = {issue.code for issue in validate_payload(payload)}
 
-    assert "QUANTITY_SKU_TABLE_FORBIDDEN" in codes
+    assert "QUANTITY_SKU_TABLE_REQUIRED" in codes
     assert "PRICE_RANGE_INVALID" in codes
 
 
@@ -81,3 +82,58 @@ def test_validate_payload_rejects_non_1688_image_urls() -> None:
     )
 
     assert "IMAGE_URL_INVALID" in {issue.code for issue in validate_payload(payload)}
+
+
+def test_validate_payload_rejects_uncontracted_scheduled_sale_shape() -> None:
+    """安全校验拒绝把本地时间文本或 UI 文本直接写入定时开售字段。"""
+    payload = PublishPayload(
+        cat_id=1829,
+        scene="popular",
+        data_body={
+            "formValues": {
+                "primaryPicture": {"imageList": [{"url": "img/ibank/main.jpg"}]},
+                "upshelfTime": {"value": 2, "text": "定时开售", "startTime": "06:00"},
+            }
+        },
+    )
+    schema = NormalizedSchema(
+        category_id=1829,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=["upshelfTime"],
+        components=[
+            SchemaComponent(
+                component_id="upshelfTime",
+                component_type="cbushelftime",
+                ui_type="cbushelftime",
+                label="上架时间",
+                required=True,
+                visible=True,
+                readonly=False,
+                rules={},
+            )
+        ],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="a" * 64,
+    )
+    raw_schema = {
+        "data": {
+            "upshelfTime": {
+                "fields": {
+                    "uiType": "cbushelftime",
+                    "value": {"value": 1, "extValue": None, "subText": None},
+                    "dataSource": [
+                        {"value": 1, "text": "立即上架"},
+                        {"value": 2, "text": "定时开售"},
+                    ],
+                }
+            }
+        }
+    }
+
+    codes = {
+        issue.code for issue in validate_payload(payload, schema=schema, raw_schema=raw_schema)
+    }
+
+    assert "SCHEDULED_SALE_CONTRACT_INVALID" in codes

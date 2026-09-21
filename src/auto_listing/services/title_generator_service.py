@@ -134,8 +134,7 @@ class TitleGeneratorService:
         # 执行生成
         chain = prompt | structured_llm
         result = chain.invoke(prompt_input)
-
-        return result
+        return TitleGenerationResult.model_validate(result)
 
     def _get_system_prompt(self) -> str:
         """获取系统提示词。"""
@@ -257,6 +256,7 @@ secondary_core只是其中排序靠前的一个，不是唯一辅助核心。
 
 输出前必须针对最终title重新计算。
 不是60字符单位时，必须重新调整标题后再输出。
+标题中不得包含空格、换行、制表符或其他空白字符，词组必须直接自然衔接。
 
 ────────────────────────
 四、循环模式
@@ -271,6 +271,12 @@ secondary_core只是其中排序靠前的一个，不是唯一辅助核心。
 - 保留原candidate_index；
 - 不得输出其他candidate_index；
 - 不修改locked_valid_candidates。
+
+当上一轮反馈中的fallback_mode=true：
+- 目标降级为生成1条合格标题；
+- 可以从keyword_groups内全部P0、P1、P2、P3可用词中选择最自然的组合；
+- 不要求塞入全部词，但必须充分利用完整词池找到严格60字符单位的可行组合；
+- 仍然不得使用blocked、P4或结构化词池之外的词。
 
 修复失败槽位时必须读取：
 - previous_title；
@@ -448,6 +454,7 @@ class SemanticReviewResult(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def fill_missing_summary(cls, value):
+        """执行 fill_missing_summary 对应的处理逻辑。"""
         if isinstance(value, dict) and not value.get("review_summary"):
             value = dict(value)
             value["review_summary"] = "模型未提供质检总结"
@@ -523,8 +530,7 @@ class TitleSemanticReviewer:
         # 执行质检
         chain = prompt | structured_llm
         result = chain.invoke(prompt_input)
-
-        return result
+        return SemanticReviewResult.model_validate(result)
 
     def _get_system_prompt(self) -> str:
         """获取系统提示词。"""

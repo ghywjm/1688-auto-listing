@@ -226,8 +226,8 @@ def _async_child_result() -> dict[str, object]:
     }
 
 
-def test_get_sub_schema_expands_filled_child_property() -> None:
-    """已填写且带 childPropUrl 的父属性触发异步查询并合并子属性。"""
+def test_get_sub_schema_does_not_send_internal_render_type_to_open_api() -> None:
+    """cbuRender 由 getSubSchema 处理，不能作为开放平台异步查询类型。"""
     gateway = FakeCategoryGateway(
         [],
         sub_schema_result=_sub_schema_with_parent(),
@@ -240,10 +240,10 @@ def test_get_sub_schema_expands_filled_child_property() -> None:
 
     result = CategoryService(gateway).get_sub_schema(125748004, "popular", data_body)
 
-    assert gateway.async_calls == [("cbuRender", data_body)]
+    assert gateway.async_calls == []
     data_source = result["data"]["catProp"]["fields"]["dataSource"]
     names = [prop["name"] for prop in data_source]
-    assert names == ["p-2176", "p-9999"]
+    assert names == ["p-2176"]
 
 
 def test_get_sub_schema_skips_unfilled_child_property() -> None:

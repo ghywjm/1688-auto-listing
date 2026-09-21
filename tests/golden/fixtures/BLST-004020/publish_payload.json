@@ -1,0 +1,605 @@
+{
+  "cat_id": 1034419,
+  "scene": "popular",
+  "data_body": {
+    "global": {
+      "renderData": {
+        "isRequiredSevenDays": true,
+        "appType": "isv",
+        "isSupportQuickBackInventory": false,
+        "onlineTradeBindAlipay": true
+      },
+      "name": "icmp_global",
+      "systemParam": {
+        "memberTag": [
+          "TAG_ID_OPEN_SALE"
+        ],
+        "catId": 1034419,
+        "icmpPageName": "render",
+        "edit": false,
+        "isItemEdit": false,
+        "contextPath": "/popular",
+        "catNames": "服饰配件、饰品>手套/袖套>成人手套",
+        "catIds": "54>127484008>1034419"
+      }
+    },
+    "formValues": {
+      "title": "暂无合格标题",
+      "catProp": {
+        "custom": [],
+        "spuId": null,
+        "p-1141": [
+          {
+            "value": 4194098,
+            "text": "保暖"
+          },
+          {
+            "value": 4012042,
+            "text": "触屏"
+          }
+        ],
+        "p-20666": {
+          "value": 828914196,
+          "text": "2026年夏季"
+        },
+        "p-100031521": {
+          "value": 80664,
+          "text": "腈纶"
+        },
+        "p-100031521-117130178": {
+          "value": 80664,
+          "text": "腈纶"
+        },
+        "p-100031521-117130178-149092418": {
+          "value": 493262620,
+          "text": "81%(含)-95%(含)"
+        },
+        "p-101225068": {
+          "value": 3348211,
+          "text": "中等"
+        },
+        "p-364": {
+          "value": 18537065,
+          "text": "保暖手套"
+        },
+        "p-2531": {
+          "value": 29458,
+          "text": "冬季"
+        },
+        "p-346": {
+          "value": 3314618,
+          "text": "义乌"
+        },
+        "p-1811": {
+          "value": 105268,
+          "text": "分指手套"
+        },
+        "p-2176": {
+          "value": "物岛",
+          "text": "物岛"
+        },
+        "p-2526": {
+          "value": 21959,
+          "text": "否"
+        },
+        "p-3572": {
+          "value": "48",
+          "text": "48"
+        },
+        "p-446": {
+          "value": "21.5×12×1",
+          "text": "21.5×12×1"
+        },
+        "p-10363196": {
+          "value": 41661,
+          "text": "滑雪"
+        },
+        "p-7101": {
+          "value": 3622544,
+          "text": "成人"
+        },
+        "p-275934765": {
+          "value": 386880966,
+          "text": "形状/图案"
+        },
+        "p-18066441": {
+          "value": 27732367,
+          "text": "时尚通勤"
+        },
+        "p-18066441-401": {
+          "value": 109835873,
+          "text": "简约"
+        },
+        "p-7195": {
+          "value": 130693,
+          "text": "提花"
+        },
+        "p-1398": {
+          "value": "波浪手套",
+          "text": "波浪手套"
+        },
+        "p-182318189": [
+          {
+            "value": 3619339,
+            "text": "亚马逊"
+          },
+          {
+            "value": 114850607,
+            "text": "速卖通"
+          },
+          {
+            "value": 3250231,
+            "text": "ebay"
+          },
+          {
+            "value": 573944140,
+            "text": "独立站"
+          },
+          {
+            "value": 647136512,
+            "text": "LAZADA"
+          },
+          {
+            "value": 4075098,
+            "text": "wish"
+          },
+          {
+            "value": 1449097461,
+            "text": "拼多多"
+          },
+          {
+            "value": 3234723,
+            "text": "淘宝"
+          }
+        ],
+        "p-193290003": {
+          "value": 21958,
+          "text": "是"
+        },
+        "p-182282223": {
+          "value": 21958,
+          "text": "是"
+        },
+        "p-182282223-100301270": [
+          {
+            "value": 29148,
+            "text": "欧洲"
+          },
+          {
+            "value": 7048399,
+            "text": "北美"
+          },
+          {
+            "value": 4253677,
+            "text": "南美"
+          },
+          {
+            "value": 6465077,
+            "text": "东南亚"
+          },
+          {
+            "value": 8717434,
+            "text": "东北亚"
+          },
+          {
+            "value": 9052142,
+            "text": "中东"
+          },
+          {
+            "value": 27018,
+            "text": "非洲"
+          },
+          {
+            "value": 20213,
+            "text": "其他"
+          }
+        ]
+      },
+      "saleProp": {
+        "p-3216": [
+          {
+            "value": -1,
+            "text": "灰色",
+            "custom": true,
+            "imgUrl": "img/ibank/O1CN01yvgm9R0wZ3L1chua_!!2214004202100-0-cib.jpg"
+          },
+          {
+            "value": -2,
+            "text": "咖色",
+            "custom": true,
+            "imgUrl": "img/ibank/O1CN01Vit1ymT2MDC1chua_!!2214004202100-0-cib.jpg"
+          },
+          {
+            "value": -3,
+            "text": "白色",
+            "custom": true,
+            "imgUrl": "img/ibank/O1CN01GxOYgbNURhI1chua_!!2214004202100-0-cib.jpg"
+          },
+          {
+            "value": -4,
+            "text": "藏青色",
+            "custom": true,
+            "imgUrl": "img/ibank/O1CN01a5R9wg1klRL1chua_!!2214004202100-0-cib.jpg"
+          },
+          {
+            "value": -5,
+            "text": "米色",
+            "custom": true,
+            "imgUrl": "img/ibank/O1CN01EdSZoIL7h1L1chua_!!2214004202100-0-cib.jpg"
+          },
+          {
+            "value": -6,
+            "text": "黑色",
+            "custom": true,
+            "imgUrl": "img/ibank/O1CN01HX14x31PNFI1chua_!!2214004202100-0-cib.jpg"
+          }
+        ],
+        "p-450": [
+          {
+            "value": 28383,
+            "text": "均码"
+          }
+        ]
+      },
+      "primaryPicture": {
+        "imageList": [
+          {
+            "url": "img/ibank/O1CN01tSOCMBxRrlH1chua_!!2214004202100-0-cib.jpg"
+          },
+          {
+            "url": "img/ibank/O1CN01tmoFFCKgWHC1chua_!!2214004202100-0-cib.jpg"
+          },
+          {
+            "url": "img/ibank/O1CN01DI59BxX3zpL1chua_!!2214004202100-0-cib.jpg"
+          },
+          {
+            "url": "img/ibank/O1CN01CDmqYgojoGC1chua_!!2214004202100-0-cib.jpg"
+          },
+          {
+            "url": "img/ibank/O1CN01Pk9dOPFKYNG1chua_!!2214004202100-0-cib.jpg"
+          }
+        ]
+      },
+      "description": {
+        "detailList": [
+          {
+            "id": "0",
+            "title": "图文详情",
+            "content": "<p><img src=\"https://cbu01.alicdn.com/img/ibank/O1CN01esqzUnZDQFE1ci2K_!!2214004202100-0-cib.jpg\" /></p><p><img src=\"https://cbu01.alicdn.com/img/ibank/O1CN01bIDxINrAwlL1ci2K_!!2214004202100-0-cib.jpg\" /></p><p><img src=\"https://cbu01.alicdn.com/img/ibank/O1CN01EDJOPnLUbWD1ci2K_!!2214004202100-0-cib.jpg\" /></p><p><img src=\"https://cbu01.alicdn.com/img/ibank/O1CN01QCMYBt7coUK1ci2K_!!2214004202100-0-cib.jpg\" /></p><p><img src=\"https://cbu01.alicdn.com/img/ibank/O1CN01X6uMyobhqHL1ci2K_!!2214004202100-0-cib.jpg\" /></p><p><img src=\"https://cbu01.alicdn.com/img/ibank/O1CN01KNz0Jwc0cRK1ci2K_!!2214004202100-0-cib.jpg\" /></p><p><img src=\"https://cbu01.alicdn.com/img/ibank/O1CN01VgVH2QJySUG1ci2K_!!2214004202100-0-cib.jpg\" /></p><p><img src=\"https://cbu01.alicdn.com/img/ibank/O1CN01zhtuGG31DXB1ci2K_!!2214004202100-0-cib.jpg\" /></p><p><img src=\"https://cbu01.alicdn.com/img/ibank/O1CN01gfx3vjIe6BJ1ci2K_!!2214004202100-0-cib.jpg\" /></p><p><img src=\"https://cbu01.alicdn.com/img/ibank/O1CN01MoMAtX8xxIE1ci2K_!!2214004202100-0-cib.jpg\" /></p><p><img src=\"https://cbu01.alicdn.com/img/ibank/O1CN01ndxLpC4lW5C1ci2K_!!2214004202100-0-cib.jpg\" /></p><p><img src=\"https://cbu01.alicdn.com/img/ibank/O1CN01NU7CObI5ORK1ci2K_!!2214004202100-0-cib.jpg\" /></p>",
+            "isRequired": true
+          }
+        ]
+      },
+      "buyerProtection": {
+        "spsCode": [
+          "ssbxsfh",
+          "qtbh",
+          "qtwlybt",
+          "czbz",
+          "hdbp",
+          "psbj",
+          "shbp",
+          "gfzs"
+        ]
+      },
+      "primaryVideo": {
+        "mainVideoId": "219343575649546",
+        "introVideoId": "3395248738864964"
+      },
+      "supplyType": {
+        "value": 1
+      },
+      "onlineTrade": {
+        "value": 17410
+      },
+      "cbuUnit": {
+        "unit": "双"
+      },
+      "quotationType": {
+        "value": 2
+      },
+      "invReduce": {
+        "value": "2"
+      },
+      "lightCustom": {
+        "text": "不支持",
+        "value": -9999
+      },
+      "mixBatch": [
+        {
+          "value": 17026,
+          "text": "支持混批"
+        }
+      ],
+      "upshelfTime": {
+        "value": 2
+      },
+      "cbuSendAddress": {
+        "value": 34061084
+      },
+      "freight": {
+        "freightType": "T",
+        "freightId": 17632687,
+        "canQuitTime": 0,
+        "joinDate": null,
+        "isOfferFreeShipping": false
+      },
+      "officialLogistics": {
+        "measuredImageVerify": false,
+        "showLogisticsCategory": "sku",
+        "skuInfo": [
+          {
+            "length": 21.5,
+            "width": 12,
+            "height": 1,
+            "weight": 48,
+            "volume": 258.0,
+            "sku_props": [
+              {
+                "id": 3216,
+                "name": "p-3216",
+                "value": -1
+              },
+              {
+                "id": 450,
+                "name": "p-450",
+                "value": 28383
+              }
+            ]
+          },
+          {
+            "length": 21.5,
+            "width": 12,
+            "height": 1,
+            "weight": 48,
+            "volume": 258.0,
+            "sku_props": [
+              {
+                "id": 3216,
+                "name": "p-3216",
+                "value": -2
+              },
+              {
+                "id": 450,
+                "name": "p-450",
+                "value": 28383
+              }
+            ]
+          },
+          {
+            "length": 21.5,
+            "width": 12,
+            "height": 1,
+            "weight": 48,
+            "volume": 258.0,
+            "sku_props": [
+              {
+                "id": 3216,
+                "name": "p-3216",
+                "value": -3
+              },
+              {
+                "id": 450,
+                "name": "p-450",
+                "value": 28383
+              }
+            ]
+          },
+          {
+            "length": 21.5,
+            "width": 12,
+            "height": 1,
+            "weight": 48,
+            "volume": 258.0,
+            "sku_props": [
+              {
+                "id": 3216,
+                "name": "p-3216",
+                "value": -4
+              },
+              {
+                "id": 450,
+                "name": "p-450",
+                "value": 28383
+              }
+            ]
+          },
+          {
+            "length": 21.5,
+            "width": 12,
+            "height": 1,
+            "weight": 48,
+            "volume": 258.0,
+            "sku_props": [
+              {
+                "id": 3216,
+                "name": "p-3216",
+                "value": -5
+              },
+              {
+                "id": 450,
+                "name": "p-450",
+                "value": 28383
+              }
+            ]
+          },
+          {
+            "length": 21.5,
+            "width": 12,
+            "height": 1,
+            "weight": 48,
+            "volume": 258.0,
+            "sku_props": [
+              {
+                "id": 3216,
+                "name": "p-3216",
+                "value": -6
+              },
+              {
+                "id": 450,
+                "name": "p-450",
+                "value": 28383
+              }
+            ]
+          }
+        ]
+      },
+      "priceRange": [
+        {
+          "pricerange_beginAmount": 1,
+          "pricerange_price": "3.0300"
+        },
+        {
+          "pricerange_beginAmount": 500,
+          "pricerange_price": "2.9400"
+        },
+        {
+          "pricerange_beginAmount": 2000,
+          "pricerange_price": "2.8600"
+        }
+      ],
+      "skuTable": [
+        {
+          "sku_props": [
+            {
+              "id": 3216,
+              "name": "p-3216",
+              "label": "颜色",
+              "value": -1,
+              "text": "灰色"
+            },
+            {
+              "id": 450,
+              "name": "p-450",
+              "label": "尺码",
+              "value": 28383,
+              "text": "均码"
+            }
+          ],
+          "sku_price": null,
+          "sku_amountOnSale": 1000,
+          "sku_cargoNumber": "BLST-002",
+          "sku_status": 1
+        },
+        {
+          "sku_props": [
+            {
+              "id": 3216,
+              "name": "p-3216",
+              "label": "颜色",
+              "value": -2,
+              "text": "咖色"
+            },
+            {
+              "id": 450,
+              "name": "p-450",
+              "label": "尺码",
+              "value": 28383,
+              "text": "均码"
+            }
+          ],
+          "sku_price": null,
+          "sku_amountOnSale": 1000,
+          "sku_cargoNumber": "BLST-003",
+          "sku_status": 1
+        },
+        {
+          "sku_props": [
+            {
+              "id": 3216,
+              "name": "p-3216",
+              "label": "颜色",
+              "value": -3,
+              "text": "白色"
+            },
+            {
+              "id": 450,
+              "name": "p-450",
+              "label": "尺码",
+              "value": 28383,
+              "text": "均码"
+            }
+          ],
+          "sku_price": null,
+          "sku_amountOnSale": 1000,
+          "sku_cargoNumber": "BLST-004",
+          "sku_status": 1
+        },
+        {
+          "sku_props": [
+            {
+              "id": 3216,
+              "name": "p-3216",
+              "label": "颜色",
+              "value": -4,
+              "text": "藏青色"
+            },
+            {
+              "id": 450,
+              "name": "p-450",
+              "label": "尺码",
+              "value": 28383,
+              "text": "均码"
+            }
+          ],
+          "sku_price": null,
+          "sku_amountOnSale": 1000,
+          "sku_cargoNumber": "BLST-005",
+          "sku_status": 1
+        },
+        {
+          "sku_props": [
+            {
+              "id": 3216,
+              "name": "p-3216",
+              "label": "颜色",
+              "value": -5,
+              "text": "米色"
+            },
+            {
+              "id": 450,
+              "name": "p-450",
+              "label": "尺码",
+              "value": 28383,
+              "text": "均码"
+            }
+          ],
+          "sku_price": null,
+          "sku_amountOnSale": 1000,
+          "sku_cargoNumber": "BLST-006",
+          "sku_status": 1
+        },
+        {
+          "sku_props": [
+            {
+              "id": 3216,
+              "name": "p-3216",
+              "label": "颜色",
+              "value": -6,
+              "text": "黑色"
+            },
+            {
+              "id": 450,
+              "name": "p-450",
+              "label": "尺码",
+              "value": 28383,
+              "text": "均码"
+            }
+          ],
+          "sku_price": null,
+          "sku_amountOnSale": 1000,
+          "sku_cargoNumber": "BLST-001",
+          "sku_status": 1
+        }
+      ],
+      "totalSales": 6000,
+      "weight": 0.048,
+      "suttleWeight": 0.048,
+      "volume": {
+        "length": 21.5,
+        "width": 12,
+        "height": 1
+      }
+    }
+  }
+}

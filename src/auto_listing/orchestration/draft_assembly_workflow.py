@@ -13,6 +13,12 @@ from auto_listing.application.ports import (
     TaskRepository,
 )
 from auto_listing.domain.attribute_workflows import AttributeWorkflowOutputV2
+from auto_listing.domain.ai_workflows import ImageGroups
+from auto_listing.domain.attribute_capability import AttributeCapabilityResult
+from auto_listing.domain.title_capability import (
+    TitleCapabilityResult,
+    evaluate_title_result,
+)
 from auto_listing.domain.draft import DraftPricingMode, DraftVideos, IntelligentDetailPage, ProductDraft
 from auto_listing.domain.errors import (
     DraftAlreadyExistsError,
@@ -21,6 +27,7 @@ from auto_listing.domain.errors import (
     InvalidStateTransitionError,
 )
 from auto_listing.domain.operations import EffectiveOperationsProfile
+from auto_listing.domain.marketplace import NormalizedSchema
 from auto_listing.domain.task import ListingTask, TaskState, transition_task_state
 from auto_listing.services.attribute_result_v2_assembler import (
     assemble_attribute_result_v2,
@@ -28,6 +35,7 @@ from auto_listing.services.attribute_result_v2_assembler import (
     build_preflight_data_body,
 )
 from auto_listing.services.operations_workbook_service import OperationsProfileResolver
+from auto_listing.services.pricing_sku_compatibility import PricingSkuCompatibilityProtocol
 from auto_listing.services.schema_service import merge_sub_schema, parse_schema
 
 OPERATIONS_PROFILE_PATH = "operations/effective_profile.v1.json"
@@ -123,6 +131,9 @@ class DraftAssemblyWorkflow:
         job_id: str,
         *,
         operations_profile_id: str | None = None,
+        title_capability: TitleCapabilityResult | None = None,
+        attribute_capability: AttributeCapabilityResult | None = None,
+        image_groups: ImageGroups | None = None,
     ) -> ProductDraft:
         """汇合全部分支；相同锁定输入可从任一中断点恢复。"""
         task = self.task_repository.load(job_id)
@@ -142,13 +153,20 @@ class DraftAssemblyWorkflow:
             task = self._advance(task, TaskState.WORKFLOWS_RUNNING)
         partial_context = None
         try:
-            attribute, title, images = self._load_branch_results(job_id)
+            attribute, title, images = self._load_branch_results(
+                job_id,
+                title_capability=title_capability,
+                attribute_capability=attribute_capability,
+                image_groups=image_groups,
+            )
             if task.state is TaskState.WORKFLOWS_RUNNING:
                 task = self._advance(task, TaskState.RESULTS_READY)
 
             # 优先使用属性工作流保存的schema，避免schema漂移
             if self.artifact_repository.exists(job_id, SCHEMA_BASE_RAW_PATH):
                 raw_schema = self.artifact_repository.read_json(job_id, SCHEMA_BASE_RAW_PATH)
+                if not isinstance(raw_schema, dict):
+                    raise DraftValidationError(["基础 Schema 快照损坏"])
             else:
                 raw_schema = self.schema_gateway.get_schema(
                     attribute.category_id,
@@ -231,6 +249,7 @@ class DraftAssemblyWorkflow:
                 intelligent_detail=intelligent_detail,
                 existing_draft=existing_draft,
             )
+            PricingSkuCompatibilityProtocol().validate(final_draft, require_skus=True)
             saved = self._create_or_verify(final_draft)
             self.artifact_repository.delete(job_id, DRAFT_ISSUES_PATH)
             self._advance(task, TaskState.DRAFT_READY)
@@ -240,7 +259,7 @@ class DraftAssemblyWorkflow:
                 self._save_partial_draft(job_id, *partial_context)
                 issues = list(exc.issues)
                 title_result = partial_context[1]
-                if not getattr(title_result, "candidates", []) and not any(
+                if not title_result.all_candidates and not any(
                     str(issue) == "商品标题尚未填写" for issue in issues
                 ):
                     issues.append("商品标题尚未填写")
@@ -265,9 +284,9 @@ class DraftAssemblyWorkflow:
         self,
         job_id: str,
         attribute: AttributeWorkflowOutputV2,
-        title: object,
-        images: object,
-        schema: object,
+        title: TitleCapabilityResult,
+        images: ImageGroups,
+        schema: NormalizedSchema,
     ) -> None:
         """首次汇合校验失败时保存可编辑的部分草稿，不覆盖人工修改。"""
         try:
@@ -286,20 +305,51 @@ class DraftAssemblyWorkflow:
         )
         self.draft_repository.create(partial)
 
-    def _load_branch_results(self, job_id: str):
-        """执行标题、图片和属性三路完成屏障。"""
+    def _load_branch_results(
+        self,
+        job_id: str,
+        *,
+        title_capability: TitleCapabilityResult | None,
+        attribute_capability: AttributeCapabilityResult | None,
+        image_groups: ImageGroups | None,
+    ):
+        """优先消费主 Agent typed 结果；无显式输入时兼容旧读取器。"""
+        supplied = (title_capability, attribute_capability, image_groups)
+        if any(item is not None for item in supplied):
+            issues: list[str] = []
+            if title_capability is None:
+                issues.append("标题能力结果缺失")
+            elif not title_capability.publishable or not title_capability.selected_title:
+                issues.append("标题能力结果不可发布")
+            if attribute_capability is None:
+                issues.append("属性能力结果缺失")
+            elif not attribute_capability.publishable or attribute_capability.output is None:
+                issues.append("属性能力结果不可发布或缺少完整 V2 输出")
+            if image_groups is None:
+                issues.append("图片能力结果缺失")
+            if issues:
+                raise DraftValidationError(issues)
+            assert title_capability is not None
+            assert attribute_capability is not None
+            assert attribute_capability.output is not None
+            assert image_groups is not None
+            return attribute_capability.output, title_capability, image_groups
+
         issues: list[str] = []
-        if not self.attribute_reader.has_result(job_id):
+        if self.attribute_reader is None or not self.attribute_reader.has_result(job_id):
             issues.append("百炼属性工作流尚未完成")
-        if not self.ai_reader.has_title_result(job_id):
+        if self.ai_reader is None or not self.ai_reader.has_title_result(job_id):
             issues.append("百炼标题工作流尚未完成")
-        if not self.ai_reader.has_image_groups(job_id):
+        if self.ai_reader is None or not self.ai_reader.has_image_groups(job_id):
             issues.append("Coze 图片工作流尚未完成")
         if issues:
             raise DraftValidationError(issues)
+        assert self.attribute_reader is not None
+        assert self.ai_reader is not None
+        legacy_title = self.ai_reader.load_title_result(job_id)
         return (
             self.attribute_reader.load_result(job_id),
-            self.ai_reader.load_title_result(job_id),
+            evaluate_title_result(legacy_title.candidates),
             self.ai_reader.load_image_groups(job_id),
         )
 
@@ -417,9 +467,11 @@ class DraftAssemblyWorkflow:
                 self.artifact_repository.read_json(job_id, OPERATIONS_PROFILE_PATH)
             )
         raw_addr = attribute.component_values.get("cbuSendAddress")
+        raw_address_value = raw_addr.get("value") if isinstance(raw_addr, dict) else None
         send_address_id = (
-            int(raw_addr["value"])  # type: ignore[index]
-            if isinstance(raw_addr, dict) and raw_addr.get("value") is not None
+            int(raw_address_value)
+            if isinstance(raw_address_value, (str, int))
+            and not isinstance(raw_address_value, bool)
             else None
         )
         freight_templates = self.schema_gateway.get_freight_templates(
@@ -524,7 +576,7 @@ class DraftAssemblyWorkflow:
 
     def _advance(self, task: ListingTask, target: TaskState) -> ListingTask:
         """执行一次合法状态迁移并清除旧错误。"""
-        updates = {
+        updates: dict[str, object] = {
             "state": transition_task_state(task.state, target),
             "last_error": None,
         }

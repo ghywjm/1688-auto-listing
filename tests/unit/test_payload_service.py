@@ -803,6 +803,52 @@ def test_dynamic_components_skip_ui_only_and_empty_components() -> None:
     assert _build_dynamic_components(draft, schema, raw_schema) == {"supplyType": {"value": 1}}
 
 
+def test_dynamic_components_use_verified_scheduled_sale_shape() -> None:
+    """最终发布参数的定时开售字段只提交实时 Schema 已证实的 value。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="JOB-SCHEDULE",
+        category=DraftCategory(
+            category_id=1829, name="成人帽", scene="popular", schema_hash="d" * 64
+        ),
+        selected_title="贝雷帽",
+        trade={"upshelfTime": {"value": 2, "text": "定时开售"}},
+        images=DraftImages(main_images=["https://source/main.jpg"]),
+        confirmed=True,
+        created_at=now,
+        updated_at=now,
+    )
+    schema = NormalizedSchema(
+        category_id=1829,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=["upshelfTime"],
+        components=[],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="d" * 64,
+    )
+    raw_schema = {
+        "data": {
+            "upshelfTime": {
+                "fields": {
+                    "uiType": "cbushelftime",
+                    "label": "上架时间",
+                    "value": {"value": 1, "extValue": None, "subText": None},
+                    "dataSource": [
+                        {"value": 1, "text": "立即上架"},
+                        {"value": 2, "text": "定时开售"},
+                    ],
+                }
+            }
+        }
+    }
+
+    assert _build_dynamic_components(draft, schema, raw_schema) == {
+        "upshelfTime": {"value": 2}
+    }
+
+
 def test_build_dynamic_components_formats_cbucheckbox_as_array_for_multiple() -> None:
     """cbucheckbox multiple=true 应提交数组，不是 {value:...} 对象。"""
     from datetime import UTC, datetime

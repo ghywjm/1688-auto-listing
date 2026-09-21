@@ -27,6 +27,10 @@ class FakeAttributeAiWorkflow:
         self.calls.append(("refresh", job_id))
         return _result("resp-attribute-1", RemoteRunStatus.RUNNING)
 
+    def resume_human(self, job_id: str, peer_task_id: str) -> RemoteRunResult:
+        self.calls.append(("resume_human", job_id, peer_task_id))
+        return _result("resp-attribute-1", RemoteRunStatus.RUNNING)
+
 
 class InvalidAttributeResultWorkflow(FakeAttributeAiWorkflow):
     """模拟远端完成结果不满足属性输出契约。"""
@@ -92,6 +96,18 @@ def test_refresh_attribute_workflow_delegates_request(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert response.json()["status"] == "RUNNING"
     assert workflow.calls == [("refresh", "TASK-1")]
+
+
+def test_resume_human_requires_explicit_peer_task_id(tmp_path: Path) -> None:
+    workflow = FakeAttributeAiWorkflow()
+    response = _client(tmp_path, workflow).post(
+        "/api/v2/tasks/TASK-1/workflows/attributes/resume-human",
+        json={"peer_task_id": "browser-task-1"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "RUNNING"
+    assert workflow.calls == [("resume_human", "TASK-1", "browser-task-1")]
 
 
 def test_attribute_routes_report_missing_configuration(tmp_path: Path) -> None:

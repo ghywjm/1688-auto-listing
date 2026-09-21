@@ -24,6 +24,15 @@ from tests.unit.test_attribute_result_v2_assembler import (
     _result,
 )
 from auto_listing.domain.ai_workflows import TitleResult
+from auto_listing.domain.attribute_capability import AttributeCapabilityResult
+from auto_listing.domain.title_capability import (
+    BusinessStatus,
+    ExecutionStatus,
+    TitleCapabilityResult,
+)
+
+
+VALID_TITLE = "贝雷帽女秋冬毛呢百搭显脸小复古文艺气质英伦风圆脸大头围画家帽"
 
 
 class FakeAttributeReader:
@@ -46,6 +55,7 @@ class IncompleteAttributeReader(FakeAttributeReader):
     """返回缺少一个必填普通属性的结果。"""
 
     def load_result(self, job_id: str):
+        """执行 load_result 对应的处理逻辑。"""
         result = _result()
         missing_name = next(
             name for name, prop in result.cat_prop.items() if prop.required
@@ -76,7 +86,7 @@ class FakeAiReader:
 
     def load_title_result(self, job_id: str) -> TitleResult:
         """返回固定标题候选。"""
-        return TitleResult(raw_text="标题", candidates=["1688 新标题"])
+        return TitleResult(raw_text=VALID_TITLE, candidates=[VALID_TITLE])
 
     def load_image_groups(self, job_id: str):
         """返回固定三类图片。"""
@@ -211,7 +221,7 @@ def test_assemble_advances_state_and_saves_snapshots(tmp_path: Path) -> None:
 
     draft = workflow.assemble("TASK-1")
 
-    assert draft.selected_title == "1688 新标题"
+    assert draft.selected_title == VALID_TITLE
     assert repository.load("TASK-1").state is TaskState.DRAFT_READY
     assert artifacts.exists("TASK-1", OPERATIONS_PROFILE_PATH)
     assert artifacts.exists("TASK-1", SCHEMA_BASE_RAW_PATH)
@@ -222,17 +232,74 @@ def test_assemble_advances_state_and_saves_snapshots(tmp_path: Path) -> None:
         "get_sub_schema",
         "get_sub_schema",
         "get_sub_schema",
+        "get_sub_schema",
     ]
     # 数量报价流水线下：初次预检用价格阶梯；第二阶段以规格报价形态初始化
     # SKU 字段；第三阶段再切回数量报价形态收敛规则。
-    first_phase, second_phase, third_phase = schema.sub_schema_calls
+    first_phase, second_phase, third_phase, cascade_phase = schema.sub_schema_calls
     assert "priceRange" in first_phase["data"]
     assert "skuTable" not in first_phase["data"]
     assert "skuTable" in second_phase["data"]
     assert "priceRange" not in second_phase["data"]
     assert "priceRange" in third_phase["data"]
     assert "skuTable" not in third_phase["data"]
+    assert "priceRange" in cascade_phase["data"]
+    assert "skuTable" not in cascade_phase["data"]
     assert resolver.calls == 1
+
+
+def test_assemble_accepts_canonical_capability_results_without_legacy_readers(
+    tmp_path: Path,
+) -> None:
+    """正式汇合应直接消费主 Agent 的 typed capability 结果。"""
+    repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
+    repository.create("TASK-1")
+    schema = FakeSchemaGateway()
+    resolver = FakeOperationsResolver()
+    workflow = DraftAssemblyWorkflow(
+        repository,
+        DraftStore(tmp_path),
+        ArtifactStore(tmp_path),
+        None,
+        None,
+        schema,
+        tmp_path / "operations.xlsx",
+        operations_resolver=resolver,
+    )
+    attribute_output = _result()
+    selected_attributes = {
+        key: value.value
+        for key, value in attribute_output.cat_prop.items()
+        if value.value is not None
+    }
+    title = TitleCapabilityResult(
+        execution_status=ExecutionStatus.COMPLETED,
+        business_status=BusinessStatus.SUCCESS,
+        publishable=True,
+        selected_title="1688 canonical 标题",
+        all_candidates=["1688 canonical 标题", "备用标题"],
+        valid_count=2,
+    )
+    attribute = AttributeCapabilityResult(
+        execution_status=ExecutionStatus.COMPLETED,
+        business_status=BusinessStatus.SUCCESS,
+        publishable=True,
+        output=attribute_output,
+        selected_attributes=selected_attributes,
+        all_candidates=[selected_attributes],
+        valid_count=1,
+        final_schema_stable=True,
+    )
+
+    draft = workflow.assemble(
+        "TASK-1",
+        title_capability=title,
+        attribute_capability=attribute,
+        image_groups=_images(),
+    )
+
+    assert draft.selected_title == "1688 canonical 标题"
+    assert repository.load("TASK-1").state is TaskState.DRAFT_READY
 
 
 def test_missing_branch_stays_workflows_running_and_records_error(tmp_path: Path) -> None:
@@ -266,7 +333,7 @@ def test_incomplete_attribute_result_is_saved_as_editable_partial_draft(
     draft = DraftStore(tmp_path).load("TASK-1")
     missing_name = next(name for name, item in draft.attributes.items() if item.value is None)
     assert draft.confirmed is False
-    assert draft.selected_title == "1688 新标题"
+    assert draft.selected_title == VALID_TITLE
     assert draft.attributes[missing_name].text is None
     assert repository.load("TASK-1").state is TaskState.RESULTS_READY
 

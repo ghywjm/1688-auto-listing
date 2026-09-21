@@ -40,6 +40,9 @@ from auto_listing.services.buyer_protection_service import (
 )
 from auto_listing.services.input_image_service import InputDirectoryResolver, read_local_video
 from auto_listing.services.payload_validation_service import validate_payload
+from auto_listing.services.pricing_sku_compatibility import (
+    PricingSkuCompatibilityProtocol,
+)
 from auto_listing.services.schema_service import merge_sub_schema, parse_schema
 
 
@@ -80,6 +83,7 @@ class PayloadWorkflow:
     def prepare(self, job_id: str) -> PublishPayload:
         """上传缺失图片、生成最终参数并在零错误时推进到可发布准备状态。"""
         draft = self.draft_reader.load(job_id)
+        PricingSkuCompatibilityProtocol().validate(draft, require_skus=True)
         if not draft.confirmed:
             raise PayloadValidationError(
                 [

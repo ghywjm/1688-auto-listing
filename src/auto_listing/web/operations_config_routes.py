@@ -128,14 +128,21 @@ def _write_operations_config(path: Path, config: OperationsConfig) -> None:
     # 写入物流配置表
     logistics_sheet = workbook.create_sheet("logistics_profiles")
     logistics_sheet.append(SHEET_COLUMNS["logistics_profiles"])
-    for row in config.logistics_profiles:
-        logistics_sheet.append([row.style_code, row.freight_template_name])
+    for logistics_row in config.logistics_profiles:
+        logistics_sheet.append([
+            logistics_row.style_code,
+            logistics_row.freight_template_name,
+        ])
 
     # 写入数量报价表
     pricing_sheet = workbook.create_sheet("pricing_rules")
     pricing_sheet.append(SHEET_COLUMNS["pricing_rules"])
-    for row in config.pricing_rules:
-        pricing_sheet.append([row.style_code, row.begin_amount, row.unit_price])
+    for pricing_row in config.pricing_rules:
+        pricing_sheet.append([
+            pricing_row.style_code,
+            pricing_row.begin_amount,
+            pricing_row.unit_price,
+        ])
 
     try:
         workbook.save(path)

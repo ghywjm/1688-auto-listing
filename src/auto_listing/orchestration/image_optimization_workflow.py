@@ -3,8 +3,7 @@
 import time
 from pathlib import Path
 
-from auto_listing.adapters.coze_client import CozeAsyncClient
-from auto_listing.application.ports import DraftRepository, TaskRepository
+from auto_listing.application.ports import CozeGateway, DraftRepository, TaskRepository
 from auto_listing.domain.ai_workflows import RemoteRunStatus
 from auto_listing.domain.draft import ImageOptimizationTarget, ProductDraft
 from auto_listing.domain.errors import ExternalWorkflowError
@@ -19,7 +18,7 @@ class ImageOptimizationWorkflow:
         task_repository: TaskRepository,
         draft_repository: DraftRepository,
         service: ImageOptimizationService,
-        coze_client: CozeAsyncClient | None = None,
+        coze_client: CozeGateway | None = None,
         coze_workflow_id: str = "",
         output_dir: Path | None = None,
         poll_interval: int = 15,
@@ -103,12 +102,15 @@ class ImageOptimizationWorkflow:
             })
 
         # 调用 Coze 图片工作流（优化模式）
-        parameters = {
+        parameters: dict[str, object] = {
             "optimization_items": optimization_items,
         }
 
         # 上传本地图片文件（如果有）
-        parameters = self._coze_client.upload_parameters(parameters)
+        coze_client = self._coze_client
+        if coze_client is None:
+            raise ExternalWorkflowError("Coze 客户端未配置")
+        parameters = coze_client.upload_parameters(parameters)
 
         # 调试：打印上传后的参数
         import json
@@ -116,7 +118,7 @@ class ImageOptimizationWorkflow:
         print(json.dumps(parameters, indent=2, ensure_ascii=False))
 
         # 提交工作流
-        run_result = self._coze_client.submit(self._coze_workflow_id, parameters)
+        run_result = coze_client.submit(self._coze_workflow_id, parameters)
 
         # 轮询等待工作流完成
         elapsed_time = 0
@@ -124,7 +126,7 @@ class ImageOptimizationWorkflow:
             time.sleep(self._poll_interval)
             elapsed_time += self._poll_interval
 
-            status_result = self._coze_client.retrieve(
+            status_result = coze_client.retrieve(
                 self._coze_workflow_id,
                 run_result.remote_id,
             )

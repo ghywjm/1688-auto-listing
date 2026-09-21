@@ -1,6 +1,6 @@
 """测试图片优化工作流的集成逻辑。"""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -9,7 +9,6 @@ from auto_listing.domain.draft import (
     DraftCategory,
     DraftImages,
     ImageOptimizationTarget,
-    ProductDraft,
     create_product_draft,
 )
 from auto_listing.domain.errors import ExternalWorkflowError
@@ -56,8 +55,7 @@ def setup_task_and_draft(workflow, tmp_path):
     job_id = "TEST-IMG-OPT-001"
 
     # 创建任务
-    from auto_listing.domain.task import TaskState
-    task = workflow._task_repository.create(job_id)
+    workflow._task_repository.create(job_id)
 
     # 创建草稿
     category = DraftCategory(
@@ -78,7 +76,6 @@ def setup_task_and_draft(workflow, tmp_path):
     )
 
     # 直接写入文件（绕过乐观锁检查）
-    import json
     draft_dir = tmp_path / "output" / job_id
     draft_dir.mkdir(parents=True, exist_ok=True)
     draft_file = draft_dir / "draft.json"

@@ -63,6 +63,11 @@ class FakeAttributeGateway:
             self.on_retrieve()
         return self.refreshed
 
+    def resume_human(self, task_id: str) -> RemoteRunResult:
+        self.resume_calls = getattr(self, "resume_calls", []) + [task_id]
+        return RemoteRunResult(remote_id=task_id, status=RemoteRunStatus.RUNNING,
+            raw_response={"peer_task_id": "browser-task-1"})
+
 
 def _input(product_code: str = "ADXPC") -> AttributeWorkflowTaskInputV2:
     """构造最小属性工作流输入。"""
@@ -119,6 +124,27 @@ def test_refresh_attribute_without_submission_reports_pending_state(tmp_path: Pa
 
     with pytest.raises(not_submitted_error, match="属性工作流任务尚未提交"):
         service.refresh("TASK-1")
+
+
+def test_human_wait_is_persisted_and_resumed_with_matching_peer_id(tmp_path: Path) -> None:
+    gateway = FakeAttributeGateway()
+    service, artifacts = _service(tmp_path, gateway)
+    service.submit("TASK-1", _input())
+    gateway.refreshed = RemoteRunResult(remote_id="resp-attr-1",
+        status=RemoteRunStatus.WAITING_USER,
+        raw_response={"peer_task_id": "browser-task-1", "interaction_type": "HUMAN_ACTION",
+            "message": "请完成浏览器验证"})
+
+    assert service.refresh("TASK-1").status is RemoteRunStatus.WAITING_USER
+    assert service.pending_human_interaction("TASK-1") == {
+        "peer_task_id": "browser-task-1", "message": "请完成浏览器验证"}
+    with pytest.raises(WorkflowInputError, match="任务 ID"):
+        service.resume_human("TASK-1", "another-task")
+    assert getattr(gateway, "resume_calls", []) == []
+    resumed = service.resume_human("TASK-1", "browser-task-1")
+    assert resumed.status is RemoteRunStatus.RUNNING
+    assert gateway.resume_calls == ["resp-attr-1"]
+    assert artifacts.read_json("TASK-1", "attributes/status.json")["status"] == "RUNNING"
 
 
 def test_refresh_attribute_does_not_recreate_deleted_task_artifacts(tmp_path: Path) -> None:

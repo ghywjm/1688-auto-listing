@@ -15,6 +15,9 @@ dependencies = [
   "pydantic-settings>=2.7,<3",
   "python-multipart>=0.0.20,<1",
   "httpx>=0.28,<1",
+  "langgraph>=1.2,<2",
+  "langchain-openai>=1,<2",
+  "langgraph-checkpoint-sqlite>=3.1,<4",
   "cozepy>=0.20,<1",
   "Pillow>=10,<12",
   "openpyxl>=3.1,<4",
@@ -23,6 +26,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
   "pytest>=8,<10",
+  "pytest-asyncio>=0.24,<1",
   "httpx2>=2.5,<3",
   "mypy>=1.15,<2",
   "pytest-cov>=6,<8",
@@ -39,6 +43,7 @@ where = ["src"]
 addopts = "-q --import-mode=importlib --basetemp=.pytest-tmp"
 testpaths = ["tests"]
 pythonpath = ["src"]
+asyncio_mode = "auto"
 
 [tool.ruff]
 target-version = "py311"

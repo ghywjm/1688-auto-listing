@@ -50,6 +50,10 @@ def collect_child_property_queries(
         if len(opt_types) != 1:
             raise SchemaStructureError(f"属性 {name} 的 childPropUrl 缺少唯一 optType")
         opt_type = opt_types[0]
+        # cbuRender 是发布后台的页面渲染动作，getSubSchema 已经返回其联动属性；
+        # 它不是 product.asyncQueryInfo.getInfo 接受的查询类型。
+        if opt_type == "cbuRender":
+            continue
         if opt_type not in seen:
             seen.add(opt_type)
             queries.append(opt_type)

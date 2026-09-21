@@ -300,6 +300,36 @@ class AttributeAiWorkflow:
         )
         return result
 
+    def resume_human(self, job_id: str, peer_task_id: str) -> RemoteRunResult:
+        """在明确的人工操作后继续本地属性图的原外部任务。"""
+        self._ensure_task_active(job_id)
+        submission = self._load_optional_run(job_id, SUBMISSION_PATH)
+        if submission is None:
+            raise WorkflowNotSubmittedError("属性工作流任务尚未提交")
+        status = self._load_optional_run(job_id, STATUS_PATH)
+        if status is None or status.status is not RemoteRunStatus.WAITING_USER:
+            raise WorkflowInputError("属性工作流尚未进入人工等待")
+        if not peer_task_id or peer_task_id != status.raw_response.get("peer_task_id"):
+            raise WorkflowInputError("同行任务 ID 与待恢复任务不一致")
+        resume = getattr(self.gateway, "resume_human", None)
+        if resume is None:
+            raise WorkflowInputError("属性工作流不支持人工恢复")
+        result = resume(submission.remote_id)
+        self.artifact_repository.write_json(job_id, STATUS_PATH, result.model_dump(mode="json"))
+        return result
+
+    def pending_human_interaction(self, job_id: str) -> dict[str, str] | None:
+        """从持久化属性状态读取当前待处理的浏览器任务。"""
+        self._ensure_task_active(job_id)
+        snapshot = self._load_optional_run(job_id, STATUS_PATH)
+        if snapshot is None or snapshot.status is not RemoteRunStatus.WAITING_USER:
+            return None
+        peer_task_id = snapshot.raw_response.get("peer_task_id")
+        if not isinstance(peer_task_id, str) or not peer_task_id:
+            raise WorkflowOutputError("属性人工等待缺少同行任务 ID")
+        return {"peer_task_id": peer_task_id,
+                "message": str(snapshot.raw_response.get("message") or "同行任务等待人工操作")}
+
     def _persist_failure(self, job_id: str, result: RemoteRunResult) -> None:
         """把属性业务或契约失败保存为真实失败终态。"""
         self.execution_budget.mark_status(job_id, "attributes", result)

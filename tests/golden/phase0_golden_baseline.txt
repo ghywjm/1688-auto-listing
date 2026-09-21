@@ -1,0 +1,16 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.13, pytest-9.1.1, pluggy-1.6.0
+rootdir: /Users/bln/1688商品发布/1688上架
+configfile: pyproject.toml
+plugins: anyio-4.14.2
+collected 37 items
+
+tests/golden/test_attribute_source_priority.py ......                    [ 16%]
+tests/golden/test_dynamic_schema.py .....                                [ 29%]
+tests/golden/test_input_snapshot.py ......                               [ 45%]
+tests/golden/test_publish_safety.py ......                               [ 62%]
+tests/golden/test_quantity_pricing_protocol.py ..s                       [ 70%]
+tests/golden/test_sku_and_sale_properties.py ....                        [ 81%]
+tests/golden/test_title_business_contract.py .......                     [100%]
+
+======================== 36 passed, 1 skipped in 0.10s =========================

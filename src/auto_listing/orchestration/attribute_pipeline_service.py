@@ -273,6 +273,8 @@ class AttributePipelineService:
         if not self.artifact_repository.exists(task_id, ATTRIBUTE_RETRY_STATE_PATH):
             return None
         data = self.artifact_repository.read_json(task_id, ATTRIBUTE_RETRY_STATE_PATH)
+        if not isinstance(data, dict):
+            return None
         return RetryState(
             attempt=data.get("attempt", 0),
             last_error=data.get("last_error"),

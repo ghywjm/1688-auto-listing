@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from auto_listing.application.contracts import AttributeWorkflowInputV1
@@ -82,7 +82,7 @@ def create_full_pipeline_router() -> APIRouter:
         try:
             title_result = ai_workflow.submit_title(task_id, body.title_input)
             title_remote_id = title_result.remote_id
-        except Exception as exc:
+        except Exception:
             # 标题失败不阻塞其他工作流
             pass
 
@@ -90,7 +90,7 @@ def create_full_pipeline_router() -> APIRouter:
         try:
             image_result = ai_workflow.submit_images(task_id, body.image_input)
             image_remote_id = image_result.remote_id
-        except Exception as exc:
+        except Exception:
             # 图片失败不阻塞其他工作流
             pass
 

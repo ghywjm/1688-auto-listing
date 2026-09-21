@@ -88,6 +88,17 @@ class Settings(BaseSettings):
     task_published_retention_days: int = Field(default=30, ge=1, le=3650)
     task_rejected_retention_days: int = Field(default=14, ge=1, le=3650)
     workflow_poll_interval_seconds: float = Field(default=10.0, ge=2.0, le=300.0)
+    peer_attribute_base_url: str = Field(
+        default="", validation_alias=AliasChoices("PEER_ATTRIBUTE_BASE_URL", "AUTO_LISTING_PEER_ATTRIBUTE_BASE_URL")
+    )
+    peer_attribute_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("PEER_ATTRIBUTE_API_KEY", "AUTO_LISTING_PEER_ATTRIBUTE_API_KEY")
+    )
+    peer_attribute_poll_interval_seconds: float = Field(default=2, gt=0)
+    peer_attribute_poll_timeout_seconds: float = Field(default=60, gt=0)
+    attribute_relevance_model: str = Field(default="", validation_alias=AliasChoices("ATTRIBUTE_RELEVANCE_MODEL"))
+    attribute_model_api_key: SecretStr | None = Field(default=None, validation_alias=AliasChoices("OPENAI_API_KEY"))
+    attribute_model_base_url: str | None = Field(default=None, validation_alias=AliasChoices("OPENAI_BASE_URL"))
     attribute_workflow_url: str = ""
     attribute_workflow_api_key: SecretStr | None = Field(
         default=None,
@@ -222,6 +233,21 @@ class Settings(BaseSettings):
     def resolved_task_database(self) -> Path:
         """返回新流水线独立于任务产物目录的 SQLite 路径。"""
         return self.resolved_output_dir / ".state" / "tasks.sqlite3"
+
+    @property
+    def resolved_agent_session_database(self) -> Path:
+        """返回与 Task DB 分离的 Agent Session SQLite 路径。"""
+        return self.resolved_output_dir / ".state" / "agent_sessions.sqlite3"
+
+    @property
+    def resolved_checkpoint_database(self) -> Path:
+        """返回与业务数据库分离的 LangGraph checkpoint 路径。"""
+        return self.resolved_output_dir / ".state" / "langgraph_checkpoints.sqlite3"
+
+    @property
+    def resolved_session_asset_dir(self) -> Path:
+        """返回 commit 前 Session 素材的独立存储目录。"""
+        return self.resolved_output_dir / ".state" / "session_assets"
 
     @property
     def resolved_operations_workbook(self) -> Path:

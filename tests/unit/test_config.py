@@ -117,3 +117,17 @@ def test_settings_regular_checkout_reads_its_own_env(
 
     assert settings.api_key is not None
     assert settings.api_key.get_secret_value() == "regular-secret"
+
+
+def test_agent_state_paths_are_independent(tmp_path: Path) -> None:
+    """Session、Task、Checkpoint 和提交前素材不得共享存储路径。"""
+    settings = Settings(_env_file=None, project_root=tmp_path)
+
+    database_paths = {
+        settings.resolved_task_database,
+        settings.resolved_agent_session_database,
+        settings.resolved_checkpoint_database,
+    }
+
+    assert len(database_paths) == 3
+    assert settings.resolved_session_asset_dir != settings.resolved_input_dir

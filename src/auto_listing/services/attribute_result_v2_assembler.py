@@ -6,7 +6,8 @@ from decimal import Decimal
 
 from pydantic import JsonValue
 
-from auto_listing.domain.ai_workflows import ImageGroups, TitleResult
+from auto_listing.domain.ai_workflows import ImageGroups
+from auto_listing.domain.title_capability import TitleCapabilityResult
 from auto_listing.domain.attribute_workflows import (
     AttributeSkuResultV2,
     AttributeWorkflowOutputV2,
@@ -33,7 +34,7 @@ from auto_listing.domain.operations import EffectiveOperationsProfile
 def assemble_attribute_result_v2(
     attribute_result: AttributeWorkflowOutputV2,
     schema: NormalizedSchema,
-    title_result: TitleResult,
+    title_result: TitleCapabilityResult,
     image_groups: ImageGroups,
     operations_profile: EffectiveOperationsProfile,
     *,
@@ -57,9 +58,7 @@ def assemble_attribute_result_v2(
     selected_title = (
         existing_draft.selected_title.strip()
         if existing_draft is not None and existing_draft.selected_title.strip()
-        else title_result.candidates[0]
-        if title_result.candidates
-        else ""
+        else title_result.selected_title or ""
     )
     if not selected_title:
         raise DraftValidationError(["商品标题尚未填写"])
@@ -71,7 +70,7 @@ def assemble_attribute_result_v2(
             scene=attribute_result.scene,
             schema_hash=schema.schema_hash,
         ),
-        title_candidates=title_result.candidates,
+        title_candidates=title_result.all_candidates,
         selected_title=selected_title,
         attributes=attributes,
         sale_properties=sale_properties,
@@ -96,7 +95,7 @@ def assemble_attribute_result_v2(
 def build_partial_attribute_result_v2(
     attribute_result: AttributeWorkflowOutputV2,
     schema: NormalizedSchema,
-    title_result: TitleResult,
+    title_result: TitleCapabilityResult,
     image_groups: ImageGroups,
     *,
     job_id: str,
@@ -135,8 +134,8 @@ def build_partial_attribute_result_v2(
             scene=attribute_result.scene,
             schema_hash=schema.schema_hash,
         ),
-        title_candidates=title_result.candidates,
-        selected_title=title_result.candidates[0] if title_result.candidates else "",
+        title_candidates=title_result.all_candidates,
+        selected_title=title_result.selected_title or "",
         attributes=attributes,
         images=DraftImages(
             image_urls_id=image_groups.image_urls_id,

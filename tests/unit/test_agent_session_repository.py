@@ -1,0 +1,204 @@
+"""Agent Session Repository 测试。"""
+
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from auto_listing.domain.agent_session import (
+    AgentMessage,
+    AgentSession,
+    AgentSessionStatus,
+    ListingAction,
+    ListingGoal,
+    PendingInteraction,
+    PendingInteractionStatus,
+    PendingInteractionType,
+    ProductContext,
+    PublishPolicy,
+)
+from auto_listing.domain.errors import InvalidStateTransitionError
+from auto_listing.storage.sqlite_agent_session_repository import (
+    SQLiteAgentSessionRepository,
+)
+
+
+@pytest.fixture
+def temp_db(tmp_path: Path) -> Path:
+    """创建临时数据库路径。"""
+    return tmp_path / "test_agent_sessions.sqlite3"
+
+
+@pytest.fixture
+def repository(temp_db: Path) -> SQLiteAgentSessionRepository:
+    """创建 Repository 实例。"""
+    return SQLiteAgentSessionRepository(temp_db)
+
+
+def test_save_and_load_session(repository: SQLiteAgentSessionRepository):
+    """测试保存和加载 Session。"""
+    session = AgentSession(
+        session_id="TEST-SESSION-001",
+        status=AgentSessionStatus.ACTIVE,
+        goal=ListingGoal(
+            action=ListingAction.CREATE_LISTING,
+            scope="新商品上架",
+            publish_policy=PublishPolicy.CONFIRM_BEFORE_PUBLISH,
+        ),
+        product_context=ProductContext(
+            product_name="测试商品",
+            product_code="TEST-001",
+        ),
+    )
+
+    # 保存
+    repository.save(session)
+
+    # 加载
+    loaded = repository.load("TEST-SESSION-001")
+
+    assert loaded.session_id == session.session_id
+    assert loaded.status == session.status
+    assert loaded.revision == session.revision
+    assert loaded.goal is not None
+    assert loaded.goal.action == ListingAction.CREATE_LISTING
+    assert loaded.product_context.product_name == "测试商品"
+
+
+def test_cas_revision_check(repository: SQLiteAgentSessionRepository):
+    """测试 CAS revision 并发控制。"""
+    session = AgentSession(
+        session_id="TEST-CAS-001",
+        status=AgentSessionStatus.ACTIVE,
+    )
+
+    # 首次保存
+    repository.save(session)
+
+    # 加载
+    loaded = repository.load("TEST-CAS-001")
+    assert loaded.revision == 0
+
+    # 再次保存（revision 应该增加）
+    repository.save(loaded)
+    reloaded = repository.load("TEST-CAS-001")
+    assert reloaded.revision == 1
+
+    # 尝试用旧 revision 保存（应该失败）
+    with pytest.raises(InvalidStateTransitionError):
+        repository.save(loaded)  # loaded 的 revision 还是 0
+
+
+def test_exists_check(repository: SQLiteAgentSessionRepository):
+    """测试 Session 存在性检查。"""
+    assert not repository.exists("NONEXISTENT")
+
+    session = AgentSession(session_id="TEST-EXISTS-001")
+    repository.save(session)
+
+    assert repository.exists("TEST-EXISTS-001")
+
+
+def test_list_active_sessions(repository: SQLiteAgentSessionRepository):
+    """测试列出活跃 Sessions。"""
+    # 创建几个不同状态的 Sessions
+    active = AgentSession(
+        session_id="ACTIVE-001",
+        status=AgentSessionStatus.ACTIVE,
+    )
+    waiting = AgentSession(
+        session_id="WAITING-001",
+        status=AgentSessionStatus.WAITING_FOR_USER,
+    )
+    completed = AgentSession(
+        session_id="COMPLETED-001",
+        status=AgentSessionStatus.COMPLETED,
+    )
+
+    repository.save(active)
+    repository.save(waiting)
+    repository.save(completed)
+
+    # 列出活跃的
+    active_sessions = repository.list_active_sessions()
+
+    assert len(active_sessions) == 2
+    session_ids = {s.session_id for s in active_sessions}
+    assert "ACTIVE-001" in session_ids
+    assert "WAITING-001" in session_ids
+    assert "COMPLETED-001" not in session_ids
+
+
+def test_save_and_list_messages(repository: SQLiteAgentSessionRepository):
+    """测试保存和列出消息。"""
+    session = AgentSession(session_id="TEST-MSG-001")
+    repository.save(session)
+
+    # 保存消息
+    msg1 = AgentMessage(
+        message_id=str(uuid4()),
+        session_id="TEST-MSG-001",
+        role="user",
+        content="你好",
+    )
+    msg2 = AgentMessage(
+        message_id=str(uuid4()),
+        session_id="TEST-MSG-001",
+        role="assistant",
+        content="你好！我可以帮你上架商品",
+    )
+
+    repository.save_message(msg1)
+    repository.save_message(msg2)
+
+    # 列出消息
+    messages = repository.list_messages("TEST-MSG-001")
+
+    assert len(messages) == 2
+    assert messages[0].role == "user"
+    assert messages[1].role == "assistant"
+
+
+def test_save_and_get_interactions(repository: SQLiteAgentSessionRepository):
+    """测试保存和获取 Interactions。"""
+    session = AgentSession(session_id="TEST-INT-001")
+    repository.save(session)
+
+    # 创建 Interaction
+    interaction = PendingInteraction(
+        interaction_id="INT-001",
+        session_id="TEST-INT-001",
+        type=PendingInteractionType.SELECTION,
+        status=PendingInteractionStatus.PENDING,
+        reason_code="category_ambiguous",
+        message="请选择商品类目",
+        options=[
+            {"value": "1234", "label": "帽子"},
+            {"value": "5678", "label": "手套"},
+        ],
+    )
+
+    repository.save_interaction(interaction)
+
+    # 获取待处理的
+    pending = repository.get_pending_interactions("TEST-INT-001")
+
+    assert len(pending) == 1
+    assert pending[0].interaction_id == "INT-001"
+    assert pending[0].type == PendingInteractionType.SELECTION
+    assert len(pending[0].options) == 2
+
+
+def test_link_session_task(repository: SQLiteAgentSessionRepository):
+    """测试关联 Session 和 Task。"""
+    session = AgentSession(session_id="TEST-LINK-001")
+    repository.save(session)
+
+    # 关联 Task
+    repository.link_session_task("TEST-LINK-001", "TASK-001")
+    repository.link_session_task("TEST-LINK-001", "TASK-002")
+
+    # 重复关联应该被忽略（INSERT OR IGNORE）
+    repository.link_session_task("TEST-LINK-001", "TASK-001")
+
+    # TODO: 添加查询关联的方法和测试

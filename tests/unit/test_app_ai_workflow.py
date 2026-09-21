@@ -11,9 +11,17 @@ from auto_listing.app import (
     build_attribute_ai_workflow,
     build_directory_ai_workflow,
     build_draft_assembly_workflow,
+    load_attribute_capability_result,
+    load_or_assemble_draft,
+    load_title_capability_result,
+    wait_for_resumed_attribute,
 )
 from auto_listing.config import Settings
+from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
+from auto_listing.domain.attribute_workflows import AttributeWorkflowOutputV2
 from auto_listing.domain.errors import ExternalConfigurationError
+from auto_listing.domain.task import TaskState
+from auto_listing.domain.title_capability import ExecutionStatus
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 
 
@@ -34,7 +42,7 @@ def test_build_ai_workflow_returns_none_without_provider_configuration(
     settings = _settings(tmp_path)
     repository = SQLiteTaskRepository(settings.resolved_task_database)
 
-    with httpx.Client() as http_client:
+    with httpx.Client(trust_env=False) as http_client:
         assert build_ai_workflow(settings, repository, http_client) is None
 
 
@@ -48,7 +56,7 @@ def test_build_ai_workflow_rejects_partial_bailian_configuration(
     )
     repository = SQLiteTaskRepository(settings.resolved_task_database)
 
-    with httpx.Client() as http_client:
+    with httpx.Client(trust_env=False) as http_client:
         with pytest.raises(ExternalConfigurationError, match="百炼"):
             build_ai_workflow(settings, repository, http_client)
 
@@ -62,7 +70,7 @@ def test_build_ai_workflow_enables_bailian_independently(tmp_path: Path) -> None
     )
     repository = SQLiteTaskRepository(settings.resolved_task_database)
 
-    with httpx.Client() as http_client:
+    with httpx.Client(trust_env=False) as http_client:
         workflow = build_ai_workflow(settings, repository, http_client)
 
     assert workflow is not None
@@ -112,36 +120,38 @@ def test_build_directory_ai_workflow_wires_attribute_branch(
     assert workflow.input_resolver.root == tmp_path / "workflow-inputs"
 
 
-def test_build_attribute_ai_workflow_returns_none_without_configuration(
+def test_build_attribute_ai_workflow_keeps_local_entry_without_bailian_configuration(
     tmp_path: Path,
 ) -> None:
-    """属性百炼应用未配置时不装配空编排器。"""
+    """缺少百炼配置仍装配本地能力；执行时报告具体缺失依赖。"""
     settings = _settings(tmp_path)
     repository = SQLiteTaskRepository(settings.resolved_task_database)
 
-    with httpx.Client() as http_client:
-        assert build_attribute_ai_workflow(settings, repository, http_client) is None
+    with httpx.Client(trust_env=False) as http_client:
+        workflow = build_attribute_ai_workflow(settings, repository, http_client)
+        assert workflow.gateway.dependencies.peer_collector is None
+        workflow.gateway.close()
 
 
 def test_build_attribute_ai_workflow_rejects_partial_configuration(
     tmp_path: Path,
 ) -> None:
-    """属性应用凭证只配置一半时拒绝启动。"""
+    """同行独立服务只配置一半时给出明确配置错误。"""
     settings = _settings(
         tmp_path,
-        bailian_attribute_app_id=SecretStr("attribute-app"),
+        peer_attribute_base_url="http://peer.test",
     )
     repository = SQLiteTaskRepository(settings.resolved_task_database)
 
-    with httpx.Client() as http_client:
+    with httpx.Client(trust_env=False) as http_client:
         with pytest.raises(ExternalConfigurationError, match="属性"):
             build_attribute_ai_workflow(settings, repository, http_client)
 
 
-def test_build_attribute_ai_workflow_uses_dedicated_application(
+def test_build_attribute_ai_workflow_replaces_bailian_with_local_gateway(
     tmp_path: Path,
 ) -> None:
-    """属性分支必须使用独立 App ID，不复用标题应用。"""
+    """即使保留旧百炼凭证，新属性提交也只走本地图。"""
     settings = _settings(
         tmp_path,
         bailian_attribute_api_key=SecretStr("attribute-key"),
@@ -150,13 +160,14 @@ def test_build_attribute_ai_workflow_uses_dedicated_application(
     )
     repository = SQLiteTaskRepository(settings.resolved_task_database)
 
-    with httpx.Client() as http_client:
+    with httpx.Client(trust_env=False) as http_client:
         workflow = build_attribute_ai_workflow(settings, repository, http_client)
 
     assert workflow is not None
-    assert workflow.prompt == "运行属性 V2"
-    assert workflow.gateway.api_key == "attribute-key"
-    assert workflow.gateway.app_id == "attribute-app"
+    from auto_listing.adapters.local_attribute_gateway import LocalAttributeGateway
+    assert workflow.prompt == ""
+    assert isinstance(workflow.gateway, LocalAttributeGateway)
+    workflow.gateway.close()
 
 
 def test_build_draft_assembly_requires_all_three_branches(tmp_path: Path) -> None:
@@ -174,3 +185,122 @@ def test_build_draft_assembly_requires_all_three_branches(tmp_path: Path) -> Non
         )
         is None
     )
+
+
+def test_agent_title_reader_uses_persisted_normalized_result() -> None:
+    """主 Agent 应读取当前任务的正式标题产物并重新执行发布门禁。"""
+    title = "贝雷帽女秋冬毛呢百搭显脸小复古文艺气质英伦风圆脸大头围画家帽"
+
+    class Workflow:
+        def has_title_result(self, task_id):
+            assert task_id == "TASK-1"
+            return True
+
+        def load_title_result(self, task_id):
+            from auto_listing.domain.ai_workflows import TitleResult
+
+            return TitleResult(raw_text=title, candidates=[title])
+
+    result = load_title_capability_result(Workflow(), "TASK-1")
+
+    assert result.publishable is True
+    assert result.selected_title == title
+    assert result.evidence_artifact == "TASK-1/title/normalized.json"
+
+
+def test_agent_attribute_reader_preserves_complete_v2_output() -> None:
+    """主 Agent 的属性能力结果必须携带已落盘的完整 V2 产物。"""
+    fixture = Path("tests/fixtures/attribute_workflow_output_v2.json")
+    output = AttributeWorkflowOutputV2.model_validate_json(fixture.read_text(encoding="utf-8"))
+
+    class Workflow:
+        def has_result(self, task_id):
+            assert task_id == "TASK-1"
+            return True
+
+        def load_result(self, task_id):
+            return output
+
+    result = load_attribute_capability_result(Workflow(), "TASK-1")
+
+    assert result.publishable is True
+    assert result.output == output
+    assert result.selected_attributes == {
+        key: value.value for key, value in output.cat_prop.items() if value.value is not None
+    }
+    assert result.schema_hash == output.workflow_schema_fingerprint
+
+
+def test_agent_attribute_reader_exposes_browser_human_wait() -> None:
+    class Workflow:
+        def has_result(self, task_id):
+            return False
+
+        def pending_human_interaction(self, task_id):
+            assert task_id == "TASK-1"
+            return {"peer_task_id": "browser-task-1", "message": "请完成浏览器登录"}
+
+    result = load_attribute_capability_result(Workflow(), "TASK-1")
+    assert result.execution_status is ExecutionStatus.WAITING_USER
+    assert result.stop_reason == "WAITING_FOR_HUMAN"
+    assert result.peer_task_id == "browser-task-1"
+
+
+@pytest.mark.asyncio
+async def test_human_resume_waits_for_attribute_before_main_graph() -> None:
+    class Workflow:
+        def __init__(self):
+            self.statuses = iter((RemoteRunStatus.RUNNING, RemoteRunStatus.COMPLETED))
+            self.calls = []
+
+        def refresh(self, task_id):
+            self.calls.append(task_id)
+            return RemoteRunResult(remote_id="attribute-run", status=next(self.statuses),
+                                   raw_response={})
+
+    workflow = Workflow()
+    result = await wait_for_resumed_attribute(workflow, "TASK-1", 0)
+    assert result.status is RemoteRunStatus.COMPLETED
+    assert workflow.calls == ["TASK-1", "TASK-1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [RemoteRunStatus.WAITING_USER, RemoteRunStatus.FAILED])
+async def test_human_resume_exposes_new_wait_or_failure(status) -> None:
+    class Workflow:
+        def refresh(self, task_id):
+            return RemoteRunResult(remote_id="attribute-run", status=status,
+                                   raw_response={}, error_message="采集失败")
+
+    if status is RemoteRunStatus.FAILED:
+        with pytest.raises(RuntimeError, match="采集失败"):
+            await wait_for_resumed_attribute(Workflow(), "TASK-1", 0)
+    else:
+        assert (await wait_for_resumed_attribute(Workflow(), "TASK-1", 0)).status is status
+
+
+def test_agent_draft_reader_reuses_ready_for_publish_draft() -> None:
+    """已准备好 Payload 的任务必须复用草稿，不能重新触发汇合副作用。"""
+    from types import SimpleNamespace
+
+    expected = object()
+    calls = {"load": 0, "assemble": 0}
+
+    class Tasks:
+        def load(self, task_id):
+            return SimpleNamespace(state=TaskState.READY_FOR_PUBLISH)
+
+    class Drafts:
+        def load(self, task_id):
+            calls["load"] += 1
+            return expected
+
+    class Assembly:
+        def assemble(self, task_id):
+            calls["assemble"] += 1
+            return object()
+
+    result = load_or_assemble_draft(Tasks(), Drafts(), Assembly(), "TASK-1")
+
+    assert result is expected
+    assert calls == {"load": 1, "assemble": 0}

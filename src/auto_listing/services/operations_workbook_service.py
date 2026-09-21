@@ -128,7 +128,7 @@ class OperationsProfileResolver:
             raise WorkflowInputError("运营物流配置的运费模板名称不能为空")
         template_id = next(
             (
-                int(t["id"])  # type: ignore[arg-type]
+                int(str(t["id"]))
                 for t in freight_templates
                 if str(t.get("name", "")).strip() == template_name
             ),

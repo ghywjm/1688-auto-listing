@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+import json
+import re
+
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field, model_validator
@@ -31,7 +34,7 @@ class KeywordGroups(BaseModel):
 
     core_keywords: list[str] = Field(
         default_factory=list,
-        description="核心商品词（最多3个）"
+        description="真实出现的核心商品名及独立别名"
     )
     auxiliary_category_words: list[str] = Field(
         default_factory=list,
@@ -107,14 +110,21 @@ class RiskControl(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def normalize_noise_words(cls, value):
-        """兼容模型偶发返回的字符串噪声词，统一为结构化记录。"""
-        if isinstance(value, dict) and isinstance(value.get("noise_words"), list):
-            value = dict(value)
-            value["noise_words"] = [
-                {"keyword": item, "reason": "模型未提供原因"} if isinstance(item, str) else item
-                for item in value["noise_words"]
-            ]
+    def normalize_structured_risk_words(cls, value):
+        """兼容模型偶发返回的字符串风险词，统一为结构化记录。"""
+        if not isinstance(value, dict):
+            return value
+
+        value = dict(value)
+        for field_name in ("brand_risk_words", "noise_words"):
+            words = value.get(field_name)
+            if isinstance(words, list):
+                value[field_name] = [
+                    {"keyword": item, "reason": "模型未提供原因"}
+                    if isinstance(item, str)
+                    else item
+                    for item in words
+                ]
         return value
 
 
@@ -168,13 +178,19 @@ class KeywordParserService:
         Returns:
             KeywordParseResult: 解析结果
         """
-        # 创建 LLM
+        raw = self.generate_raw({
+            'product_info': product_info, 'current_title': current_title,
+            'task_type': task_type,
+            'clean_titles': '\n'.join(f'{i+1}. {t}' for i, t in enumerate(clean_titles)),
+        })
+        return parse_keyword_response(raw)
+
+    def generate_raw(self, prompt_input: dict) -> str:
+        """调用模型并返回原始文本，结果校验由独立节点负责。"""
         llm = ChatOpenAI(
             model=self.model_name,
             temperature=self.temperature,
         )
-
-        structured_llm = llm.with_structured_output(KeywordParseResult)
 
         # 构建 Prompt
         prompt = ChatPromptTemplate.from_messages([
@@ -182,21 +198,11 @@ class KeywordParserService:
             ("human", self._get_user_prompt()),
         ])
 
-        # 准备输入
-        clean_titles_text = "\n".join([f"{i+1}. {title}" for i, title in enumerate(clean_titles)])
-
-        prompt_input = {
-            "product_info": product_info,
-            "current_title": current_title,
-            "task_type": task_type,
-            "clean_titles": clean_titles_text,
-        }
-
-        # 执行解析
-        chain = prompt | structured_llm
+        chain = prompt | llm
         result = chain.invoke(prompt_input)
-
-        return result
+        if not isinstance(result.content, str):
+            raise ValueError('关键词模型未返回文本响应')
+        return result.content
 
     def _get_system_prompt(self) -> str:
         """获取系统提示词。"""
@@ -212,6 +218,8 @@ class KeywordParserService:
 4. 品牌词、平台词、达人词、同款词、店铺词、促销噪声词不得进入可用关键词池，只能进入 brand_words、brand_risk_words、avoid_words 或 noise_words。
 5. condition_limited_words 固定输出空数组。
 6. 只输出 JSON，不输出 Markdown，不输出解释，不输出分析过程。
+7. 必须输出 product_anchor、relevance_check、risk_control、keyword_groups。
+8. keyword_groups 必须包含下面列出的全部分类字段，缺少对应词时明确输出空数组。
 
 【关键词分类标准】
 1. product_anchor：当前商品主体锚点，优先来自商品信息。
@@ -253,10 +261,10 @@ class KeywordParserService:
 2. 确定 product_anchor。
 3. 提取核心关键词、辅助品类词、长尾关键词、属性词、定位词、语境词、描述词、卖点词。
 4. 识别品牌词、平台词、促销噪声词、店铺词、违规词和谨慎词。
-5. core_keywords 最多2个。
+5. core_keywords 保留所有真实独立商品名候选，不设置固定数量上限。
    第一个 core_keyword 优先使用【商品信息】中的正式商品名称。
    如果商品信息中的完整商品名称能够稳定、准确地指代当前商品，则必须将该完整名称视为一个商品名称原子整体判断，不得仅因为它可以从词面拆成"修饰词 + 较短商品词"就自动拆短。
-   第二个 core_keyword 只有在竞品标题中存在另一个词面独立、能够单独指代当前商品的商品名称、市场叫法、搜索叫法、行业叫法、近义商品名称或同类商品泛称时才输出。
+   其他 core_keyword 必须是竞品标题中真实出现的独立商品名称或别名。
 6. core_keywords 内部禁止包含关系重复。
    第一 core_keyword 确定后，如果其他候选词只是第一 core_keyword 的完整连续子串，则不得再次作为 core_keyword 输出。
    例如抽象结构：
@@ -264,8 +272,64 @@ class KeywordParserService:
    B = A 内部包含的较短商品词
    如果 A 已经被确认作为第一 core_keyword，则不得同时输出：[A, B]
    应只保留：[A]
-   然后继续从其他不被 A 包含的独立商品名称候选中寻找第二 core_keyword。
+   然后继续保留其他不被 A 包含的独立商品名称候选。
    只有当商品信息中的完整名称明显只是普通描述性组合、不能稳定作为商品名称时，才允许拆解并改用其中更基础的商品主体作为第一 core_keyword。
 7. 人群、季节、场景统一放入 context_words，不得放入 positioning_words。
 8. condition_limited_words 固定输出空数组。
 9. 不要生成标题，不要输出候选标题，不要输出 JSON 之外的任何内容。"""
+
+
+def parse_keyword_response(raw: str) -> KeywordParseResult:
+    """归一化已知模型格式偏差，同时保留关键分类的严格校验。"""
+    text = raw.strip()
+    if text.startswith('```'):
+        text = re.sub(r'^```(?:json)?\s*|\s*```$', '', text)
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError('关键词解析结果必须是 JSON 对象')
+    required = {'product_anchor', 'relevance_check', 'risk_control', 'keyword_groups'}
+    if required - data.keys():
+        raise ValueError(f'关键词解析缺少字段：{sorted(required - data.keys())}')
+
+    relevance = data['relevance_check']
+    if isinstance(relevance, bool):
+        data['relevance_check'] = {
+            'is_reliable': relevance,
+            'relevance_status': 'related' if relevance else 'unrelated',
+            'relevance_reason': '',
+        }
+
+    risk_control = data['risk_control']
+    if isinstance(risk_control, dict):
+        risk_control = dict(risk_control)
+        if 'condition_limited_words' not in risk_control:
+            risk_control['condition_limited_words'] = data.get(
+                'condition_limited_words', []
+            )
+        data['risk_control'] = risk_control
+
+    groups = data['keyword_groups']
+    if isinstance(groups, dict):
+        groups = dict(groups)
+        # 模型会省略空品牌数组；该字段为空不影响其余分类的完整性。
+        groups.setdefault('brand_words', [])
+        data['keyword_groups'] = groups
+    if not isinstance(groups, dict) or set(KeywordGroups.model_fields) - groups.keys():
+        raise ValueError('关键词分类字段缺失')
+    context = groups.get('context_words')
+    if not isinstance(context, dict):
+        raise ValueError('context_words 必须是对象')
+    for name in ('audience', 'season', 'scenario'):
+        key = name + '_words'
+        if key not in context and name in context:
+            context[key] = context[name]
+        if key not in context:
+            raise ValueError(f'语境词分类缺失：{key}')
+    result = KeywordParseResult.model_validate(data)
+    if not result.product_anchor.strip():
+        raise ValueError('商品锚点为空')
+    if not result.relevance_check.is_reliable or result.relevance_check.relevance_status == 'unrelated':
+        raise ValueError('同行标题被模型判断为不相关或不可靠')
+    if not result.keyword_groups.core_keywords:
+        raise ValueError('有效同行标题未解析出核心商品词')
+    return result

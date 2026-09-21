@@ -7,6 +7,10 @@ from urllib.parse import urlparse
 
 from auto_listing.domain.marketplace import NormalizedSchema
 from auto_listing.domain.payload import PayloadValidationIssue, PublishPayload
+from auto_listing.services.scheduled_sale_contract import (
+    ScheduledSaleContractError,
+    normalize_cbu_shelf_time,
+)
 
 
 SENSITIVE_MARKERS = ("access_token", "app_secret", "api_key", "signature", "authorization")
@@ -116,6 +120,19 @@ def _validate_schema_components(
                         message=f"“{component.label}”的值不在实时 Schema 选项中",
                     )
                 )
+            if component.ui_type == "cbushelftime":
+                try:
+                    normalized = normalize_cbu_shelf_time(value, fields)
+                except ScheduledSaleContractError:
+                    normalized = None
+                if normalized is None or value != normalized:
+                    issues.append(
+                        PayloadValidationIssue(
+                            code="SCHEDULED_SALE_CONTRACT_INVALID",
+                            field=f"data_body.formValues.{component.component_id}",
+                            message=f"“{component.label}”必须使用实时 Schema 返回的枚举结构",
+                        )
+                    )
         if component.ui_type == "cbu_official_logistics":
             sku_info = value.get("skuInfo") if isinstance(value, Mapping) else None
             if not isinstance(sku_info, list) or not sku_info:

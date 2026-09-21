@@ -1,6 +1,5 @@
 """测试图片优化服务的业务逻辑。"""
 
-from datetime import UTC, datetime
 
 import pytest
 

@@ -155,14 +155,20 @@ class Alibaba1688Client:
         """将已选择的定制服务 V 值绑定到已发布商品。"""
         payload = self._call(
             "custom.offerV.save",
-            {"offerIds": offer_ids, "valueIds": value_ids, "source": source},
+            {
+                "offerIds": json.dumps(offer_ids, separators=(",", ":")),
+                "valueIds": json.dumps(value_ids, separators=(",", ":")),
+                "source": source,
+            },
             namespace="com.alibaba.factory",
         )
         self._raise_top_level_error(payload)
         result = payload.get("result")
         if isinstance(result, Mapping):
             return _is_success(result.get("success"))
-        return bool(result)
+        if result is not None:
+            return bool(result)
+        return _is_success(payload.get("success")) and payload.get("model") is not False
 
     def get_sub_schema(
         self,
@@ -340,6 +346,7 @@ class Alibaba1688Client:
         if file_url is not None:
             params["fileUrl"] = file_url
         else:
+            assert file_data is not None
             files = {"fileData": (file_name[:100], file_data, "application/octet-stream")}
         payload = self._call(
             "alibaba.video.videocenter.upload",
@@ -490,10 +497,18 @@ class Alibaba1688Client:
 
     def _raise_top_level_error(self, payload: Mapping[str, object]) -> None:
         """把旧版类目接口的顶层错误字段转换为领域异常。"""
-        error_code = payload.get("errorCode", payload.get("errCode"))
+        error_code = payload.get(
+            "errorCode",
+            payload.get("errCode", payload.get("bizCode")),
+        )
         success = payload.get("success", payload.get("succes"))
         if error_code not in (None, "", "0", 0) or success is False or success == "false":
-            error_message = payload.get("errorMsg") or payload.get("errMsg") or "未知错误"
+            error_message = (
+                payload.get("errorMsg")
+                or payload.get("errMsg")
+                or payload.get("bizMsg")
+                or "未知错误"
+            )
             raise AlibabaApiError(f"1688 接口失败：{error_code} {error_message}")
 
     def _decode_business_data(

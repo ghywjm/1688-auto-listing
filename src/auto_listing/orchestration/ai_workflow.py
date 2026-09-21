@@ -103,6 +103,11 @@ class AiWorkflow:
         self._ensure_task_active(job_id)
         return self.artifact_store.exists(job_id, "images/groups.json")
 
+    def has_image_submission(self, job_id: str) -> bool:
+        """判断图片分支是否已经取得可安全轮询的远程执行 ID。"""
+        self._ensure_task(job_id)
+        return self.artifact_store.exists(job_id, "images/submission.json")
+
     def submit_title(
         self,
         job_id: str,

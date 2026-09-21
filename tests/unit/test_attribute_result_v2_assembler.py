@@ -9,7 +9,12 @@ from pathlib import Path
 
 import pytest
 
-from auto_listing.domain.ai_workflows import ImageGroups, TitleResult
+from auto_listing.domain.ai_workflows import ImageGroups
+from auto_listing.domain.title_capability import (
+    BusinessStatus,
+    ExecutionStatus,
+    TitleCapabilityResult,
+)
 from auto_listing.domain.attribute_workflows import AttributeWorkflowOutputV2
 from auto_listing.domain.errors import DraftValidationError
 from auto_listing.domain.marketplace import (
@@ -137,13 +142,25 @@ def _images() -> ImageGroups:
     )
 
 
+def _title(*candidates: str) -> TitleCapabilityResult:
+    values = list(candidates or ("1688 新标题", "备用标题"))
+    return TitleCapabilityResult(
+        execution_status=ExecutionStatus.COMPLETED,
+        business_status=BusinessStatus.SUCCESS,
+        publishable=True,
+        selected_title=values[0],
+        all_candidates=values,
+        valid_count=len(values),
+    )
+
+
 def _assemble(raw: dict[str, object] | None = None):
     """使用默认标题、图片和运营配置组装草稿。"""
     result = _result(raw)
     return assemble_attribute_result_v2(
         result,
         _schema(result),
-        TitleResult(raw_text="标题", candidates=["1688 新标题", "备用标题"]),
+        _title(),
         _images(),
         _profile(),
         job_id="TASK-1",
@@ -193,7 +210,7 @@ def test_assembly_uses_manual_values_from_partial_draft() -> None:
     rebuilt = assemble_attribute_result_v2(
         _result(),
         _schema(_result()),
-        TitleResult(raw_text="标题", candidates=["自动标题"]),
+        _title("自动标题"),
         _images(),
         _profile(),
         job_id="TASK-1",
@@ -213,7 +230,7 @@ def test_ignores_attribute_name_missing_from_live_schema() -> None:
     draft = assemble_attribute_result_v2(
         result,
         schema,
-        TitleResult(raw_text="标题", candidates=["标题"]),
+        _title("标题"),
         _images(),
         _profile(),
         job_id="TASK-1",
@@ -282,7 +299,7 @@ def test_rejects_generic_sku_labels_for_multiple_skus() -> None:
         assemble_attribute_result_v2(
             result,
             _schema(result),
-            TitleResult(raw_text="标题", candidates=["标题"]),
+            _title("标题"),
             generic,
             _profile(),
             job_id="TASK-1",

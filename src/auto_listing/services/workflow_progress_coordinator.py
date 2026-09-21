@@ -59,18 +59,6 @@ class DirectoryWorkflowSubmissionProtocol(Protocol):
         """提交标题工作流。"""
         ...
 
-
-class AutomaticPublishProtocol(Protocol):
-    """声明协调器需要的自动发布与重启核对能力。"""
-
-    def publish_automatically(self, task_id: str) -> object:
-        """按任务策略执行一次正式发布。"""
-        ...
-
-    def reconcile(self, task_id: str) -> object:
-        """核对发布中任务的本地持久化事实。"""
-        ...
-
     def submit_images(self, task_id: str, value: DirectoryWorkflowReference) -> object:
         """提交图片工作流。"""
         ...
@@ -83,6 +71,17 @@ class AutomaticPublishProtocol(Protocol):
         """提交属性工作流。"""
         ...
 
+
+class AutomaticPublishProtocol(Protocol):
+    """声明协调器需要的自动发布与重启核对能力。"""
+
+    def publish_automatically(self, task_id: str) -> object:
+        """按任务策略执行一次正式发布。"""
+        ...
+
+    def reconcile(self, task_id: str) -> object:
+        """核对发布中任务的本地持久化事实。"""
+        ...
 
 class WorkflowProgressCoordinator:
     """扫描持久化活动任务，由后端唯一调度远程状态刷新。"""
@@ -238,9 +237,11 @@ class WorkflowProgressCoordinator:
         """在重试上限内自动组装草稿；超出后转人工处理。"""
         if failures >= self.AUTO_ADVANCE_MAX_FAILURES:
             return
+        workflow = self.draft_assembly
+        assert workflow is not None
         logger.info("任务 %s 三路完成，自动组装草稿（第 %d 次）", task_id, failures + 1)
         try:
-            self.draft_assembly.assemble(task_id, operations_profile_id=None)
+            workflow.assemble(task_id, operations_profile_id=None)
             logger.info("任务 %s 草稿组装完成", task_id)
             self._reset_auto_advance_failures(task_id)
         except DraftValidationError as exc:
@@ -259,9 +260,11 @@ class WorkflowProgressCoordinator:
         """在重试上限内自动准备发布参数；超出后转人工处理。"""
         if failures >= self.AUTO_ADVANCE_MAX_FAILURES:
             return
+        workflow = self.payload_workflow
+        assert workflow is not None
         logger.info("任务 %s 草稿就绪，自动准备发布参数（第 %d 次）", task_id, failures + 1)
         try:
-            self.payload_workflow.prepare(task_id)
+            workflow.prepare(task_id)
             logger.info("任务 %s 发布参数准备完成", task_id)
             self._reset_auto_advance_failures(task_id)
         except AssetPendingError as exc:

@@ -128,9 +128,6 @@ class CategoryService:
         """返回动态 Schema，并补入本轮已填写父属性的下一层子属性定义。"""
         result = self.gateway.get_sub_schema(category_id, scene, data_body)
         for opt_type in collect_child_property_queries(result, data_body):
-            try:
-                async_result = self.gateway.query_async_info(opt_type, data_body)
-                result = merge_child_property_schema(result, async_result)
-            except Exception:
-                pass
+            async_result = self.gateway.query_async_info(opt_type, data_body)
+            result = merge_child_property_schema(result, async_result)
         return result

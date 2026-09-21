@@ -14,6 +14,7 @@ WorkflowAttemptStatus = Literal[
     "SUBMISSION_STARTED",
     "QUEUED",
     "RUNNING",
+    "WAITING_USER",
     "COMPLETED",
     "FAILED",
     "CANCELLED",

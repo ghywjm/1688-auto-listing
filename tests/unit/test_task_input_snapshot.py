@@ -6,7 +6,12 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from auto_listing.domain.task_input import TaskInputFile, build_task_input_snapshot
+from auto_listing.domain.agent_session import ListingExecutionInput, PublishPolicy
+from auto_listing.domain.task_input import (
+    TaskInputFile,
+    build_task_input_snapshot,
+    build_task_input_snapshot_v2,
+)
 from auto_listing.domain.errors import WorkflowInputError
 from auto_listing.services.input_upload_service import (
     InputUploadService,
@@ -80,6 +85,45 @@ def test_snapshot_sha_changes_when_file_content_changes() -> None:
     )
 
     assert original.snapshot_sha256 != changed.snapshot_sha256
+
+
+def test_snapshot_v2_sha_is_stable_for_equivalent_execution_input() -> None:
+    """V2 摘要必须只由规范化执行输入和有序文件决定。"""
+    execution_input = ListingExecutionInput(
+        product_name="测试商品",
+        product_code="TEST-001",
+        category_intent="测试类目",
+        category_id=123,
+        pricing_intent="specification",
+        publish_policy=PublishPolicy.CONFIRM_BEFORE_PUBLISH,
+        preferences={"b": 2, "a": 1},
+    )
+    first_file = _file(
+        slot="sku", relative_path="sku/0000.jpg", sha256="a" * 64
+    )
+    second_file = _file(
+        slot="main", relative_path="main/0000.jpg", sha256="b" * 64
+    )
+
+    left = build_task_input_snapshot_v2(
+        task_id="TASK-001",
+        album_name="测试相册",
+        execution_input=execution_input,
+        files=[first_file, second_file],
+    )
+    right = build_task_input_snapshot_v2(
+        task_id="TASK-001",
+        album_name="测试相册",
+        execution_input=execution_input.model_copy(
+            update={"preferences": {"a": 1, "b": 2}}
+        ),
+        files=[second_file, first_file],
+    )
+
+    assert left.version == 2
+    assert left.files == right.files
+    assert left.snapshot_sha256 == right.snapshot_sha256
+    assert left.canonical_json() == right.canonical_json()
 
 
 def _png_bytes(color: str) -> bytes:

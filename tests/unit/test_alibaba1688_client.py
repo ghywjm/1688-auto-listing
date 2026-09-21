@@ -178,6 +178,35 @@ def test_get_schema_rejects_invalid_biz_data_json() -> None:
         client.get_schema(125748004, "popular")
 
 
+def test_save_custom_services_sends_json_arrays_matching_signature() -> None:
+    """定制服务数组必须以同一 JSON 文本参与签名并写入表单。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        form = parse_qs(request.content.decode("utf-8"))
+        assert form["offerIds"] == ["[1084305610578]"]
+        assert form["valueIds"] == ["[5769363]"]
+        assert len(form["_aop_signature"][0]) == 40
+        return httpx.Response(
+            200,
+            json={
+                "headers": {},
+                "success": True,
+                "model": True,
+                "httpStatusCode": 200,
+            },
+        )
+
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
+    )
+
+    assert client.save_custom_services([1084305610578], [5769363]) is True
+
+
 def test_upload_photo_creates_named_album_and_returns_image_reference() -> None:
     """验证相册不存在时先创建，再用 multipart 上传图片并返回官方图片引用。"""
     calls: list[str] = []
@@ -388,6 +417,28 @@ def test_query_async_info_decodes_string_result_json() -> None:
     result = client.query_async_info("cbuRender", {"data": {}})
 
     assert result == {"data": {"catProp": {"fields": {"dataSource": []}}}}
+
+
+def test_query_async_info_exposes_top_level_business_code() -> None:
+    """异步查询失败时保留平台 bizCode，避免退化为未知错误。"""
+
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(
+                    200,
+                    json={"bizCode": "ASY_QUERY_OPTTYPE_NOT_VALID", "success": False},
+                )
+            )
+        ),
+        timestamp_ms=lambda: 1700000000000,
+    )
+
+    with pytest.raises(AlibabaApiError, match="ASY_QUERY_OPTTYPE_NOT_VALID"):
+        client.query_async_info("cbuRender", {"data": {}})
 
 
 def test_query_pts_tags_parses_groups_and_independent_services() -> None:

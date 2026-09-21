@@ -6,11 +6,20 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from types import TracebackType
-from typing import Protocol, Self
+from typing import Any, Protocol, Self
 
 from auto_listing.application.contracts import (
     AttributeWorkflowInputV1,
     AttributeWorkflowOutputV1,
+)
+from auto_listing.domain.agent_run import AgentRun
+from auto_listing.domain.attribute_facts import JushuitanProductFacts
+from auto_listing.domain.agent_session import (
+    AgentEvent,
+    AgentMessage,
+    AgentSession,
+    PendingInteraction,
+    TaskCommitIntent,
 )
 from auto_listing.domain.ai_workflows import ImageGroups, RemoteRunResult, TitleResult
 from auto_listing.domain.buyer_protection import PtsTagQueryResult
@@ -23,7 +32,10 @@ from auto_listing.domain.payload import (
     UploadPlan,
     UploadedImageReference,
 )
+from auto_listing.domain.session_asset import SessionAsset
+from auto_listing.domain.shop_credential import ShopCredential
 from auto_listing.domain.task import ListingTask, TaskState, TaskStateEvent
+from auto_listing.domain.task_input import InputSlot
 from auto_listing.domain.video import VideoCenterGetResult
 
 
@@ -78,6 +90,186 @@ class ArtifactRepository(TaskArtifactCleaner, Protocol):
 
     def delete(self, job_id: str, relative_path: str) -> None:
         """删除任务目录内的单个文件；文件不存在时保持幂等。"""
+        ...
+
+
+class AgentSessionRepository(Protocol):
+    """声明 Session、消息、事件、提交意图和运行记录的持久化能力。"""
+
+    def save(self, session: AgentSession) -> None:
+        """使用 CAS 保存 Session。"""
+        ...
+
+    def load(self, session_id: str) -> AgentSession:
+        """读取 Session。"""
+        ...
+
+    def exists(self, session_id: str) -> bool:
+        """判断 Session 是否存在。"""
+        ...
+
+    def list_active_sessions(self, limit: int = 100) -> list[AgentSession]:
+        """列出活跃 Session。"""
+        ...
+
+    def save_message(self, message: AgentMessage) -> None:
+        """保存 Session 消息。"""
+        ...
+
+    def list_messages(self, session_id: str, limit: int = 100) -> list[AgentMessage]:
+        """列出 Session 消息。"""
+        ...
+
+    def save_interaction(self, interaction: PendingInteraction) -> None:
+        """保存待处理交互。"""
+        ...
+
+    def get_pending_interactions(self, session_id: str) -> list[PendingInteraction]:
+        """读取 Session 待处理交互。"""
+        ...
+
+    def save_commit_intent(self, intent: TaskCommitIntent) -> None:
+        """幂等保存提交意图。"""
+        ...
+
+    def load_commit_intent(self, intent_id: str) -> TaskCommitIntent | None:
+        """读取提交意图。"""
+        ...
+
+    def list_pending_commit_intents(self) -> list[TaskCommitIntent]:
+        """列出需要恢复的提交意图。"""
+        ...
+
+    def update_commit_intent(self, intent: TaskCommitIntent) -> None:
+        """更新提交意图。"""
+        ...
+
+    def link_session_task(self, session_id: str, task_id: str) -> None:
+        """幂等关联 Session 与 Task。"""
+        ...
+
+    def list_session_tasks(self, session_id: str) -> list[str]:
+        """列出 Session 关联的任务。"""
+        ...
+
+    def append_event(
+        self,
+        session_id: str,
+        event_type: str,
+        payload: dict[str, object] | None = None,
+    ) -> AgentEvent:
+        """追加持久事件。"""
+        ...
+
+    def list_events(self, session_id: str, limit: int = 200) -> list[AgentEvent]:
+        """按顺序列出持久事件。"""
+        ...
+
+    def save_agent_run(self, run: AgentRun) -> None:
+        """创建或更新 Agent run。"""
+        ...
+
+    def load_agent_run(self, run_id: str) -> AgentRun | None:
+        """读取 Agent run。"""
+        ...
+
+    def list_runnable_agent_runs(self) -> list[AgentRun]:
+        """列出可恢复运行记录。"""
+        ...
+
+    def delete_agent_run(self, run_id: str) -> None:
+        """删除已结束运行记录。"""
+        ...
+
+
+class SessionAssetRepository(Protocol):
+    """声明提交前 Session 素材的持久化能力。"""
+
+    def add(
+        self,
+        session_id: str,
+        *,
+        slot: InputSlot,
+        filename: str,
+        content: bytes,
+    ) -> SessionAsset:
+        """校验并保存素材。"""
+        ...
+
+    def list(self, session_id: str) -> list[SessionAsset]:
+        """稳定列出 Session 素材。"""
+        ...
+
+    def get(self, session_id: str, asset_id: str) -> SessionAsset:
+        """读取指定素材元数据。"""
+        ...
+
+    def read(self, asset: SessionAsset) -> bytes:
+        """读取素材内容。"""
+        ...
+
+    def delete(self, session_id: str, asset_id: str) -> bool:
+        """幂等删除素材。"""
+        ...
+
+
+class ShopCredentialRepositoryPort(Protocol):
+    """声明店铺凭证管理所需的仓储操作。"""
+
+    def save(self, credential: ShopCredential) -> None:
+        """保存店铺凭证。"""
+        ...
+
+    def load(self, shop_id: str) -> ShopCredential:
+        """读取店铺凭证。"""
+        ...
+
+    def list_all(self, active_only: bool = True) -> list[ShopCredential]:
+        """列出店铺凭证。"""
+        ...
+
+    def delete(self, shop_id: str) -> None:
+        """删除店铺凭证。"""
+        ...
+
+    def set_active(self, shop_id: str, is_active: bool) -> None:
+        """设置店铺启用状态。"""
+        ...
+
+
+class ImageSearchCollectorPort(Protocol):
+    """声明同步以图搜款采集能力。"""
+
+    def collect_sync(
+        self,
+        image_url: str | None = None,
+        local_image_path: str | None = None,
+        max_results: int = 10,
+    ) -> Any:
+        """采集并返回结构化图搜结果。"""
+        ...
+
+
+class SycmCollectorPort(Protocol):
+    """声明生意参谋批量关键词查询能力。"""
+
+    def query_batch_async(
+        self,
+        product_name: str,
+        core_keywords: list[str] | None = None,
+        date_range: str = "7d",
+        top_k: int = 10,
+        max_wait_seconds: int = 120,
+    ) -> Any:
+        """查询多个种子词对应的生意参谋数据。"""
+        ...
+
+
+class SuggestCollectorPort(Protocol):
+    """声明搜索下拉词采集能力。"""
+
+    def collect(self, product_name: str) -> Any:
+        """采集一个商品词的搜索下拉词。"""
         ...
 
 
@@ -238,6 +430,39 @@ class AttributeWorkflowAsyncGateway(Protocol):
 
     def retrieve(self, task_id: str) -> RemoteRunResult:
         """查询一次属性任务。"""
+        ...
+
+
+class JushuitanFactsGateway(Protocol):
+    """声明属性本地化读取聚水潭 typed facts 的端口。"""
+
+    def query_product_facts(
+        self,
+        product_name: str,
+        *,
+        exact_match: bool = True,
+    ) -> JushuitanProductFacts:
+        """按商品名称读取真实商品和 SKU 事实。"""
+        ...
+
+
+class PeerAttributeCollectorPort(Protocol):
+    """声明独立同行浏览器服务的异步任务边界。"""
+
+    def submit(self, product_name: str, image_urls: list[str]) -> RemoteRunResult:
+        """提交同行属性采集任务。"""
+        ...
+
+    def poll(self, task_id: str) -> RemoteRunResult:
+        """查询同行属性采集状态。"""
+        ...
+
+    def resume(self, task_id: str) -> RemoteRunResult:
+        """恢复等待人工的同行采集任务。"""
+        ...
+
+    def get_result(self, task_id: str) -> dict[str, object]:
+        """读取同行采集完成后的原始结果。"""
         ...
 
 
@@ -415,7 +640,11 @@ class IntelligentDetailGateway(Protocol):
         """
         ...
 
-    def get_intelligent_editor_url(self, recognise_id: str, page_id: str | None = None) -> str:
+    def get_intelligent_editor_url(
+        self,
+        page_id: str | None = None,
+        recognise_id: str | None = None,
+    ) -> str:
         """获取智能详情页编辑器URL。
 
         Returns:

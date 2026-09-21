@@ -3,6 +3,7 @@
 from typing import Protocol
 
 from fastapi import APIRouter, HTTPException, Request, status
+from pydantic import BaseModel, Field
 
 from auto_listing.domain.ai_workflows import RemoteRunResult
 from auto_listing.domain.attribute_workflows import AttributeWorkflowTaskInputV2
@@ -24,6 +25,14 @@ class AttributeAiWorkflowProtocol(Protocol):
     def refresh(self, job_id: str) -> RemoteRunResult:
         """查询一次属性后台任务。"""
         ...
+
+    def resume_human(self, job_id: str, peer_task_id: str) -> RemoteRunResult:
+        """人工操作后恢复原同行异步任务。"""
+        ...
+
+
+class ResumeHumanRequest(BaseModel):
+    peer_task_id: str = Field(min_length=1)
 
 
 def _get_attribute_ai_workflow(request: Request) -> AttributeAiWorkflowProtocol:
@@ -63,6 +72,17 @@ def create_attribute_workflow_router() -> APIRouter:
         """查询一次百炼属性任务并在完成时触发严格解析。"""
         try:
             return _get_attribute_ai_workflow(request).refresh(job_id)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise_ai_workflow_http_error(exc)
+            raise AssertionError("异常转换函数必须抛出异常") from exc
+
+    @router.post("/resume-human", response_model=RemoteRunResult)
+    def resume_human(job_id: str, body: ResumeHumanRequest, request: Request) -> RemoteRunResult:
+        """人工完成浏览器操作后显式续跑原任务。"""
+        try:
+            return _get_attribute_ai_workflow(request).resume_human(job_id, body.peer_task_id)
         except HTTPException:
             raise
         except Exception as exc:
