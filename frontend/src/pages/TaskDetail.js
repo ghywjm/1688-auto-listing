@@ -666,22 +666,23 @@ function createTaskDetailApp() {
     template: `
       <div class="app-shell">
         <app-sidebar active="tasks" />
-        <div class="main-area">
-          <div class="container">
+        <main class="main-area execution-workspace-page">
+          <div class="container execution-workspace-container">
             <!-- 顶部面包屑和操作 -->
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px">
+            <header class="execution-command-header">
               <div>
-                <div class="breadcrumb">
+                <div class="page-kicker">WORKSPACE / EXECUTION</div>
+                <div class="breadcrumb execution-breadcrumb">
                   <a href="#/tasks" @click.prevent="goToTasks">任务列表</a> / 任务详情
                 </div>
-                <div style="display:flex;align-items:center;gap:12px">
+                <div class="execution-title-line">
                   <div class="page-title mono">{{ taskId }}</div>
                   <el-tag v-if="task" :type="STATE_META[task.state].type" effect="light">
                     {{ STATE_META[task.state].label }}
                   </el-tag>
                 </div>
               </div>
-              <div style="display:flex;gap:10px">
+              <div class="execution-command-actions">
                 <el-button v-if="task?.draft && !task.draft.confirmed && task.state === 'RESULTS_READY' && !partialEditing"
                            @click="startPartialEdit">
                   编辑部分草稿
@@ -715,12 +716,14 @@ function createTaskDetailApp() {
                   进行中（自动刷新）
                 </el-button>
               </div>
-            </div>
+            </header>
 
             <!-- 错误提示 -->
-            <el-alert v-if="error" type="error" :closable="false" style="margin-bottom:20px">
-              <template #title>加载失败: {{ error }}</template>
-            </el-alert>
+            <div v-if="error" class="service-state execution-service-error" role="alert">
+              <span class="service-state-icon"><el-icon><Warning /></el-icon></span>
+              <div><strong>{{ task ? '刷新任务失败，正在保留最后一次数据' : '任务服务暂不可用' }}</strong><p>{{ error }}</p></div>
+              <el-button class="touch-target" @click="refresh"><el-icon><Refresh /></el-icon>重新连接</el-button>
+            </div>
 
             <!-- 加载中 -->
             <div v-if="loading && !task" v-loading="true" style="min-height:400px"></div>
@@ -1013,7 +1016,7 @@ function createTaskDetailApp() {
               </el-dialog>
             </template>
           </div>
-        </div>
+        </main>
       </div>
     `,
   };

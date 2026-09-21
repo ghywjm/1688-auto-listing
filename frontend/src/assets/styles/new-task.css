@@ -289,8 +289,6 @@
 }
 
 @media (max-width: 900px) {
-  .app-shell:has(.new-task-page) .sidebar { display: none; }
-  .app-shell:has(.new-task-page) .new-task-page { width: 100%; }
   .new-task-stage { height: auto; min-height: 0; padding: 10px; }
   .new-task-launchpad { height: auto; min-height: 0; grid-template-columns: 1fr; overflow: visible; }
   .new-task-product-board { min-height: 720px; }

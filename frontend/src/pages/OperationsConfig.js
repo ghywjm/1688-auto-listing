@@ -14,6 +14,7 @@ function createOperationsConfigApp() {
       const importInput = ref(null);
       const dirty = ref(false);
       const trackingChanges = ref(false);
+      const serviceError = ref('');
 
       // 物流配置表格数据
       const logisticsData = ref([]);
@@ -27,8 +28,9 @@ function createOperationsConfigApp() {
         try {
           const config = await window.API.getOperationsConfig();
           applyConfig(config);
+          serviceError.value = '';
         } catch (error) {
-          ElementPlus.ElMessage.error(`加载配置失败: ${error.message}`);
+          serviceError.value = error.message || '无法连接运营配置服务';
         } finally {
           loading.value = false;
         }
@@ -239,6 +241,7 @@ function createOperationsConfigApp() {
         downloading,
         importInput,
         dirty,
+        serviceError,
         logisticsData,
         pricingData,
         addLogistics,
@@ -249,116 +252,102 @@ function createOperationsConfigApp() {
         exportExcel,
         importExcel,
         handleImportFile,
+        reload: loadConfig,
       };
     },
     template: `
       <div class="app-shell">
         <app-sidebar active="operations-config" />
-        <div class="main-area">
+        <main class="main-area operations-page">
           <div class="container">
-            <div style="display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:20px">
+            <header class="operations-header">
               <div>
-                <div class="page-title">运营配置</div>
-                <div class="page-sub">管理物流配置和数量报价规则，应用于草稿组装阶段</div>
+                <div class="page-kicker">CONTROL / OPERATIONS</div>
+                <h1 class="page-title">运营规则</h1>
+                <p class="page-sub">维护草稿组装时使用的物流模板与阶梯报价规则。</p>
               </div>
-              <div style="display:flex;gap:10px">
-                <el-button @click="exportExcel" :loading="downloading" :disabled="loading || importing">
+              <div class="operations-header-actions">
+                <el-button class="touch-target" @click="exportExcel" :loading="downloading" :disabled="loading || importing || Boolean(serviceError)">
                   <el-icon style="margin-right:5px"><Download /></el-icon>导出 Excel
                 </el-button>
-                <el-button @click="importExcel" :loading="importing" :disabled="loading || saving">
+                <el-button class="touch-target" @click="importExcel" :loading="importing" :disabled="loading || saving">
                   <el-icon style="margin-right:5px"><Upload /></el-icon>导入 Excel
                 </el-button>
                 <input ref="importInput" type="file" accept=".xlsx" hidden @change="handleImportFile" />
               </div>
+            </header>
+
+            <section class="operations-overview" aria-label="运营配置概览">
+              <div><span>配置状态</span><strong :class="{ dirty }">{{ dirty ? '有未保存修改' : serviceError ? '服务未连接' : '已与服务端同步' }}</strong></div>
+              <div><span>物流规则</span><strong class="mono">{{ logisticsData.length }}</strong></div>
+              <div><span>报价规则</span><strong class="mono">{{ pricingData.length }}</strong></div>
+              <nav aria-label="配置分区"><a href="#logistics-rules">物流模板</a><a href="#pricing-rules">阶梯报价</a></nav>
+            </section>
+
+            <div v-if="serviceError && !loading && !logisticsData.length && !pricingData.length" class="service-state operations-service-state" role="alert">
+              <span class="service-state-icon"><el-icon><Warning /></el-icon></span>
+              <div><strong>运营配置服务暂不可用</strong><p>{{ serviceError }}</p></div>
+              <el-button class="touch-target" @click="reload"><el-icon><Refresh /></el-icon>重新连接</el-button>
             </div>
 
-            <!-- 物流配置 -->
-            <el-card shadow="never" style="margin-bottom:16px" v-loading="loading">
-              <template #header>
-                <div style="display:flex;align-items:center;justify-content:space-between">
-                  <strong>物流配置</strong>
-                  <el-button size="small" @click="addLogistics">
-                    <el-icon style="margin-right:3px"><Plus /></el-icon>添加
-                  </el-button>
+            <div v-else class="operations-workspace" v-loading="loading">
+              <section id="logistics-rules" class="operations-rule-section">
+                <header class="operations-section-head">
+                  <div><span class="section-index">01</span><div><h2>物流模板</h2><p>按款式编码选择发布时使用的 1688 运费模板。</p></div></div>
+                  <el-button class="touch-target" @click="addLogistics"><el-icon><Plus /></el-icon>添加规则</el-button>
+                </header>
+                <div class="operations-rule-table logistics-table" role="table" aria-label="物流配置">
+                  <div class="operations-rule-row operations-rule-columns" role="row">
+                    <span>款式编码</span><span>运费模板名称</span><span>操作</span>
+                  </div>
+                  <div v-for="(row, index) in logisticsData" :key="'logistics-' + index" class="operations-rule-row" role="row">
+                    <label><span class="mobile-field-label">款式编码</span><el-input v-model="row.style_code" placeholder="例如：贝雷帽" /></label>
+                    <label><span class="mobile-field-label">运费模板名称</span><el-input v-model="row.freight_template_name" placeholder="例如：运费模板-气泡袋" /></label>
+                    <el-button class="rule-delete" type="danger" text :aria-label="'删除第 ' + (index + 1) + ' 条物流规则'" @click="removeLogistics(index)"><el-icon><Delete /></el-icon></el-button>
+                  </div>
+                  <div v-if="logisticsData.length === 0" class="operations-rule-empty">
+                    <span class="empty-index mono">01</span><div><strong>还没有物流规则</strong><p>添加款式编码和对应的运费模板后，草稿组装会自动引用。</p></div>
+                    <el-button @click="addLogistics">添加第一条</el-button>
+                  </div>
                 </div>
-              </template>
+              </section>
 
-              <el-table :data="logisticsData" border>
-                <el-table-column label="款式编码" min-width="200">
-                  <template #default="{row}">
-                    <el-input v-model="row.style_code" placeholder="例如 贝雷帽" />
-                  </template>
-                </el-table-column>
-                <el-table-column label="运费模板名称" min-width="200">
-                  <template #default="{row}">
-                    <el-input v-model="row.freight_template_name" placeholder="例如 运费模版-气泡袋" />
-                  </template>
-                </el-table-column>
-                <el-table-column label="操作" width="100" align="center">
-                  <template #default="{$index}">
-                    <el-button type="danger" size="small" text @click="removeLogistics($index)">
-                      删除
-                    </el-button>
-                  </template>
-                </el-table-column>
-              </el-table>
-
-              <el-empty v-if="logisticsData.length === 0" description="暂无物流配置" />
-            </el-card>
-
-            <!-- 数量报价 -->
-            <el-card shadow="never" style="margin-bottom:16px" v-loading="loading">
-              <template #header>
-                <div style="display:flex;align-items:center;justify-content:space-between">
-                  <strong>数量报价</strong>
-                  <el-button size="small" @click="addPricing">
-                    <el-icon style="margin-right:3px"><Plus /></el-icon>添加
-                  </el-button>
+              <section id="pricing-rules" class="operations-rule-section">
+                <header class="operations-section-head">
+                  <div><span class="section-index">02</span><div><h2>阶梯报价</h2><p>同一款式可以按不同起批量配置多档单价。</p></div></div>
+                  <el-button class="touch-target" @click="addPricing"><el-icon><Plus /></el-icon>添加规则</el-button>
+                </header>
+                <div class="operations-rule-table pricing-table" role="table" aria-label="数量报价">
+                  <div class="operations-rule-row operations-rule-columns" role="row">
+                    <span>款式编码</span><span>起批量</span><span>单价（元）</span><span>操作</span>
+                  </div>
+                  <div v-for="(row, index) in pricingData" :key="'pricing-' + index" class="operations-rule-row" role="row">
+                    <label><span class="mobile-field-label">款式编码</span><el-input v-model="row.style_code" placeholder="例如：贝雷帽" /></label>
+                    <label><span class="mobile-field-label">起批量</span><el-input-number v-model="row.begin_amount" :min="1" :controls="false" /></label>
+                    <label><span class="mobile-field-label">单价（元）</span><el-input-number v-model="row.unit_price" :min="0" :precision="2" :controls="false" /></label>
+                    <el-button class="rule-delete" type="danger" text :aria-label="'删除第 ' + (index + 1) + ' 条报价规则'" @click="removePricing(index)"><el-icon><Delete /></el-icon></el-button>
+                  </div>
+                  <div v-if="pricingData.length === 0" class="operations-rule-empty">
+                    <span class="empty-index mono">02</span><div><strong>还没有报价规则</strong><p>添加款式、起批量与单价，支持为同一款式建立多档报价。</p></div>
+                    <el-button @click="addPricing">添加第一条</el-button>
+                  </div>
                 </div>
-              </template>
+              </section>
+            </div>
 
-              <el-table :data="pricingData" border>
-                <el-table-column label="款式编码" min-width="200">
-                  <template #default="{row}">
-                    <el-input v-model="row.style_code" placeholder="例如 贝雷帽" />
-                  </template>
-                </el-table-column>
-                <el-table-column label="起批量" width="150">
-                  <template #default="{row}">
-                    <el-input-number v-model="row.begin_amount" :min="1" :controls="false" style="width:100%" />
-                  </template>
-                </el-table-column>
-                <el-table-column label="单价（元）" width="150">
-                  <template #default="{row}">
-                    <el-input-number v-model="row.unit_price" :min="0" :precision="2" :controls="false" style="width:100%" />
-                  </template>
-                </el-table-column>
-                <el-table-column label="操作" width="100" align="center">
-                  <template #default="{$index}">
-                    <el-button type="danger" size="small" text @click="removePricing($index)">
-                      删除
-                    </el-button>
-                  </template>
-                </el-table-column>
-              </el-table>
-
-              <el-empty v-if="pricingData.length === 0" description="暂无报价规则" />
-            </el-card>
-
-            <!-- 底部操作栏 -->
-            <div class="action-bar">
+            <div class="action-bar operations-save-dock">
               <div class="action-bar-inner">
                 <div class="action-bar-hint">
                   <el-icon><InfoFilled /></el-icon>
-                  {{ dirty ? '存在未保存修改' : '当前页面与服务器配置一致' }}
+                  {{ dirty ? '存在未保存修改，保存后应用于后续草稿组装' : serviceError ? '等待重新连接服务' : '当前页面与服务器配置一致' }}
                 </div>
-                <el-button type="primary" @click="saveConfig" :loading="saving" :disabled="loading || importing || !dirty">
+                <el-button class="touch-target command-primary" type="primary" @click="saveConfig" :loading="saving" :disabled="loading || importing || !dirty">
                   <el-icon style="margin-right:5px"><Check /></el-icon>保存配置
                 </el-button>
               </div>
             </div>
           </div>
-        </div>
+        </main>
       </div>
     `,
   };
