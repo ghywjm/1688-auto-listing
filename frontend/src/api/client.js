@@ -101,6 +101,92 @@ function appendFiles(formData, field, files) {
 
 // API 方法集合
 const API = {
+  // ========== Agent Session ==========
+
+  createAgentSession(body, { signal } = {}) {
+    return apiRequest('POST', '/api/v2/agent/sessions', { body, signal });
+  },
+
+  getAgentSession(sessionId, { signal } = {}) {
+    return apiRequest('GET', `/api/v2/agent/sessions/${encodeURIComponent(sessionId)}`, { signal });
+  },
+
+  cancelAgentSession(sessionId) {
+    return apiRequest('DELETE', `/api/v2/agent/sessions/${encodeURIComponent(sessionId)}`);
+  },
+
+  uploadSessionAsset(sessionId, slot, file, { signal } = {}) {
+    const formData = new FormData();
+    const raw = file.raw || file;
+    formData.append('slot', slot);
+    formData.append('file', raw, file.name || raw.name);
+    return apiRequest(
+      'POST',
+      `/api/v2/agent/sessions/${encodeURIComponent(sessionId)}/assets`,
+      { body: formData, signal, timeout: 120000 },
+    );
+  },
+
+  listSessionAssets(sessionId, { signal } = {}) {
+    return apiRequest(
+      'GET',
+      `/api/v2/agent/sessions/${encodeURIComponent(sessionId)}/assets`,
+      { signal },
+    );
+  },
+
+  deleteSessionAsset(sessionId, assetId) {
+    return apiRequest(
+      'DELETE',
+      `/api/v2/agent/sessions/${encodeURIComponent(sessionId)}/assets/${encodeURIComponent(assetId)}`,
+    );
+  },
+
+  commitAgentSession(sessionId, body = {}) {
+    return apiRequest(
+      'POST',
+      `/api/v2/agent/sessions/${encodeURIComponent(sessionId)}/commit`,
+      { body, timeout: 120000 },
+    );
+  },
+
+  startAgentRun(sessionId, body = { user_instruction: '' }) {
+    return apiRequest(
+      'POST',
+      `/api/v2/agent/sessions/${encodeURIComponent(sessionId)}/runs`,
+      { body },
+    );
+  },
+
+  getAgentRun(runId, { signal } = {}) {
+    return apiRequest('GET', `/api/v2/agent/runs/${encodeURIComponent(runId)}`, { signal });
+  },
+
+  getAgentEvents(sessionId, { limit = 200, signal } = {}) {
+    const query = queryString({ limit });
+    return apiRequest(
+      'GET',
+      `/api/v2/agent/sessions/${encodeURIComponent(sessionId)}/events${query}`,
+      { signal },
+    );
+  },
+
+  getPendingInteractions(sessionId, { signal } = {}) {
+    return apiRequest(
+      'GET',
+      `/api/v2/agent/sessions/${encodeURIComponent(sessionId)}/interactions`,
+      { signal },
+    );
+  },
+
+  resolveAgentInteraction(sessionId, interactionId, body) {
+    return apiRequest(
+      'POST',
+      `/api/v2/agent/sessions/${encodeURIComponent(sessionId)}/interactions/${encodeURIComponent(interactionId)}/resolve`,
+      { body },
+    );
+  },
+
   // ========== 任务管理 ==========
 
   // 创建任务

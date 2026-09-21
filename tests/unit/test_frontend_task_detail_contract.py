@@ -25,3 +25,16 @@ def test_task_detail_preserves_last_successful_data_on_refresh_error() -> None:
     source = (PROJECT_ROOT / "frontend/src/pages/TaskDetail.js").read_text(encoding="utf-8")
 
     assert "task.value = null" not in source
+
+
+def test_task_detail_loads_optional_agent_runtime_context() -> None:
+    """新任务链接应显示 Session、Run、事件和待处理交互，旧链接仍可降级。"""
+    source = (PROJECT_ROOT / "frontend/src/pages/TaskDetail.js").read_text(encoding="utf-8")
+
+    assert "route.query.session" in source
+    assert "route.query.run" in source
+    assert "API.getAgentSession" in source
+    assert "API.getAgentRun" in source
+    assert "API.getAgentEvents" in source
+    assert "API.getPendingInteractions" in source
+    assert "agentContextError" in source

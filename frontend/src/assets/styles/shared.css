@@ -82,6 +82,27 @@ a { color: var(--accent); text-decoration: none; }
 .task-pagination { padding: 16px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; }
 .touch-target { min-height: 44px; }
 
+/* ---- 任务详情：Agent Session/Run 运行上下文 ---- */
+.agent-runtime-card { margin-bottom: 16px; }
+.agent-runtime-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.agent-runtime-grid { display: grid; grid-template-columns: minmax(280px, .8fr) minmax(360px, 1.2fr); gap: 24px; }
+.agent-runtime-facts > div { min-height: 38px; display: grid; grid-template-columns: 100px minmax(0, 1fr); align-items: center; gap: 12px; border-bottom: 1px solid var(--border); }
+.agent-runtime-facts span, .agent-runtime-label { color: var(--fg-muted); font-size: 12px; }
+.agent-runtime-facts b { min-width: 0; overflow: hidden; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.agent-runtime-facts .agent-runtime-error { align-items: start; padding: 9px 0; color: var(--s-red); }
+.agent-runtime-facts .agent-runtime-error b { white-space: normal; }
+.agent-runtime-label { margin-bottom: 8px; font-weight: 600; text-transform: uppercase; }
+.agent-event-row { min-height: 34px; display: grid; grid-template-columns: 8px minmax(0, 1fr); align-items: center; gap: 10px; border-bottom: 1px solid var(--border); }
+.agent-event-row i { width: 7px; height: 7px; border-radius: 50%; background: var(--s-cyan); }
+.agent-event-row b, .agent-event-row small { display: block; }
+.agent-event-row b { font-size: 12px; }
+.agent-event-row small { margin-top: 2px; color: var(--fg-muted); font-size: 10px; }
+.agent-interactions { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.agent-interaction-row { min-height: 52px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 0; }
+.agent-interaction-row b, .agent-interaction-row small { display: block; }
+.agent-interaction-row b { font-size: 13px; }
+.agent-interaction-row small { margin-top: 4px; color: var(--fg-muted); font-size: 10px; }
+
 @media (max-width: 767px) {
   .container { padding: 16px 12px 128px; }
   .new-task-action-bar .action-bar-inner { align-items: flex-start; flex-direction: column; padding: 10px 12px; }
@@ -94,6 +115,8 @@ a { color: var(--accent); text-decoration: none; }
   .task-filter-bar .el-input, .task-filter-bar .el-select { width: 100% !important; }
   .task-filter-result { width: 100%; margin-left: 0; }
   .task-pagination { justify-content: center; overflow-x: auto; }
+  .agent-runtime-grid { grid-template-columns: 1fr; }
+  .agent-interaction-row { align-items: stretch; flex-direction: column; }
 }
 
 @media (prefers-reduced-motion: reduce) { * { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; } }

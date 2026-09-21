@@ -36,6 +36,7 @@ import {
   Check,
   CirclePlus,
   Clock,
+  Delete,
   Download,
   Edit,
   InfoFilled,
@@ -43,6 +44,7 @@ import {
   Picture,
   Plus,
   Refresh,
+  Right,
   Setting,
   Tickets,
   Upload,
@@ -50,6 +52,7 @@ import {
 } from '@element-plus/icons-vue';
 import 'element-plus/dist/index.css';
 import './assets/styles/shared.css';
+import './assets/styles/new-task.css';
 
 import { buildRouter } from './router.js';
 import { useNavigationStore } from './stores/navigation.js';
@@ -122,6 +125,7 @@ const icons = {
   Check,
   CirclePlus,
   Clock,
+  Delete,
   Download,
   Edit,
   InfoFilled,
@@ -129,6 +133,7 @@ const icons = {
   Picture,
   Plus,
   Refresh,
+  Right,
   Setting,
   Tickets,
   Upload,

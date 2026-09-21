@@ -50,10 +50,19 @@ function createTaskDetailApp() {
       const editorWindow = ref(null);
       const editorOrigin = ref(null);
       const expectedRecogniseId = ref(null);
+      const agentSession = ref(null);
+      const agentRun = ref(null);
+      const agentEvents = ref([]);
+      const pendingInteractions = ref([]);
+      const agentContextLoading = ref(false);
+      const agentContextError = ref(null);
 
       // SPA 使用路由参数；查询参数仅作为旧链接兼容回退。
-      const taskId = window.__APP_ROUTER__.currentRoute.value.params.taskId
+      const route = window.__APP_ROUTER__.currentRoute.value;
+      const taskId = route.params.taskId
         || new URLSearchParams(location.search).get('id');
+      const sessionId = route.query.session || '';
+      const runId = ref(route.query.run || '');
 
       function goToTasks() {
         window.__APP_ROUTER__.push({ name: 'tasks' });
@@ -133,7 +142,7 @@ function createTaskDetailApp() {
 
       // 只读取后端已协调的任务事实。
       async function refresh() {
-        await loadTask();
+        await Promise.all([loadTask(), loadAgentContext()]);
         scheduleAutoRefresh();
         ElementPlus.ElMessage.success('已刷新');
       }
@@ -143,9 +152,91 @@ function createTaskDetailApp() {
         stopAutoRefresh();
         if (!shouldAutoRefresh.value) return;
         refreshTimer.value = setTimeout(async () => {
-          await loadTask();
+          await Promise.all([loadTask(), loadAgentContext()]);
           scheduleAutoRefresh();
         }, document.hidden ? 30000 : 10000);
+      }
+
+      const recentAgentEvents = computed(() => [...agentEvents.value].reverse().slice(0, 8));
+      const hasAgentContext = computed(() => Boolean(sessionId || runId.value));
+
+      function agentStatusType(status) {
+        if (status === 'COMPLETED') return 'success';
+        if (['PENDING', 'RUNNING', 'EXECUTING'].includes(status)) return 'warning';
+        if (['WAITING_USER', 'WAITING_EXTERNAL', 'WAITING_FOR_USER'].includes(status)) return 'info';
+        if (['FAILED', 'ERROR', 'CANCELLED'].includes(status)) return 'danger';
+        return 'info';
+      }
+
+      async function loadAgentContext() {
+        if (!hasAgentContext.value) return;
+        agentContextLoading.value = true;
+        const requests = [];
+        const keys = [];
+        if (sessionId) {
+          keys.push('session', 'events', 'interactions');
+          requests.push(
+            window.API.getAgentSession(sessionId),
+            window.API.getAgentEvents(sessionId),
+            window.API.getPendingInteractions(sessionId),
+          );
+        }
+        if (runId.value) {
+          keys.push('run');
+          requests.push(window.API.getAgentRun(runId.value));
+        }
+        const results = await Promise.allSettled(requests);
+        const errors = [];
+        results.forEach((result, index) => {
+          if (result.status === 'rejected') {
+            errors.push(`${keys[index]}: ${result.reason?.message || result.reason}`);
+            return;
+          }
+          if (keys[index] === 'session') agentSession.value = result.value;
+          if (keys[index] === 'events') agentEvents.value = result.value;
+          if (keys[index] === 'interactions') pendingInteractions.value = result.value;
+          if (keys[index] === 'run') agentRun.value = result.value;
+        });
+        agentContextError.value = errors.length ? errors.join('；') : null;
+        agentContextLoading.value = false;
+      }
+
+      async function resolveInteraction(interaction) {
+        try {
+          let body;
+          if (interaction.type === 'HUMAN_ACTION') {
+            const peerTaskId = interaction.options?.find(option => option.peer_task_id)?.peer_task_id;
+            if (!peerTaskId) throw new Error('交互中缺少同行任务 ID');
+            body = { peer_task_id: peerTaskId };
+          } else if (interaction.type === 'CONFIRMATION') {
+            await ElementPlus.ElMessageBox.confirm(
+              '确认后 Agent 将继续正式发布流程。',
+              '确认继续发布',
+              { type: 'warning', confirmButtonText: '确认继续' },
+            );
+            body = { confirmed: true };
+          } else {
+            throw new Error('当前交互需要在对应业务页面处理');
+          }
+          const started = await window.API.resolveAgentInteraction(
+            sessionId,
+            interaction.interaction_id,
+            body,
+          );
+          runId.value = started.run_id;
+          await window.__APP_ROUTER__.replace({
+            name: 'task',
+            params: { taskId },
+            query: { ...route.query, session: sessionId, run: runId.value },
+          });
+          await loadAgentContext();
+          scheduleAutoRefresh();
+          ElementPlus.ElMessage.success('已恢复 Agent 执行');
+        } catch (error) {
+          if (error !== 'cancel' && error !== 'close') {
+            ElementPlus.ElMessage.error(`恢复执行失败：${error.message || error}`);
+          }
+        }
       }
 
       function stopAutoRefresh() {
@@ -394,7 +485,7 @@ function createTaskDetailApp() {
 
       // 组件挂载
       onMounted(() => {
-        loadTask().then(() => {
+        Promise.all([loadTask(), loadAgentContext()]).then(() => {
           scheduleAutoRefresh();
         });
       });
@@ -509,6 +600,18 @@ function createTaskDetailApp() {
         task,
         error,
         taskId,
+        sessionId,
+        runId,
+        agentSession,
+        agentRun,
+        agentEvents,
+        recentAgentEvents,
+        pendingInteractions,
+        agentContextLoading,
+        agentContextError,
+        hasAgentContext,
+        agentStatusType,
+        resolveInteraction,
         currentStep,
         isRunning,
         canAssemble,
@@ -642,6 +745,42 @@ function createTaskDetailApp() {
                   <a :href="task.product_url" target="_blank" rel="noopener noreferrer">查看商品</a>
                 </template>
               </el-alert>
+              <el-card v-if="hasAgentContext" shadow="never" class="agent-runtime-card">
+                <template #header>
+                  <div class="agent-runtime-head">
+                    <strong>Agent 运行上下文</strong>
+                    <el-icon v-if="agentContextLoading" class="is-loading"><Loading /></el-icon>
+                  </div>
+                </template>
+                <el-alert v-if="agentContextError" type="warning" :closable="false" style="margin-bottom:12px"
+                          :title="'部分运行信息暂不可用：' + agentContextError" />
+                <div class="agent-runtime-grid">
+                  <div class="agent-runtime-facts">
+                    <div><span>Session</span><b class="mono">{{ sessionId || '—' }}</b></div>
+                    <div><span>Session 状态</span><el-tag size="small" :type="agentStatusType(agentSession?.status)" effect="plain">{{ agentSession?.status || '读取中' }}</el-tag></div>
+                    <div><span>Run</span><b class="mono">{{ runId || '—' }}</b></div>
+                    <div><span>Run 状态</span><el-tag size="small" :type="agentStatusType(agentRun?.status)" effect="plain">{{ agentRun?.status || '读取中' }}</el-tag></div>
+                    <div v-if="agentRun?.error" class="agent-runtime-error"><span>运行错误</span><b>{{ agentRun.error }}</b></div>
+                  </div>
+                  <div class="agent-runtime-events">
+                    <div class="agent-runtime-label">最近事件</div>
+                    <div v-if="!recentAgentEvents.length" class="task-muted">暂无事件</div>
+                    <div v-for="event in recentAgentEvents" :key="event.event_id" class="agent-event-row">
+                      <i></i>
+                      <span><b>{{ event.event_type }}</b><small>{{ formatDateTime(event.created_at) }}</small></span>
+                    </div>
+                  </div>
+                </div>
+                <div v-if="pendingInteractions.length" class="agent-interactions">
+                  <div class="agent-runtime-label">等待处理</div>
+                  <div v-for="interaction in pendingInteractions" :key="interaction.interaction_id" class="agent-interaction-row">
+                    <div><b>{{ interaction.message }}</b><small class="mono">{{ interaction.reason_code }}</small></div>
+                    <el-button size="small" type="primary" @click="resolveInteraction(interaction)">
+                      {{ interaction.type === 'CONFIRMATION' ? '确认并继续' : '已完成，继续执行' }}
+                    </el-button>
+                  </div>
+                </div>
+              </el-card>
               <!-- 进度条 -->
               <el-card shadow="never" style="margin-bottom:16px">
                 <el-steps :active="currentStep" align-center>
