@@ -10,6 +10,8 @@ __pycache__/
 coverage.xml
 .env
 .DS_Store
+.superpowers/
+server.log
 .idea/
 .vscode/
 .worktrees/
