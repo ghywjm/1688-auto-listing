@@ -354,67 +354,54 @@ class DraftAssemblyWorkflow:
         )
 
     def _load_videos_config(self, job_id: str) -> DraftVideos | None:
-        """从输入快照读取 main_video / intro_video 槽位的本地路径。
-
-        旧实现从 ``workflow.json`` 的 ``videos`` 段读取，但前端上传流程不再
-        写入该字段，导致视频从未进入草稿。现改为扫描
-        ``input_snapshot.v1.json`` 中 slot 为 main_video / intro_video 的
-        ``relative_path``。
-        """
-        title_manifest_path = Path("output") / job_id / "title" / "input_manifest.json"
-        if not title_manifest_path.exists():
-            return None
-
+        """从当前任务快照读取视频，并兼容旧标题工作流的输入引用。"""
         try:
-            with open(title_manifest_path) as f:
-                manifest = json.load(f)
-            input_ref = manifest.get("input_ref")
-            if not input_ref:
-                return None
+            input_refs = [job_id]
+            title_manifest_path = Path("output") / job_id / "title" / "input_manifest.json"
+            if title_manifest_path.exists():
+                manifest = json.loads(title_manifest_path.read_text(encoding="utf-8"))
+                legacy_ref = manifest.get("input_ref") if isinstance(manifest, dict) else None
+                if isinstance(legacy_ref, str) and legacy_ref and legacy_ref not in input_refs:
+                    input_refs.append(legacy_ref)
 
-            snapshot_path = Path("inputs") / input_ref / "input_snapshot.v1.json"
-            if snapshot_path.exists():
-                with open(snapshot_path) as f:
-                    snapshot = json.load(f)
-                files = snapshot.get("files") if isinstance(snapshot, dict) else None
-                if isinstance(files, list):
-                    main_video_path: str | None = None
-                    intro_video_path: str | None = None
-                    for entry in files:
-                        if not isinstance(entry, dict):
-                            continue
-                        slot = entry.get("slot")
-                        rel_path = entry.get("relative_path")
-                        if not isinstance(rel_path, str) or not rel_path:
-                            continue
-                        if slot == "main_video":
-                            main_video_path = rel_path
-                        elif slot == "intro_video":
-                            intro_video_path = rel_path
-                    if main_video_path or intro_video_path:
+            for input_ref in input_refs:
+                input_dir = Path("inputs") / input_ref
+                for snapshot_name in ("input_snapshot.v2.json", "input_snapshot.v1.json"):
+                    snapshot_path = input_dir / snapshot_name
+                    if not snapshot_path.exists():
+                        continue
+                    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+                    files = snapshot.get("files") if isinstance(snapshot, dict) else None
+                    if not isinstance(files, list):
+                        continue
+                    paths = {
+                        entry.get("slot"): entry.get("relative_path")
+                        for entry in files
+                        if isinstance(entry, dict)
+                        and entry.get("slot") in {"main_video", "intro_video"}
+                        and isinstance(entry.get("relative_path"), str)
+                        and entry.get("relative_path")
+                    }
+                    if paths:
                         return DraftVideos(
-                            main_video_local_path=main_video_path,
-                            intro_video_local_path=intro_video_path,
+                            main_video_local_path=paths.get("main_video"),
+                            intro_video_local_path=paths.get("intro_video"),
                         )
 
-            # 后向兼容：旧 workflow.json 仍可能携带 videos 段，便于手工任务复用。
-            workflow_path = Path("inputs") / input_ref / "workflow.json"
-            if not workflow_path.exists():
-                return None
-
-            with open(workflow_path) as f:
-                workflow = json.load(f)
-
-            videos_config = workflow.get("videos")
-            if not videos_config:
-                return None
-
-            return DraftVideos(
-                main_video_local_path=videos_config.get("main_video_path"),
-                intro_video_local_path=videos_config.get("intro_video_path"),
-                main_video_url=videos_config.get("main_video_url"),
-                intro_video_url=videos_config.get("intro_video_url"),
-            )
+                # 后向兼容：旧 workflow.json 仍可能携带 videos 段。
+                workflow_path = input_dir / "workflow.json"
+                if not workflow_path.exists():
+                    continue
+                workflow = json.loads(workflow_path.read_text(encoding="utf-8"))
+                videos_config = workflow.get("videos") if isinstance(workflow, dict) else None
+                if videos_config:
+                    return DraftVideos(
+                        main_video_local_path=videos_config.get("main_video_path"),
+                        intro_video_local_path=videos_config.get("intro_video_path"),
+                        main_video_url=videos_config.get("main_video_url"),
+                        intro_video_url=videos_config.get("intro_video_url"),
+                    )
+            return None
         except Exception:
             # 如果读取失败，返回 None，不阻塞草稿组装
             return None

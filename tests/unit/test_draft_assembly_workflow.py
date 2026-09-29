@@ -458,6 +458,40 @@ def test_load_videos_config_reads_from_input_snapshot(
     assert videos.intro_video_url is None
 
 
+def test_load_videos_config_reads_current_task_snapshot_without_title_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """代码化标题链路没有旧 manifest 时，仍应从当前任务快照读取视频。"""
+    monkeypatch.chdir(tmp_path)
+    job_id = "TASK-CODED"
+    snapshot_dir = Path("inputs") / job_id
+    snapshot_dir.mkdir(parents=True)
+    (snapshot_dir / "input_snapshot.v2.json").write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "task_id": job_id,
+                "files": [
+                    {
+                        "slot": "main_video",
+                        "relative_path": "videos/main.mp4",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    workflow, _, _, _, _ = _workflow(tmp_path)
+    videos = workflow._load_videos_config(job_id)
+
+    assert videos is not None
+    assert videos.main_video_local_path == "videos/main.mp4"
+    assert videos.intro_video_local_path is None
+
+
 def test_load_videos_config_falls_back_to_workflow_json(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
