@@ -330,6 +330,32 @@ def test_asset_delete_is_persistent(tmp_path: Path) -> None:
     ).json() == []
 
 
+def test_uploaded_asset_content_can_be_read_by_external_browser_service(
+    tmp_path: Path,
+) -> None:
+    """本地自动化服务必须能通过云端同源 URL 下载已上传主图。"""
+    client = _client(tmp_path)
+    client.post(
+        "/api/v2/agent/sessions",
+        json={"session_id": "SESSION-ASSET-CONTENT"},
+    )
+    content = _png_bytes("blue")
+    uploaded = client.post(
+        "/api/v2/agent/sessions/SESSION-ASSET-CONTENT/assets",
+        data={"slot": "main"},
+        files={"file": ("main.png", content, "image/png")},
+    )
+    asset_id = uploaded.json()["asset_id"]
+
+    response = client.get(
+        f"/api/v2/agent/sessions/SESSION-ASSET-CONTENT/assets/{asset_id}/content"
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert response.content == content
+
+
 def test_application_startup_runs_commit_and_scheduler_recovery(tmp_path: Path) -> None:
     """验证 test_application_startup_runs_commit_and_scheduler_recovery 对应的业务约束。"""
     calls: list[str] = []

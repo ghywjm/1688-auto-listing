@@ -75,6 +75,13 @@ class Settings(BaseSettings):
     input_dir: Path = Path("inputs")
     host: str = "127.0.0.1"
     port: int = Field(default=4060, ge=1, le=65535)
+    public_base_url: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "PUBLIC_BASE_URL",
+            "AUTO_LISTING_PUBLIC_BASE_URL",
+        ),
+    )
     api_key: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices("AUTO_LISTING_API_KEY"),
@@ -89,6 +96,42 @@ class Settings(BaseSettings):
     task_rejected_retention_days: int = Field(default=14, ge=1, le=3650)
     workflow_poll_interval_seconds: float = Field(default=10.0, ge=2.0, le=300.0)
     token_auto_refresh_enabled: bool = False
+    image_search_base_url: str = Field(
+        default="http://127.0.0.1:3000",
+        validation_alias=AliasChoices(
+            "IMAGE_SEARCH_BASE_URL",
+            "AUTO_LISTING_IMAGE_SEARCH_BASE_URL",
+        ),
+    )
+    image_search_api_token: SecretStr = Field(
+        default=SecretStr("123456"),
+        validation_alias=AliasChoices(
+            "IMAGE_SEARCH_API_TOKEN",
+            "AUTO_LISTING_IMAGE_SEARCH_API_TOKEN",
+        ),
+    )
+    sycm_base_url: str = Field(
+        default="http://127.0.0.1:5090",
+        validation_alias=AliasChoices("SYCM_BASE_URL", "AUTO_LISTING_SYCM_BASE_URL"),
+    )
+    sycm_api_token: SecretStr = Field(
+        default=SecretStr("123456"),
+        validation_alias=AliasChoices("SYCM_API_TOKEN", "AUTO_LISTING_SYCM_API_TOKEN"),
+    )
+    suggest_base_url: str = Field(
+        default="http://127.0.0.1:8000",
+        validation_alias=AliasChoices(
+            "SUGGEST_BASE_URL",
+            "AUTO_LISTING_SUGGEST_BASE_URL",
+        ),
+    )
+    suggest_api_key: SecretStr = Field(
+        default=SecretStr("123456"),
+        validation_alias=AliasChoices(
+            "SUGGEST_API_KEY",
+            "AUTO_LISTING_SUGGEST_API_KEY",
+        ),
+    )
     peer_attribute_base_url: str = Field(
         default="", validation_alias=AliasChoices("PEER_ATTRIBUTE_BASE_URL", "AUTO_LISTING_PEER_ATTRIBUTE_BASE_URL")
     )

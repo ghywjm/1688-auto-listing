@@ -483,6 +483,30 @@ def list_assets(session_id: str, request: Request) -> list[SessionAsset]:
     return get_asset_store(request).list(session_id)
 
 
+@router.get("/sessions/{session_id}/assets/{asset_id}/content")
+def read_asset_content(
+    session_id: str,
+    asset_id: str,
+    request: Request,
+) -> Response:
+    """向受信任的外部自动化服务返回已校验的原始素材。"""
+    _load_session(get_session_repository(request), session_id)
+    store = get_asset_store(request)
+    try:
+        asset = store.get(session_id, asset_id)
+        content = store.read(asset)
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Asset {asset_id} not found",
+        ) from exc
+    return Response(
+        content=content,
+        media_type=asset.media_type,
+        headers={"Content-Disposition": f'inline; filename="{asset.stored_name}"'},
+    )
+
+
 @router.delete(
     "/sessions/{session_id}/assets/{asset_id}",
     status_code=status.HTTP_204_NO_CONTENT,

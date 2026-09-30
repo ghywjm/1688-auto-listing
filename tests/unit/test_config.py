@@ -61,6 +61,33 @@ def test_settings_default_request_limit_allows_task_input_snapshot(tmp_path: Pat
     assert settings.max_request_body_bytes == 320 * 1024 * 1024
 
 
+def test_settings_load_local_browser_automation_endpoints(tmp_path: Path) -> None:
+    """云端后端必须通过环境变量访问本机浏览器自动化服务。"""
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "\n".join(
+            (
+                "IMAGE_SEARCH_BASE_URL=http://100.64.0.10:3000",
+                "IMAGE_SEARCH_API_TOKEN=image-secret",
+                "SYCM_BASE_URL=http://100.64.0.10:5090",
+                "SYCM_API_TOKEN=sycm-secret",
+                "SUGGEST_BASE_URL=http://100.64.0.10:8000",
+                "SUGGEST_API_KEY=suggest-secret",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    settings = Settings(project_root=tmp_path, _env_file=env_file)
+
+    assert settings.image_search_base_url == "http://100.64.0.10:3000"
+    assert settings.image_search_api_token.get_secret_value() == "image-secret"
+    assert settings.sycm_base_url == "http://100.64.0.10:5090"
+    assert settings.sycm_api_token.get_secret_value() == "sycm-secret"
+    assert settings.suggest_base_url == "http://100.64.0.10:8000"
+    assert settings.suggest_api_key.get_secret_value() == "suggest-secret"
+
+
 def test_settings_expose_attribute_and_ai_provider_configuration(
     tmp_path: Path,
 ) -> None:

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import inspect
 from functools import wraps
+from pathlib import Path
 from typing import Annotated, Any, TypedDict
+from urllib.parse import quote, urlparse
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
@@ -252,7 +254,26 @@ def collect_image_search_node(state):
         value = (state.get('image_urls') or [''])[0]
         if not value:
             raise ValueError('缺少图搜图片')
-        with ImageSearchCollectorHttpAdapter() as adapter:
+        settings = Settings()
+        parsed = urlparse(str(value))
+        public_base_url = str(getattr(settings, 'public_base_url', '') or '').strip()
+        if parsed.scheme not in {'http', 'https'} and public_base_url:
+            session_id = str(state.get('session_id') or '').strip()
+            asset_id = Path(str(value)).stem
+            if not session_id or not asset_id.startswith('main_'):
+                raise ValueError('云部署标题图搜只能使用已上传的 Session 主图素材')
+            value = (
+                public_base_url.rstrip('/')
+                + '/api/v2/agent/sessions/'
+                + quote(session_id, safe='')
+                + '/assets/'
+                + quote(asset_id, safe='')
+                + '/content'
+            )
+        with ImageSearchCollectorHttpAdapter(
+            base_url=settings.image_search_base_url,
+            api_token=settings.image_search_api_token.get_secret_value(),
+        ) as adapter:
             remote = str(value).startswith(('https://', 'http://'))
             raw = adapter.collect_raw(image_url=value if remote else None,
                                       local_image_path=None if remote else value)
@@ -341,15 +362,19 @@ async def collect_keyword_sources_node(state: TitleGraphState) -> dict:
     注意：这里采集的是原始证据，还未标准化。
     """
     try:
+        settings = Settings()
         collector = KeywordSourceCollector(
             image_search_collector=ImageSearchCollectorHttpAdapter(
-                base_url="http://127.0.0.1:3000"
+                base_url=settings.image_search_base_url,
+                api_token=settings.image_search_api_token.get_secret_value(),
             ),
             sycm_collector=SycmCollectorHttpAdapter(
-                base_url="http://localhost:5090"
+                base_url=settings.sycm_base_url,
+                api_token=settings.sycm_api_token.get_secret_value(),
             ),
             suggest_collector=SuggestCollectorHttpAdapter(
-                base_url="http://localhost:8000"
+                base_url=settings.suggest_base_url,
+                api_key=settings.suggest_api_key.get_secret_value(),
             ),
         )
 

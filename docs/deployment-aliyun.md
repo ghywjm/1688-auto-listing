@@ -1,6 +1,8 @@
 # 阿里云 ECS 首版部署
 
-本方案面向首版单机上线：一个 Nginx 前端容器和一个 FastAPI 后端容器。用户打开同一个链接即可使用，不需要在浏览器输入 API Key；后端端口不对公网开放。
+本方案面向混合部署：云服务器运行一个 Nginx 前端容器和一个 FastAPI 后端容器，浏览器自动化服务继续运行在运营电脑。云端与运营电脑必须先加入同一个 Tailscale、WireGuard 等私网，禁止把自动化服务端口直接暴露到公网。
+
+用户打开同一个 Web 链接即可使用，不需要在浏览器输入 API Key；后端端口不对公网开放。
 
 > 当前没有登录页面。Nginx 会代替浏览器给所有同源 API 请求注入密钥，因此任何能打开该网址的人都具备创建任务和正式发布能力。上线初期至少应通过 ECS 安全组只允许公司出口 IP；需要公开互联网访问时，应尽快在 SLB/应用网关或系统内补登录鉴权。
 
@@ -33,9 +35,35 @@ COZE_WORKFLOW_ID=
 ALIBABA_APP_KEY=
 ALIBABA_APP_SECRET=
 ALIBABA_ACCESS_TOKEN=
+
+# 云端 Web 入口；若前面还有反向代理，可改为 127.0.0.1:8080。
+WEB_PORT=80
+AUTO_LISTING_PUBLIC_BASE_URL=https://<云端域名>
+
+# 运营电脑的私网地址和各自动化服务密钥。
+IMAGE_SEARCH_BASE_URL=http://<运营电脑私网IP>:3000
+IMAGE_SEARCH_API_TOKEN=
+SYCM_BASE_URL=http://<运营电脑私网IP>:5090
+SYCM_API_TOKEN=
+SUGGEST_BASE_URL=http://<运营电脑私网IP>:8000
+SUGGEST_API_KEY=
+PEER_ATTRIBUTE_BASE_URL=http://<运营电脑私网IP>:<同行属性服务端口>
+PEER_ATTRIBUTE_API_KEY=
 ```
 
 不要把 `.env` 上传到 Git、镜像仓库、工单或聊天记录。修改 API Key 后需要同时重建/重启前后端容器，Compose 会把同一个值分别交给后端校验和 Nginx 注入。
+
+云服务器应能通过私网访问上述本地服务。本机休眠、关机、断网或浏览器服务未启动时，依赖它们的能力会进入等待或失败状态，云端前端与任务历史仍可访问。
+
+部署前从云服务器逐项检查私网连通性，路径按各服务真实健康接口填写：
+
+```bash
+curl --fail http://<运营电脑私网IP>:3000/health
+curl --fail http://<运营电脑私网IP>:5090/health
+curl --fail http://<运营电脑私网IP>:<同行属性服务端口>/healthz
+```
+
+标题图搜服务只接受图片 URL 或该服务机器上的本地路径。配置 `AUTO_LISTING_PUBLIC_BASE_URL` 后，标题节点会把云容器中的 Session 主图路径转换成同源素材 URL；本地图搜服务通过该 URL 下载图片。素材接口仍经过 Nginx 的服务端 API Key 注入，不在浏览器或 URL 中暴露密钥。
 
 ## 3. 校验并启动
 
