@@ -88,17 +88,15 @@ def test_settings_load_local_browser_automation_endpoints(tmp_path: Path) -> Non
     assert settings.suggest_api_key.get_secret_value() == "suggest-secret"
 
 
-def test_settings_expose_attribute_and_ai_provider_configuration(
+def test_settings_expose_current_ai_provider_configuration(
     tmp_path: Path,
 ) -> None:
-    """验证属性、百炼标题和 Coze 图片工作流配置同时保留。"""
+    """验证代码化模型和 Coze 图片工作流配置同时保留。"""
     settings = Settings(project_root=tmp_path)
 
-    assert hasattr(settings, "attribute_workflow_url")
-    assert hasattr(settings, "attribute_workflow_api_key")
-    assert hasattr(settings, "bailian_api_key")
-    assert hasattr(settings, "bailian_app_id")
-    assert hasattr(settings, "bailian_prompt")
+    assert hasattr(settings, "attribute_model_api_key")
+    assert hasattr(settings, "attribute_model_base_url")
+    assert hasattr(settings, "title_generator_model")
     assert hasattr(settings, "coze_access_token")
     assert hasattr(settings, "coze_workflow_id")
     assert hasattr(settings, "coze_base_url")
@@ -106,15 +104,12 @@ def test_settings_expose_attribute_and_ai_provider_configuration(
     assert hasattr(settings, "coze_app_id")
 
 
-def test_settings_expose_attribute_bailian_application_configuration(
+def test_settings_expose_operations_workbook_configuration(
     tmp_path: Path,
 ) -> None:
-    """属性应用使用独立百炼凭证、提示词和运营表路径。"""
+    """运营表路径继续由集中配置管理。"""
     settings = Settings(project_root=tmp_path, _env_file=None)
 
-    assert settings.bailian_attribute_api_key is None
-    assert settings.bailian_attribute_app_id is None
-    assert settings.bailian_attribute_prompt == "执行商品属性工作流"
     assert settings.operations_workbook == Path("config/operations.xlsx")
     assert settings.resolved_operations_workbook == tmp_path / "config/operations.xlsx"
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import os
 import sys
 from collections.abc import Sequence
@@ -15,15 +14,12 @@ from pydantic import SecretStr
 
 from auto_listing.adapters.alibaba1688_client import Alibaba1688Client
 from auto_listing.adapters.alibaba_listing_mapper import AlibabaListingMapper
-from auto_listing.adapters.bailian_client import BailianAsyncClient
 from auto_listing.adapters.coze_client import CozeAsyncClient
 from auto_listing.adapters.jushuitan_client import JushuitanClient
 from auto_listing.application.ports import CozeGateway
 from auto_listing.agent.checkpoint_config import CheckpointConfig
 from auto_listing.agent.listing_agent_graph import run_listing_agent
 from auto_listing.config import Settings
-from auto_listing.domain.attribute_capability import AttributeCapabilityResult
-from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
 from auto_listing.domain.errors import (
     AutoListingError,
     ExternalConfigurationError,
@@ -32,18 +28,8 @@ from auto_listing.domain.errors import (
 from auto_listing.domain.agent_session import PublishPolicy
 from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.domain.task import TaskState
-from auto_listing.domain.title_capability import (
-    BusinessStatus,
-    ExecutionStatus,
-    TitleCapabilityResult,
-    evaluate_title_result,
-)
-from auto_listing.orchestration.attribute_ai_workflow import AttributeAiWorkflow
 from auto_listing.orchestration.ai_workflow import AiWorkflow
-from auto_listing.orchestration.directory_ai_workflow import (
-    DirectoryAiWorkflow,
-    ImageDirectoryCapability,
-)
+from auto_listing.orchestration.directory_ai_workflow import ImageDirectoryCapability
 from auto_listing.orchestration.draft_assembly_workflow import DraftAssemblyWorkflow
 from auto_listing.orchestration.draft_video_workflow import DraftVideoWorkflow
 from auto_listing.orchestration.intelligent_detail_workflow import IntelligentDetailWorkflow
@@ -184,17 +170,12 @@ def build_jushuitan_client(
     )
 
 
-def build_ai_workflow(
+def build_image_workflow(
     settings: Settings,
     task_repository: SQLiteTaskRepository,
     http_client: httpx.Client,
 ) -> AiWorkflow | None:
-    """按完整凭证独立启用百炼标题和 Coze 图片分支。"""
-    bailian_api_key = _secret_value(settings.bailian_api_key)
-    bailian_app_id = _secret_value(settings.bailian_app_id)
-    if bool(bailian_api_key) != bool(bailian_app_id):
-        raise ExternalConfigurationError("启用百炼标题工作流需要同时配置 API Key 和应用 ID")
-
+    """仅按 Coze 配置装配生产图片分支。"""
     coze_token = _secret_value(settings.coze_access_token)
     coze_workflow_id = _secret_value(settings.coze_workflow_id)
     coze_context_configured = any(
@@ -205,46 +186,20 @@ def build_ai_workflow(
     if coze_context_configured and not coze_workflow_id:
         raise ExternalConfigurationError("启用 Coze 图片工作流需要配置 Workflow ID")
 
-    if not bailian_api_key and not coze_token:
+    if not coze_token:
         return None
-    bailian_client = (
-        BailianAsyncClient(bailian_api_key, bailian_app_id, http_client)
-        if bailian_api_key
-        else None
-    )
-    coze_client = (
-        CozeAsyncClient(
-            coze_token,
-            base_url=settings.coze_base_url,
-            bot_id=settings.coze_bot_id,
-            app_id=settings.coze_app_id,
-        )
-        if coze_token
-        else None
+    coze_client = CozeAsyncClient(
+        coze_token,
+        base_url=settings.coze_base_url,
+        bot_id=settings.coze_bot_id,
+        app_id=settings.coze_app_id,
     )
     return AiWorkflow(
         task_repository,
         ArtifactStore(settings.resolved_output_dir),
-        bailian_client=bailian_client,
         coze_client=coze_client,
-        bailian_prompt=settings.bailian_prompt,
         coze_workflow_id=coze_workflow_id,
         http_client=http_client,
-    )
-
-
-def build_directory_ai_workflow(
-    settings: Settings,
-    ai_workflow: AiWorkflow | None,
-    attribute_ai_workflow: AttributeAiWorkflow | None = None,
-) -> DirectoryAiWorkflow | None:
-    """在任一 AI 分支启用时装配受限本地目录输入适配层。"""
-    if ai_workflow is None and attribute_ai_workflow is None:
-        return None
-    return DirectoryAiWorkflow(
-        ai_workflow,
-        settings.resolved_input_dir,
-        attribute_ai_workflow=attribute_ai_workflow,
     )
 
 
@@ -272,31 +227,10 @@ def build_attribute_dependencies(settings, http_client, alibaba_client=None):
     )
 
 
-def build_attribute_ai_workflow(
-    settings: Settings,
-    task_repository: SQLiteTaskRepository,
-    http_client: httpx.Client,
-    *,
-    dependencies=None,
-) -> AttributeAiWorkflow | None:
-    """保留任务生命周期和 V2 读取契约，执行端切换为本地属性图。"""
-    from auto_listing.adapters.local_attribute_gateway import LocalAttributeGateway
-    deps = dependencies if dependencies is not None else build_attribute_dependencies(settings, http_client)
-    return AttributeAiWorkflow(
-        task_repository,
-        ArtifactStore(settings.resolved_output_dir),
-        LocalAttributeGateway(deps, ArtifactStore(settings.resolved_output_dir / ".state" / "attribute_runs"),
-                              CheckpointConfig(settings.resolved_checkpoint_database)),
-        prompt="",
-    )
-
-
 def build_draft_assembly_workflow(
     settings: Settings,
     task_repository: SQLiteTaskRepository,
     alibaba_client: Alibaba1688Client | None,
-    ai_workflow: AiWorkflow | None,
-    attribute_ai_workflow: AttributeAiWorkflow | None,
 ) -> DraftAssemblyWorkflow | None:
     """1688 可用时装配草稿汇合；主 Agent 直接传入 typed 三路结果。"""
     if alibaba_client is None:
@@ -305,8 +239,8 @@ def build_draft_assembly_workflow(
         task_repository,
         DraftStore(settings.resolved_output_dir),
         ArtifactStore(settings.resolved_output_dir),
-        attribute_ai_workflow,
-        ai_workflow,
+        None,
+        None,
         alibaba_client,
         settings.resolved_operations_workbook,
     )
@@ -414,71 +348,6 @@ def publish_agent_task(
     raise PublishPreconditionError("仅草稿策略不允许进入发布节点")
 
 
-def load_title_capability_result(ai_workflow, task_id: str) -> TitleCapabilityResult:
-    """把当前任务已规范化的标题产物转换为主 Agent 能力结果。"""
-    if ai_workflow is None or not ai_workflow.has_title_result(task_id):
-        return TitleCapabilityResult(
-            execution_status=ExecutionStatus.WAITING_EXTERNAL,
-            business_status=BusinessStatus.NOT_APPLICABLE,
-            publishable=False,
-            failure_reason="标题结果等待外部完成",
-            evidence_artifact=f"{task_id}/title/normalized.json",
-        )
-    normalized = ai_workflow.load_title_result(task_id)
-    return evaluate_title_result(
-        normalized.candidates,
-        evidence_artifact=f"{task_id}/title/normalized.json",
-    )
-
-
-def load_attribute_capability_result(
-    attribute_ai_workflow,
-    task_id: str,
-) -> AttributeCapabilityResult:
-    """把当前任务已规范化的完整属性 V2 产物转换为主 Agent 能力结果。"""
-    if attribute_ai_workflow is None or not attribute_ai_workflow.has_result(task_id):
-        pending_reader = getattr(attribute_ai_workflow, "pending_human_interaction", None)
-        pending = pending_reader(task_id) if pending_reader is not None else None
-        if pending:
-            return AttributeCapabilityResult(
-                execution_status=ExecutionStatus.WAITING_USER,
-                business_status=BusinessStatus.NOT_APPLICABLE,
-                publishable=False,
-                peer_task_id=pending["peer_task_id"],
-                failure_reason=pending["message"],
-                stop_reason="WAITING_FOR_HUMAN",
-                evidence_artifact=f"{task_id}/attributes/status.json",
-            )
-        return AttributeCapabilityResult(
-            execution_status=ExecutionStatus.WAITING_EXTERNAL,
-            business_status=BusinessStatus.NOT_APPLICABLE,
-            publishable=False,
-            failure_reason="属性结果等待外部完成",
-            stop_reason="WAITING_EXTERNAL",
-            evidence_artifact=f"{task_id}/attributes/normalized.v2.json",
-        )
-    output = attribute_ai_workflow.load_result(task_id)
-    selected = {
-        key: field.value
-        for key, field in output.cat_prop.items()
-        if field.value is not None
-    }
-    return AttributeCapabilityResult(
-        execution_status=ExecutionStatus.COMPLETED,
-        business_status=BusinessStatus.SUCCESS,
-        publishable=True,
-        selected_attributes=selected,
-        best_available_attributes=selected,
-        all_candidates=[selected],
-        valid_count=1,
-        final_schema_stable=True,
-        schema_hash=output.workflow_schema_fingerprint,
-        evidence_artifact=f"{task_id}/attributes/normalized.v2.json",
-        output=output,
-        stop_reason="PERSISTED_RESULT",
-    )
-
-
 def load_or_assemble_draft(
     task_repository,
     draft_store,
@@ -494,21 +363,6 @@ def load_or_assemble_draft(
     }:
         return draft_store.load(task_id)
     return workflow.assemble(task_id, **assembly_inputs)
-
-
-async def wait_for_resumed_attribute(
-    workflow: AttributeAiWorkflow,
-    task_id: str,
-    poll_interval_seconds: float,
-) -> RemoteRunResult:
-    """人工恢复后的 Agent run 等待属性产物落盘，再继续主图 checkpoint。"""
-    while True:
-        result = await asyncio.to_thread(workflow.refresh, task_id)
-        if result.status in {RemoteRunStatus.COMPLETED, RemoteRunStatus.WAITING_USER}:
-            return result
-        if result.status in {RemoteRunStatus.FAILED, RemoteRunStatus.CANCELLED}:
-            raise RuntimeError(result.error_message or f"属性恢复失败：{result.status.value}")
-        await asyncio.sleep(poll_interval_seconds)
 
 
 def run_cleanup(
@@ -560,7 +414,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     )
     checkpoint_config = CheckpointConfig(settings.resolved_checkpoint_database)
     attribute_dependencies = None
-    ai_workflow = None
+    image_workflow = None
     image_capability = None
     draft_assembly_workflow = None
     payload_workflow = None
@@ -643,19 +497,19 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     try:
         alibaba_client = build_alibaba_client(settings, http_client)
         attribute_dependencies = build_attribute_dependencies(settings, http_client, alibaba_client)
-        ai_workflow = build_ai_workflow(settings, task_repository, http_client)
+        image_workflow = build_image_workflow(settings, task_repository, http_client)
         image_capability = (
             ImageDirectoryCapability(
-                ai_workflow,
+                image_workflow,
                 settings.resolved_input_dir,
                 retry_after_seconds=settings.workflow_poll_interval_seconds,
             )
-            if ai_workflow is not None and ai_workflow.images_enabled
+            if image_workflow is not None and image_workflow.images_enabled
             else None
         )
 
         # 提取 Coze 客户端用于图片优化工作流
-        coze_client = ai_workflow.coze_client if ai_workflow else None
+        coze_client = image_workflow.coze_client if image_workflow else None
 
         # 构建店铺凭证管理器
         data_dir = settings.resolved_output_dir / ".state"
@@ -677,8 +531,6 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             settings,
             task_repository,
             alibaba_client,
-            ai_workflow,
-            None,
         )
         payload_workflow = build_payload_workflow(
             settings, task_repository, http_client, alibaba_client
@@ -686,9 +538,6 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         publish_workflow = build_publish_workflow(settings, task_repository, alibaba_client)
         app = create_app(
             task_repository=task_repository,
-            ai_workflow=ai_workflow,
-            directory_ai_workflow=None,
-            attribute_ai_workflow=None,
             draft_assembly_workflow=draft_assembly_workflow,
             draft_video_workflow=build_draft_video_workflow(settings, task_repository),
             intelligent_detail_workflow=build_intelligent_detail_workflow(

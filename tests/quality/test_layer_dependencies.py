@@ -60,7 +60,6 @@ def test_obsolete_runtime_stays_removed_and_core_workflows_remain() -> None:
     required_core_paths = {
         "domain/ai_workflows.py",
         "orchestration/ai_workflow.py",
-        "web/ai_routes.py",
         "adapters/bailian_client.py",
         "adapters/coze_client.py",
     }

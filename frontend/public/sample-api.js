@@ -66,6 +66,10 @@
     getSession: function (sessionId) { return request('GET', '/api/v2/agent/sessions/' + encode(sessionId)); },
     getRun: function (runId) { return request('GET', '/api/v2/agent/runs/' + encode(runId)); },
     getEvents: function (sessionId) { return request('GET', '/api/v2/agent/sessions/' + encode(sessionId) + '/events?limit=200'); },
+    getInteractions: function (sessionId) { return request('GET', '/api/v2/agent/sessions/' + encode(sessionId) + '/interactions'); },
+    resolveInteraction: function (sessionId, interactionId, body) {
+      return request('POST', '/api/v2/agent/sessions/' + encode(sessionId) + '/interactions/' + encode(interactionId) + '/resolve', { body: body || {} });
+    },
     getCapabilities: function (sessionId, runId) { return request('GET', '/api/v2/agent/sessions/' + encode(sessionId) + '/capabilities' + (runId ? '?run_id=' + encode(runId) : '')); },
     refreshCapability: function (sessionId, capability) { return request('POST', '/api/v2/agent/sessions/' + encode(sessionId) + '/capabilities/' + encode(capability) + '/refresh'); },
     resumeCapability: function (sessionId, capability) { return request('POST', '/api/v2/agent/sessions/' + encode(sessionId) + '/capabilities/' + encode(capability) + '/resume', { body: {} }); },

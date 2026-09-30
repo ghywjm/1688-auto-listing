@@ -11,7 +11,6 @@ from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
 from auto_listing.domain.draft import ProductDraft
 from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.domain.payload import PayloadValidationIssue, PublishPayload
-from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
 from auto_listing.storage.artifact_store import ArtifactStore
@@ -22,10 +21,6 @@ from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
 from auto_listing.domain.agent_session import AgentSession, AgentSessionStatus, ProductContext
 from auto_listing.storage.sqlite_agent_session_repository import SQLiteAgentSessionRepository
 from auto_listing.web.server import create_app
-from tests.unit.test_attribute_pipeline_service import (
-    FakeAttributeGateway,
-    _workflow_input,
-)
 
 
 class FakePayloadWorkflow:
@@ -211,7 +206,6 @@ class FakeDraftAssemblyWorkflow:
 def _client(
     tmp_path: Path,
     *,
-    with_attribute_pipeline: bool = False,
     with_publish_workflows: bool = False,
 ) -> TestClient:
     """创建已注入 v2 仓储和清理服务的测试客户端。"""
@@ -220,21 +214,10 @@ def _client(
         retention_policy=TaskRetentionPolicy(active_ttl=timedelta(days=7)),
     )
     cleanup = TaskCleanupService(repository, ArtifactStore(tmp_path))
-    attribute_pipeline = (
-        AttributePipelineService(
-            repository,
-            DraftStore(tmp_path),
-            ArtifactStore(tmp_path),
-            FakeAttributeGateway(),
-        )
-        if with_attribute_pipeline
-        else None
-    )
     return TestClient(
         create_app(
             task_repository=repository,
             task_cleanup_service=cleanup,
-            attribute_pipeline_service=attribute_pipeline,
             payload_workflow=FakePayloadWorkflow() if with_publish_workflows else None,
             publish_workflow=FakePublishWorkflow() if with_publish_workflows else None,
         )
@@ -707,23 +690,6 @@ def test_v2_stop_rejects_non_workflow_state(tmp_path: Path) -> None:
     assert response.status_code == 409
 
 
-def test_v2_attribute_workflow_endpoint_builds_draft_without_edit_wait(
-    tmp_path: Path,
-) -> None:
-    """新入口应直接执行属性契约并返回草稿就绪结果。"""
-    client = _client(tmp_path, with_attribute_pipeline=True)
-    client.post("/api/v2/tasks", json={"task_id": "TASK-1"})
-
-    response = client.post(
-        "/api/v2/tasks/TASK-1/attribute-workflow/run",
-        json=_workflow_input().model_dump(mode="json", by_alias=True),
-    )
-
-    assert response.status_code == 200
-    assert response.json()["attributes"]["p-1"]["value"] == 10
-    assert client.get("/api/v2/tasks/TASK-1").json()["state"] == "DRAFT_READY"
-
-
 def test_v2_publish_routes_report_missing_platform_configuration(tmp_path: Path) -> None:
     """未配置 1688 客户端时准备和发布接口必须明确返回 503。"""
     client = _client(tmp_path)
@@ -774,24 +740,6 @@ def test_v2_reads_prepared_payload_and_validation(tmp_path: Path) -> None:
     assert validation.json()[0]["code"] == "TEST"
 
 
-def test_legacy_core_routes_delegate_to_v2_services(tmp_path: Path) -> None:
-    """旧任务与 Payload 路径只作为当前 v2 服务的兼容别名。"""
-    client = _client(tmp_path, with_publish_workflows=True)
-    client.post("/api/v2/tasks", json={"task_id": "TASK-1"})
-
-    task_status = client.get("/api/jobs/TASK-1")
-    prepared = client.post("/api/jobs/TASK-1/prepare-payload")
-    payload = client.get("/api/jobs/TASK-1/payload")
-    validation = client.get("/api/jobs/TASK-1/validation")
-
-    assert task_status.status_code == 200
-    assert task_status.json()["task_id"] == "TASK-1"
-    assert prepared.status_code == 200
-    assert payload.json() == prepared.json()
-    assert validation.status_code == 200
-    assert validation.json()[0]["code"] == "TEST"
-
-
 def test_payload_read_reports_unprepared_payload_as_conflict(tmp_path: Path) -> None:
     """任务存在但 Payload 尚未生成时返回可操作的 409。"""
     repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
@@ -811,11 +759,11 @@ def test_payload_read_reports_unprepared_payload_as_conflict(tmp_path: Path) -> 
 
 
 def test_payload_reads_require_existing_safe_task_id(tmp_path: Path) -> None:
-    """v2 与兼容路径统一拒绝不存在和不安全的任务标识。"""
+    """v2 路径统一拒绝不存在和不安全的任务标识。"""
     client = _client(tmp_path, with_publish_workflows=True)
 
     missing = client.get("/api/v2/tasks/NOT-FOUND/payload")
-    unsafe = client.get("/api/jobs/%2E%2E%5Cescape/validation")
+    unsafe = client.get("/api/v2/tasks/%2E%2E%5Cescape/validation")
 
     assert missing.status_code == 404
     assert "不存在" in missing.json()["detail"]
@@ -824,7 +772,7 @@ def test_payload_reads_require_existing_safe_task_id(tmp_path: Path) -> None:
 
 
 def test_validation_read_keeps_empty_result_semantics(tmp_path: Path) -> None:
-    """没有校验产物时 v2 与兼容路径都返回空问题列表。"""
+    """没有校验产物时 v2 路径返回空问题列表。"""
     repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
     repository.create("TASK-1")
     client = TestClient(
@@ -835,18 +783,14 @@ def test_validation_read_keeps_empty_result_semantics(tmp_path: Path) -> None:
     )
 
     current = client.get("/api/v2/tasks/TASK-1/validation")
-    legacy = client.get("/api/jobs/TASK-1/validation")
-
     assert current.status_code == 200
     assert current.json() == []
-    assert legacy.status_code == 200
-    assert legacy.json() == []
 
 
 def test_prepare_routes_report_asset_validation_as_unprocessable(
     tmp_path: Path,
 ) -> None:
-    """v2 与兼容准备接口都把资产校验失败转换为 422。"""
+    """v2 准备接口把资产校验失败转换为 422。"""
     repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
     repository.create("TASK-1")
     client = TestClient(
@@ -858,12 +802,8 @@ def test_prepare_routes_report_asset_validation_as_unprocessable(
     )
 
     current = client.post("/api/v2/tasks/TASK-1/prepare-payload")
-    legacy = client.post("/api/jobs/TASK-1/prepare-payload")
-
     assert current.status_code == 422
     assert "主图不合格" in current.json()["detail"]
-    assert legacy.status_code == 422
-    assert legacy.json() == current.json()
 
 
 def test_halted_task_allows_unlimited_manual_prepare_attempts(tmp_path: Path) -> None:
@@ -895,7 +835,7 @@ def test_halted_task_allows_unlimited_manual_prepare_attempts(tmp_path: Path) ->
 
 
 def test_prepare_routes_report_missing_draft_as_conflict(tmp_path: Path) -> None:
-    """草稿尚未生成时 v2 与兼容准备接口都返回 409。"""
+    """草稿尚未生成时 v2 准备接口返回 409。"""
     repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
     repository.create("TASK-1")
     client = TestClient(
@@ -907,9 +847,5 @@ def test_prepare_routes_report_missing_draft_as_conflict(tmp_path: Path) -> None
     )
 
     current = client.post("/api/v2/tasks/TASK-1/prepare-payload")
-    legacy = client.post("/api/jobs/TASK-1/prepare-payload")
-
     assert current.status_code == 409
     assert "尚未初始化商品草稿" in current.json()["detail"]
-    assert legacy.status_code == 409
-    assert legacy.json() == current.json()

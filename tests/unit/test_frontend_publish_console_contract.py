@@ -1,51 +1,33 @@
-"""任务详情页必须遵守发布状态机和未知结果保护。"""
+"""验证工作台发布确认和发布结果展示。"""
 
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PAGE = (ROOT / "frontend/src/pages/TaskDetail.js").read_text(encoding="utf-8")
+PAGE = (ROOT / "frontend/public/workbench-sample.html").read_text(encoding="utf-8")
+TASKS = (ROOT / "frontend/public/tasks-sample.html").read_text(encoding="utf-8")
 
 
-def test_publish_console_calls_prepare_validation_and_publish_contracts() -> None:
-    """验证发布控制台调用准备、校验和正式发布接口。"""
-    assert "API.preparePayload(taskId)" in PAGE
-    assert "API.getValidation(taskId)" in PAGE
-    assert "API.publishTask(taskId, confirmation.value)" in PAGE
-    assert "PUBLISH-${taskId}" in PAGE
+def test_publish_confirmation_uses_agent_interaction_checkpoint() -> None:
+    """发布前确认必须通过待处理交互恢复同一个 Agent Run。"""
+    assert "PUBLISH_CONFIRMATION" in PAGE
+    assert "确认向 1688 正式发布当前商品" in PAGE
+    assert "SampleAPI.resolveInteraction" in PAGE
+    assert "{ confirmed: true }" in PAGE
 
 
-def test_publish_unknown_is_never_offered_as_retryable() -> None:
-    """验证发布结果未知时不提供普通重试入口。"""
-    assert "task.state === 'PUBLISH_UNKNOWN'" in PAGE
-    assert "禁止再次发布" in PAGE
-    assert "canPublish" in PAGE
-    assert "task.value?.state === 'READY_FOR_PUBLISH'" in PAGE
+def test_publish_unknown_is_not_polled_or_offered_as_capability_retry() -> None:
+    """发布结果未知不是可重试能力状态，页面不得自动再次发布。"""
+    assert "PUBLISH_UNKNOWN" not in PAGE.split("POLLABLE_TASK_STATES", 1)[1].split(");", 1)[0]
+    assert "publishTask" not in PAGE
+    assert "preparePayload" not in PAGE
 
 
-def test_automatic_task_polls_until_publish_and_hides_manual_publish() -> None:
-    """自动任务必须持续读取后端状态，并仅在手动策略下显示确认发布。"""
-    assert "task.value?.auto_publish" in PAGE
-    assert "TaskState" not in PAGE
-    assert "RESULTS_READY" in PAGE
-    assert "DRAFT_READY" in PAGE
-    assert "task.value?.state === 'READY_FOR_PUBLISH' && !task.value?.auto_publish" in PAGE
+def test_auto_publish_keeps_polling_and_published_result_is_linked() -> None:
+    """自动发布在待发布状态继续刷新，成功后展示真实商品链接。"""
+    assert "latestTask.state === 'READY_FOR_PUBLISH'" in PAGE
+    assert "Boolean(latestTask.auto_publish)" in PAGE
     assert "task.product_url" in PAGE
-    assert "系统会自动继续" in PAGE
-
-
-def test_halted_automatic_task_stops_polling_but_keeps_manual_recovery() -> None:
-    """自动熔断后必须停止定时轮询，但人工恢复仍可用。"""
-    assert "if (!task.value || task.value.automation_halted) return false;" in PAGE
-    assert "!task.value?.auto_publish || task.value?.automation_halted" in PAGE
-    assert "API.preparePayload(taskId)" in PAGE
-
-
-def test_draft_assets_use_real_backend_fields() -> None:
-    """验证草稿资产展示使用后端真实字段。"""
-    assert "imgs.main_images?.length" in PAGE
-    assert "imgs.detail_images?.length" in PAGE
-    assert "imgs.sku_images?.length" in PAGE
-    assert "main_video_local_path" in PAGE
-    assert "intro_video_local_path" in PAGE
-    assert "Object.entries(task.value?.draft?.attributes" in PAGE
+    assert "查看已发布商品" in PAGE
+    assert "item.product_url" in TASKS
+    assert 'target="_blank" rel="noopener noreferrer"' in TASKS

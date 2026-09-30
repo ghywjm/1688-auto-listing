@@ -38,19 +38,13 @@ from auto_listing.domain.task import (
     manual_task_delete_block_reason,
 )
 from auto_listing.domain.workflow_attempts import WorkflowBranch
-from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.orchestration.draft_assembly_workflow import DRAFT_ISSUES_PATH
-from auto_listing.application.contracts import AttributeWorkflowInputV1
 from auto_listing.services.task_cleanup_service import (
     TaskCleanupReport,
     TaskCleanupService,
 )
 from auto_listing.services.task_stop_service import TaskStopService
 from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
-from auto_listing.services.workflow_progress_service import (
-    WorkflowProgressReport,
-    WorkflowProgressService,
-)
 from auto_listing.services.partial_draft_service import apply_partial_draft_edits
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.draft_store import DraftStore
@@ -368,14 +362,6 @@ def _task_stop_service(request: Request) -> TaskStopService:
     return service
 
 
-def _attribute_pipeline(request: Request) -> AttributePipelineService:
-    """取得属性流水线，未配置外部工作流时明确返回服务不可用。"""
-    service = request.app.state.attribute_pipeline_service
-    if service is None:
-        raise HTTPException(status_code=503, detail="属性工作流尚未配置")
-    return service
-
-
 def _draft_assembly(request: Request) -> DraftAssemblyProtocol:
     """取得 V2 草稿汇合服务，未完整装配三路依赖时返回 503。"""
     service = request.app.state.draft_assembly_workflow
@@ -441,22 +427,6 @@ def _execution_budget(request: Request) -> WorkflowExecutionBudget | None:
     if output_dir is None:
         return None
     return WorkflowExecutionBudget(ArtifactStore(Path(output_dir)))
-
-
-def _workflow_progress_service(request: Request) -> WorkflowProgressService:
-    """返回三路远程状态汇总服务。"""
-    service = request.app.state.workflow_progress_service
-    if service is None:
-        raise HTTPException(status_code=503, detail="三路工作流刷新服务未配置")
-    return service
-
-
-def _refresh_workflow_progress(task_id: str, request: Request) -> WorkflowProgressReport:
-    """通过后端协调器刷新，避免与后台轮询重复执行。"""
-    coordinator = request.app.state.workflow_progress_coordinator
-    if coordinator is not None:
-        return coordinator.refresh_task(task_id)
-    return _workflow_progress_service(request).refresh(task_id)
 
 
 def _workflow_summaries(
@@ -751,19 +721,6 @@ def create_task_v2_router() -> APIRouter:
             draft_issues=draft_issues,
         )
 
-    @router.post(
-        "/tasks/{task_id}/workflows/refresh-all",
-        response_model=WorkflowProgressReport,
-    )
-    def refresh_all_workflows(task_id: str, request: Request) -> WorkflowProgressReport:
-        """同步三路远程执行真实状态并推进顶层任务。"""
-        try:
-            return _refresh_workflow_progress(task_id, request)
-        except TaskNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except RevisionConflictError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-
     @router.patch("/tasks/{task_id}/draft", response_model=ProductDraft)
     def update_partial_draft(
         task_id: str,
@@ -854,29 +811,6 @@ def create_task_v2_router() -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except TaskNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-    @router.post(
-        "/tasks/{task_id}/attribute-workflow/run",
-        response_model=ProductDraft,
-    )
-    def run_attribute_workflow(
-        task_id: str,
-        value: AttributeWorkflowInputV1,
-        request: Request,
-    ) -> ProductDraft:
-        """运行或恢复属性工作流，并在严格校验后生成内部草稿。"""
-        try:
-            return _attribute_pipeline(request).run(task_id, value)
-        except TaskNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except InvalidStateTransitionError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except DraftValidationError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except ExternalWorkflowError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @router.post(
         "/tasks/{task_id}/assemble-draft",
@@ -1138,54 +1072,5 @@ def create_task_v2_router() -> APIRouter:
     def cleanup_tasks(value: CleanupRequest, request: Request) -> TaskCleanupReport:
         """预演或显式确认后清理过期任务。"""
         return _cleanup_service(request).run(dry_run=value.dry_run, limit=value.limit)
-
-    return router
-
-
-def create_task_compatibility_router() -> APIRouter:
-    """创建仅委托给 v2 服务的旧任务与 Payload 路径别名。"""
-    router = APIRouter()
-
-    @router.get(
-        "/api/jobs/{job_id}",
-        response_model=ListingTask,
-        deprecated=True,
-    )
-    def get_legacy_task(job_id: str, request: Request) -> ListingTask:
-        """通过旧路径读取当前 v2 任务结构。"""
-        return _load_task(job_id, request)
-
-    @router.post(
-        "/api/jobs/{job_id}/prepare-payload",
-        response_model=PublishPayload,
-        deprecated=True,
-    )
-    def prepare_legacy_payload(
-        job_id: str,
-        request: Request,
-    ) -> PublishPayload:
-        """通过旧路径调用当前 v2 发布参数准备流程。"""
-        return _prepare_payload(job_id, request)
-
-    @router.get(
-        "/api/jobs/{job_id}/payload",
-        response_model=PublishPayload,
-        deprecated=True,
-    )
-    def get_legacy_payload(job_id: str, request: Request) -> PublishPayload:
-        """通过旧路径读取当前 v2 发布参数。"""
-        return _read_payload(job_id, request)
-
-    @router.get(
-        "/api/jobs/{job_id}/validation",
-        response_model=list[PayloadValidationIssue],
-        deprecated=True,
-    )
-    def get_legacy_validation(
-        job_id: str,
-        request: Request,
-    ) -> list[PayloadValidationIssue]:
-        """通过旧路径读取当前 v2 校验结果。"""
-        return _read_validation(job_id, request)
 
     return router

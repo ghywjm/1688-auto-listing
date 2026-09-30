@@ -1,4 +1,4 @@
-"""验证第一版前端是可构建的 Vue 单页应用。"""
+"""验证正式前端只构建当前四页工作区。"""
 
 from __future__ import annotations
 
@@ -6,75 +6,70 @@ import json
 from pathlib import Path
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-FRONTEND_ROOT = PROJECT_ROOT / "frontend"
+ROOT = Path(__file__).resolve().parents[2]
+FRONTEND = ROOT / "frontend"
 
 
-def test_frontend_declares_pinned_spa_toolchain_and_build_scripts() -> None:
-    """Vite 工程必须显式声明运行时和可重复构建命令。"""
-    package = json.loads((FRONTEND_ROOT / "package.json").read_text(encoding="utf-8"))
+def test_frontend_declares_minimal_pinned_toolchain() -> None:
+    """Vite 壳层只依赖 Vue 和路由，不再携带旧组件框架。"""
+    package = json.loads((FRONTEND / "package.json").read_text(encoding="utf-8"))
 
-    assert package["private"] is True
     assert package["scripts"] == {
         "dev": "vite --host 0.0.0.0",
         "build": "vite build",
         "preview": "vite preview --host 0.0.0.0",
     }
-    assert set(package["dependencies"]) == {
-        "@element-plus/icons-vue",
-        "element-plus",
-        "pinia",
-        "vue",
-        "vue-router",
-    }
+    assert set(package["dependencies"]) == {"vue", "vue-router"}
     assert set(package["devDependencies"]) == {"vite"}
 
 
-def test_frontend_uses_single_vite_entry_and_hash_router_for_v1_pages() -> None:
-    """第一版只暴露确认范围内的四个页面，并允许静态部署后直接刷新。"""
-    html = (FRONTEND_ROOT / "index.html").read_text(encoding="utf-8")
-    main = (FRONTEND_ROOT / "src/main.js").read_text(encoding="utf-8")
-    router = (FRONTEND_ROOT / "src/router.js").read_text(encoding="utf-8")
+def test_frontend_entry_only_mounts_approved_static_workspaces() -> None:
+    """单入口只装配任务、创建、工作台和运营配置四个正式页面。"""
+    html = (FRONTEND / "index.html").read_text(encoding="utf-8")
+    main = (FRONTEND / "src/main.js").read_text(encoding="utf-8")
+    router = (FRONTEND / "src/router.js").read_text(encoding="utf-8")
 
     assert '<script type="module" src="/src/main.js"></script>' in html
-    assert "createPinia" in main
+    for page in (
+        "/tasks-sample.html",
+        "/sample.html",
+        "/workbench-sample.html",
+        "/operations-sample.html",
+    ):
+        assert page in main
+    for dependency in ("createPinia", "element-plus", "src/pages"):
+        assert dependency not in main
     assert "createWebHashHistory" in router
     for path in ("/tasks", "/create", "/task/:taskId", "/operations"):
         assert path in router
-    assert "image-review" not in router
-    assert "diagnostic" not in router
 
 
-def test_frontend_public_directory_contains_only_approved_page_samples() -> None:
-    """生产入口只允许当前确认的四个页面样本，避免混入旧测试页面。"""
-    actual = {path.name for path in (FRONTEND_ROOT / "public").glob("*.html")}
-    assert actual == {
+def test_frontend_has_one_physical_copy_of_each_page() -> None:
+    """正式页面只存放在 public，避免样本副本再次分叉。"""
+    pages = {path.name for path in (FRONTEND / "public").glob("*.html")}
+
+    assert pages == {
         "tasks-sample.html",
         "sample.html",
         "workbench-sample.html",
         "operations-sample.html",
     }
+    for duplicate in (
+        "tasks-sample.html",
+        "sample.html",
+        "workbench-sample.html",
+        "operations-sample.html",
+    ):
+        assert not (FRONTEND / duplicate).exists()
 
 
-def test_vite_uses_vue_build_with_runtime_template_compiler() -> None:
-    """页面工厂使用模板字符串时必须加载包含模板编译器的 Vue 构建。"""
-    config = (FRONTEND_ROOT / "vite.config.js").read_text(encoding="utf-8")
-
-    assert "vue/dist/vue.esm-bundler.js" in config
-
-
-def test_frontend_registers_element_plus_loading_directive() -> None:
-    """页面使用 v-loading 时必须安装 Element Plus 加载指令。"""
-    main = (FRONTEND_ROOT / "src/main.js").read_text(encoding="utf-8")
-
-    assert "ElLoading" in main
-    assert "app.use(ElLoading)" in main
-
-
-def test_vite_dev_proxy_injects_api_key_from_project_env() -> None:
-    """本地代理必须服务端读取项目密钥，避免浏览器弹出认证框。"""
-    config = (FRONTEND_ROOT / "vite.config.js").read_text(encoding="utf-8")
+def test_vite_proxy_reads_project_api_key_without_browser_secret() -> None:
+    """开发代理从项目环境读取密钥，并代理到固定后端端口。"""
+    config = (FRONTEND / "vite.config.js").read_text(encoding="utf-8")
 
     assert "loadEnv" in config
     assert "AUTO_LISTING_API_KEY" in config
     assert "'X-API-Key'" in config
+    assert "http://127.0.0.1:4060" in config
+    assert "element-plus" not in config
+    assert "pinia" not in config

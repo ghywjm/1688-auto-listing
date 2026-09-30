@@ -1,22 +1,24 @@
-"""智能详情页前端必须具备可审计降级和安全消息边界。"""
+"""验证单能力恢复由工作台显式呈现。"""
 
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PAGE = (ROOT / "frontend/src/pages/TaskDetail.js").read_text(encoding="utf-8")
-CLIENT = (ROOT / "frontend/src/api/client.js").read_text(encoding="utf-8")
+PAGE = (ROOT / "frontend/public/workbench-sample.html").read_text(encoding="utf-8")
+API = (ROOT / "frontend/public/sample-api.js").read_text(encoding="utf-8")
 
 
-def test_editor_messages_are_bound_to_window_origin_and_recognise_id() -> None:
-    """验证编辑器消息同时绑定窗口、来源和任务识别号。"""
-    assert "event.source !== editorWindow.value" in PAGE
-    assert "event.origin !== editorOrigin.value" in PAGE
-    assert "event.data.recogniseId !== expectedRecogniseId.value" in PAGE
+def test_each_capability_exposes_refresh_resume_and_retry_contracts() -> None:
+    """标题、属性和图片都必须使用统一的单能力操作接口。"""
+    for action in ("refreshCapability", "resumeCapability", "retryCapability"):
+        assert action + ": function" in API
+        assert "SampleAPI." + action in PAGE
+    assert "/capabilities/" in API
 
 
-def test_intelligent_detail_failure_calls_downgrade_api() -> None:
-    """验证智能详情失败时会调用可审计降级接口。"""
-    assert "API.downgradeIntelligentDetail" in PAGE
-    assert "downgradeIntelligentDetail(taskId, reason)" in CLIENT
-    assert "使用传统图文详情" in PAGE
+def test_human_action_resolution_keeps_interaction_identity() -> None:
+    """人工恢复必须提交服务端 interaction_id 和对应外部任务编号。"""
+    assert "latestInteraction.interaction_id" in PAGE
+    assert "peer_task_id" in PAGE
+    assert "interactionAction.disabled = true" in PAGE
+    assert "interactionAction.disabled = false" in PAGE

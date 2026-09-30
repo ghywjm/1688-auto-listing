@@ -260,6 +260,7 @@
       document.querySelector('#import-button').addEventListener('click', () => document.querySelector('#import-file').click());
       document.querySelector('#import-file').addEventListener('change', async event => { const file = event.target.files && event.target.files[0]; event.target.value = ''; if (!file) return; try { const payload = await SampleAPI.uploadOperations(file); applyConfig(payload); showToast('Excel 配置已导入'); } catch (error) { showToast(SampleAPI.errorMessage(error), true); } });
       document.querySelector('#export-button').addEventListener('click', async () => { try { const blob = await SampleAPI.downloadOperations(); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = 'operations-config.xlsx'; link.click(); URL.revokeObjectURL(url); showToast('配置文件已下载'); } catch (error) { showToast(SampleAPI.errorMessage(error), true); } });
+      window.addEventListener('beforeunload', event => { if (!state.dirty) return; event.preventDefault(); event.returnValue = ''; });
       renderRows();
       SampleAPI.getOperations().then(applyConfig).catch(error => { state.loading = false; renderRows(); showToast(SampleAPI.errorMessage(error), true); });
     </script>

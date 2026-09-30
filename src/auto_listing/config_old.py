@@ -228,44 +228,6 @@ class Settings(BaseSettings):
         default="",
         validation_alias=AliasChoices("MODEL_FALLBACK_MODEL"),
     )
-    attribute_workflow_url: str = ""
-    attribute_workflow_api_key: SecretStr | None = Field(
-        default=None,
-        validation_alias=AliasChoices(
-            "ATTRIBUTE_WORKFLOW_API_KEY",
-            "AUTO_LISTING_ATTRIBUTE_WORKFLOW_API_KEY",
-        ),
-    )
-    bailian_api_key: SecretStr | None = Field(
-        default=None,
-        validation_alias=AliasChoices(
-            "BAILIAN_API_KEY",
-            "AUTO_LISTING_BAILIAN_API_KEY",
-        ),
-    )
-    bailian_app_id: SecretStr | None = Field(
-        default=None,
-        validation_alias=AliasChoices(
-            "BAILIAN_APP_ID",
-            "AUTO_LISTING_BAILIAN_APP_ID",
-        ),
-    )
-    bailian_prompt: str = "根据我输入参数生成标题"
-    bailian_attribute_api_key: SecretStr | None = Field(
-        default=None,
-        validation_alias=AliasChoices(
-            "BAILIAN_ATTRIBUTE_API_KEY",
-            "AUTO_LISTING_BAILIAN_ATTRIBUTE_API_KEY",
-        ),
-    )
-    bailian_attribute_app_id: SecretStr | None = Field(
-        default=None,
-        validation_alias=AliasChoices(
-            "BAILIAN_ATTRIBUTE_APP_ID",
-            "AUTO_LISTING_BAILIAN_ATTRIBUTE_APP_ID",
-        ),
-    )
-    bailian_attribute_prompt: str = "执行商品属性工作流"
     operations_workbook: Path = Path("config/operations.xlsx")
     coze_access_token: SecretStr | None = Field(
         default=None,

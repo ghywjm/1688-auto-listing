@@ -76,7 +76,6 @@ src/auto_listing/services/peer_attribute_normalizer.py: 函数 split_values 缺�
 src/auto_listing/services/peer_attribute_normalizer.py: 函数 text 缺少中文作用说明
 src/auto_listing/services/peer_attribute_normalizer.py: 类 PeerAttributeNormalizer 缺少中文作用说明
 src/auto_listing/services/peer_attribute_relevance.py: 函数 __init__ 缺少中文作用说明
-src/auto_listing/web/attribute_workflow_routes.py: 类 ResumeHumanRequest 缺少中文作用说明
 tests/unit/test_agent_routes.py: 函数 schedule_run 缺少中文作用说明
 tests/unit/test_agent_routes.py: 函数 schedule_run 缺少中文作用说明
 tests/unit/test_agent_routes.py: 函数 test_human_interaction_requires_matching_peer_task_and_resumes_agent 缺少中文作用说明
@@ -141,8 +140,6 @@ tests/unit/test_attribute_dynamic_engine.py: 类 Category 缺少中文作用说�
 tests/unit/test_attribute_dynamic_engine.py: 类 Category 缺少中文作用说明
 tests/unit/test_attribute_dynamic_engine.py: 类 Category 缺少中文作用说明
 tests/unit/test_attribute_result_v2_assembler.py: 函数 _title 缺少中文作用说明
-tests/unit/test_attribute_workflow_routes.py: 函数 resume_human 缺少中文作用说明
-tests/unit/test_attribute_workflow_routes.py: 函数 test_resume_human_requires_explicit_peer_task_id 缺少中文作用说明
 tests/unit/test_image_capability_adapter.py: 函数 _write_image 缺少中文作用说明
 tests/unit/test_image_capability_adapter.py: 函数 has_image_groups 缺少中文作用说明
 tests/unit/test_image_capability_adapter.py: 函数 has_image_submission 缺少中文作用说明

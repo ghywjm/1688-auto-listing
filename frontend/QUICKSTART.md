@@ -1,21 +1,14 @@
 # 前端快速启动
 
-1. 启动 FastAPI，默认监听 `127.0.0.1:4060`。
-2. 启动 Vite：
+1. 在项目根目录执行 `./start_backend.sh`，确认 `GET http://127.0.0.1:4060/health` 成功。
+2. 在另一个终端执行 `./frontend/start.sh`。
+3. 打开 `http://127.0.0.1:8080/#/tasks`。
 
-```bash
-cd frontend
-npm install
-npm run dev
-```
+正式路由：
 
-3. 打开 `http://localhost:8080/#/tasks`。
+- `#/tasks`：任务列表。
+- `#/create`：创建任务。
+- `#/task/<taskId>`：执行工作台。
+- `#/operations`：运营配置。
 
-第一版路由：
-
-- `#/tasks`：服务端任务列表
-- `#/create`：单页新建任务
-- `#/task/<taskId>`：任务详情
-- `#/operations`：运营配置
-
-浏览器只请求同源 `/api`，不保存 API Key。本地 Vite 会把 `/api` 代理到 4060 端口；正式部署由 Nginx 代理并在服务端注入凭证。
+两个启动脚本分别读取项目配置；浏览器无需填写 API Key。

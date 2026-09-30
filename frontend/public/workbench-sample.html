@@ -130,6 +130,14 @@
       .checkpoint strong,.checkpoint small { display:block; }
       .checkpoint strong { margin-top:7px; font-size:11px; }
       .checkpoint small { margin-top:4px; color:#887357; font-size:10px; line-height:1.5; }
+      .interaction-gate { margin-top:16px; padding:14px; border:1px solid #dfb5ac; background:#fff4f1; }
+      .interaction-gate[hidden] { display:none; }
+      .interaction-gate span,.interaction-gate strong,.interaction-gate small { display:block; }
+      .interaction-gate span { color:var(--red); font:700 9px/1 var(--mono); text-transform:uppercase; }
+      .interaction-gate strong { margin-top:8px; font-size:12px; }
+      .interaction-gate small { margin-top:5px; color:#795d57; font-size:10px; line-height:1.55; }
+      .interaction-action { width:100%; min-height:40px; margin-top:12px; color:#fff; border:1px solid var(--red); border-radius:3px; background:var(--red); font-size:11px; }
+      .interaction-action:disabled { cursor:wait; opacity:.6; }
       .run-inspector-footer { padding:15px 18px; border-top:1px solid var(--line); }
       .run-controls { display:grid; gap:8px; }
       .run-control { min-height:40px; color:var(--ink); border:1px solid var(--line); border-radius:3px; background:var(--white); font-size:11px; }
@@ -175,7 +183,7 @@
         </div>
         <aside class="run-inspector" aria-live="polite">
           <div class="run-inspector-head"><span id="run-kicker">Active / attribute</span><h2 id="run-title">属性填写</h2></div>
-          <div class="run-inspector-body"><p class="run-inspector-copy" id="run-copy">当前节点正在调用 Schema 接口。图片分支的等待不会阻止属性分支继续执行。</p><div class="run-facts" id="run-facts"><div class="run-fact"><span>当前节点</span><strong class="mono">query_schema</strong></div><div class="run-fact"><span>执行状态</span><strong>RUNNING · 72%</strong></div><div class="run-fact"><span>上游输入</span><strong>成人帽 / 类目 ID</strong></div><div class="run-fact"><span>下一个节点</span><strong>parse_schema</strong></div></div><div class="checkpoint"><span class="checkpoint-label">Saved checkpoint</span><strong class="mono">attribute.query_schema</strong><small>10:42:18 已保存。恢复时从此节点继续，不重复标题分支。</small></div></div>
+          <div class="run-inspector-body"><p class="run-inspector-copy" id="run-copy">当前节点正在调用 Schema 接口。图片分支的等待不会阻止属性分支继续执行。</p><div class="run-facts" id="run-facts"><div class="run-fact"><span>当前节点</span><strong class="mono">query_schema</strong></div><div class="run-fact"><span>执行状态</span><strong>RUNNING · 72%</strong></div><div class="run-fact"><span>上游输入</span><strong>成人帽 / 类目 ID</strong></div><div class="run-fact"><span>下一个节点</span><strong>parse_schema</strong></div></div><div class="checkpoint"><span class="checkpoint-label">Saved checkpoint</span><strong class="mono">attribute.query_schema</strong><small>10:42:18 已保存。恢复时从此节点继续，不重复标题分支。</small></div><div class="interaction-gate" id="interaction-gate" hidden><span id="interaction-type">Action required</span><strong id="interaction-title">需要人工确认</strong><small id="interaction-message"></small><button class="interaction-action" id="interaction-action" type="button">确认并继续</button></div></div>
           <div class="run-inspector-footer"><div class="run-controls"><button class="run-control recover action-button" type="button">从断点继续</button><button class="run-control primary action-button" type="button">刷新运行状态</button><button class="run-control action-button" type="button">停止本次运行</button></div></div>
         </aside>
       </section>
@@ -221,18 +229,25 @@
       const taskId = params.get('task_id') || params.get('task') || '';
       let sessionId = params.get('session') || '';
       let runId = params.get('run') || '';
-      let latestTask = null; let latestCapabilities = null; let pollTimer = null; let refreshInFlight = null;
+      let latestTask = null; let latestCapabilities = null; let latestInteraction = null; let pollTimer = null; let refreshInFlight = null;
       const POLLABLE_TASK_STATES = new Set(['CREATED', 'CONTEXT_READY', 'WORKFLOWS_RUNNING', 'RESULTS_READY', 'DRAFT_READY', 'ASSET_PREPARING', 'PUBLISHING']);
       const toast = document.querySelector('#toast'); let toastTimer;
       const runKicker = document.querySelector('#run-kicker');
       const runTitle = document.querySelector('#run-title');
       const runCopy = document.querySelector('#run-copy');
       const runFacts = document.querySelector('#run-facts');
+      const interactionGate = document.querySelector('#interaction-gate');
+      const interactionAction = document.querySelector('#interaction-action');
       const labels = { title: '标题生成', attributes: '属性填写', images: '图片处理' };
       const statusText = { DONE: 'Done', COMPLETED: 'Done', RUNNING: 'Running', PENDING: 'Queued', QUEUED: 'Queued', WAITING_EXTERNAL: 'Waiting', WAITING_USER: 'Waiting', FAILED: 'Failed', ERROR: 'Failed', NOT_STARTED: 'Queued' };
       const detailCopy = { title: '标题能力由代码化流程执行，结果会写入当前 Session 的运行状态。', attributes: '属性能力会读取类目 Schema、同行属性与固定配置，并从最近 checkpoint 继续。', images: '图片能力通过外部服务执行，等待或失败时只暂停图片分支，不阻断其他能力。' };
       function showToast(message, error) { toast.querySelector('span').textContent = message; toast.querySelector('i').style.background = error ? '#c85a45' : '#53ba8b'; toast.classList.add('show'); window.clearTimeout(toastTimer); toastTimer = window.setTimeout(() => toast.classList.remove('show'), 3000); }
       function friendly(status) { return statusText[String(status || '').toUpperCase()] || String(status || 'Unknown'); }
+      function attemptLabel(item) {
+        const used = Number(item && item.attempts_used || 0);
+        const remaining = Number(item && item.remaining_attempts || 0);
+        return used || remaining ? used + ' 次已用 · ' + remaining + ' 次剩余' : '尚未执行';
+      }
       function capabilityMap(payload) { return Object.fromEntries((payload && payload.capabilities || []).map(item => [item.name, item])); }
       function taskWorkflowMap(task) {
         const workflows = task && task.workflows || {};
@@ -270,7 +285,7 @@
         runKicker.textContent = friendly(active.technical_status) + ' / ' + active.name;
         runTitle.textContent = labels[active.name] || '工作流节点';
         runCopy.textContent = active.last_error || detailCopy[active.name] || '能力状态已同步。';
-        runFacts.innerHTML = [['状态', active.technical_status], ['可用动作', (active.available_actions || []).join(' · ') || 'view'], ['远端执行', active.remote_id || '本地能力'], ['最近错误', active.last_error || '无']].map(([label, value]) => '<div class="run-fact"><span>' + label + '</span><strong>' + value + '</strong></div>').join('');
+        runFacts.innerHTML = [['状态', active.technical_status], ['尝试次数', attemptLabel(active)], ['远端执行', active.remote_id || '本地能力'], ['最近错误', active.last_error || '无']].map(([label, value]) => '<div class="run-fact"><span>' + label + '</span><strong>' + value + '</strong></div>').join('');
         setText('.current-node .node-label', labels[active.name] || 'Agent capability');
         setText('.current-node h2', active.detail || labels[active.name] || '等待状态更新');
         setText('.current-node p', active.last_error || detailCopy[active.name] || '能力状态已同步。');
@@ -307,6 +322,29 @@
         if (facts[1]) facts[1].textContent = runId || '未提供';
         if (facts[2]) facts[2].textContent = run && run.status || task && task.state || 'UNKNOWN';
         if (facts[3]) facts[3].textContent = session && session.goal && session.goal.publish_policy || 'CONFIRM_BEFORE_PUBLISH';
+        if (facts[4]) {
+          facts[4].replaceChildren();
+          if (task && task.product_url) {
+            const link = document.createElement('a');
+            link.href = task.product_url;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.textContent = '查看已发布商品';
+            facts[4].appendChild(link);
+          } else {
+            facts[4].textContent = task && task.state === 'READY_FOR_PUBLISH' ? '等待发布确认' : '等待流程推进';
+          }
+        }
+      }
+      function updateInteraction(interactions) {
+        latestInteraction = Array.isArray(interactions) ? interactions[0] || null : null;
+        interactionGate.hidden = !latestInteraction;
+        if (!latestInteraction) return;
+        const publishConfirmation = latestInteraction.reason_code === 'PUBLISH_CONFIRMATION' || latestInteraction.type === 'CONFIRMATION';
+        document.querySelector('#interaction-type').textContent = publishConfirmation ? 'Publish confirmation' : 'Human action';
+        document.querySelector('#interaction-title').textContent = publishConfirmation ? '发布前确认' : '需要人工处理';
+        document.querySelector('#interaction-message').textContent = latestInteraction.message || (publishConfirmation ? '确认后会从当前 checkpoint 继续并正式发布。' : '完成外部操作后从当前 checkpoint 继续。');
+        interactionAction.textContent = publishConfirmation ? '确认并继续发布' : '已处理，继续执行';
       }
       function updateEvents(events) {
         const list = document.querySelector('.event-list'); if (!list || !Array.isArray(events)) return;
@@ -334,17 +372,18 @@
             const task = taskId ? await SampleAPI.getTask(taskId) : null;
             if (task && task.session_id && task.session_id !== sessionId) sessionId = task.session_id;
             if (task && task.run_id && task.run_id !== runId) runId = task.run_id;
-            const [session, run, caps, events] = await Promise.all([
+            const [session, run, caps, events, interactions] = await Promise.all([
               sessionId ? SampleAPI.getSession(sessionId) : Promise.resolve(null),
               runId ? SampleAPI.getRun(runId).catch(() => null) : Promise.resolve(null),
               sessionId ? SampleAPI.getCapabilities(sessionId, runId).catch(() => null) : Promise.resolve(null),
               sessionId ? SampleAPI.getEvents(sessionId).catch(() => []) : Promise.resolve([]),
+              sessionId ? SampleAPI.getInteractions(sessionId).catch(() => []) : Promise.resolve([]),
             ]);
             if (taskId && (sessionId || runId)) window.history.replaceState({}, '', 'workbench-sample.html?task_id=' + encodeURIComponent(taskId) + (sessionId ? '&session=' + encodeURIComponent(sessionId) : '') + (runId ? '&run=' + encodeURIComponent(runId) : ''));
             latestTask = task; latestCapabilities = caps;
             if (run && run.run_id) runId = run.run_id;
             updateIdentity(session, task); updateContext(session, run, task);
-            const map = Object.assign(taskWorkflowMap(task), capabilityMap(caps)); updateLanes(map); updateCurrent(map); updateAggregateNodes(task, map); updateEvents(events);
+            const map = Object.assign(taskWorkflowMap(task), capabilityMap(caps)); updateLanes(map); updateCurrent(map); updateAggregateNodes(task, map); updateEvents(events); updateInteraction(interactions);
           } catch (error) { showToast(SampleAPI.errorMessage(error), true); }
         }());
         try { return await refreshInFlight; }
@@ -358,7 +397,22 @@
           showToast('已提交' + (action === 'retry' ? '重试' : action === 'resume' ? '断点恢复' : '状态刷新') + '请求'); await refresh();
         } catch (error) { showToast(SampleAPI.errorMessage(error), true); }
       }
-      document.querySelectorAll('.run-node').forEach(node => node.addEventListener('click', () => { document.querySelectorAll('.run-node').forEach(item => item.classList.remove('selected')); node.classList.add('selected'); const name = node.dataset.runNode; const item = capabilityMap(latestCapabilities)[name === 'attribute' ? 'attributes' : name]; runKicker.textContent = (item ? friendly(item.technical_status) : 'Runtime') + ' / ' + name; runTitle.textContent = labels[name === 'attribute' ? 'attributes' : name] || '工作流节点'; runCopy.textContent = item && (item.last_error || item.detail) || detailCopy[name] || '等待服务端状态'; runFacts.innerHTML = [['状态', item ? item.technical_status : 'UNKNOWN'], ['可用动作', item ? (item.available_actions || []).join(' · ') || 'view' : 'view'], ['远端执行', item && item.remote_id || '本地能力'], ['最近错误', item && item.last_error || '无']].map(([label, value]) => '<div class="run-fact"><span>' + label + '</span><strong>' + value + '</strong></div>').join(''); }));
+      interactionAction.addEventListener('click', async () => {
+        if (!sessionId || !latestInteraction) return;
+        const publishConfirmation = latestInteraction.reason_code === 'PUBLISH_CONFIRMATION' || latestInteraction.type === 'CONFIRMATION';
+        if (publishConfirmation && !window.confirm('确认向 1688 正式发布当前商品？')) return;
+        const option = (latestInteraction.options || []).find(item => item && item.peer_task_id);
+        const body = publishConfirmation ? { confirmed: true } : { peer_task_id: option && option.peer_task_id };
+        interactionAction.disabled = true;
+        try {
+          const response = await SampleAPI.resolveInteraction(sessionId, latestInteraction.interaction_id, body);
+          if (response && response.run_id) runId = response.run_id;
+          showToast(publishConfirmation ? '发布确认已提交' : '恢复请求已提交');
+          await refresh();
+        } catch (error) { showToast(SampleAPI.errorMessage(error), true); }
+        finally { interactionAction.disabled = false; }
+      });
+      document.querySelectorAll('.run-node').forEach(node => node.addEventListener('click', () => { document.querySelectorAll('.run-node').forEach(item => item.classList.remove('selected')); node.classList.add('selected'); const name = node.dataset.runNode; const item = capabilityMap(latestCapabilities)[name === 'attribute' ? 'attributes' : name]; runKicker.textContent = (item ? friendly(item.technical_status) : 'Runtime') + ' / ' + name; runTitle.textContent = labels[name === 'attribute' ? 'attributes' : name] || '工作流节点'; runCopy.textContent = item && (item.last_error || item.detail) || detailCopy[name] || '等待服务端状态'; runFacts.innerHTML = [['状态', item ? item.technical_status : 'UNKNOWN'], ['尝试次数', attemptLabel(item)], ['远端执行', item && item.remote_id || '本地能力'], ['最近错误', item && item.last_error || '无']].map(([label, value]) => '<div class="run-fact"><span>' + label + '</span><strong>' + value + '</strong></div>').join(''); }));
       document.querySelectorAll('.lane-action').forEach(button => button.addEventListener('click', () => { const available = (button.dataset.available || '').split(','); const action = available.includes('retry') ? 'retry' : available.includes('resume') ? 'resume' : 'refresh'; capabilityAction(button.dataset.capability, action); }));
       document.querySelector('.run-control.recover')?.addEventListener('click', () => { const active = Object.values(capabilityMap(latestCapabilities)).find(item => (item.available_actions || []).includes('resume')); capabilityAction(active && active.name || 'images', 'resume'); });
       document.querySelector('.run-control.primary')?.addEventListener('click', refresh);

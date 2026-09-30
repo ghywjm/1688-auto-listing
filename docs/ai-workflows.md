@@ -1,175 +1,65 @@
-# 百炼标题与 Coze 图片工作流
+# 标题、属性与图片能力
 
-## 定位
+## 总体结构
 
-百炼标题和 Coze 图片是自动上架主链的核心能力。v2 删除的是 YAML Runner、人工审核页和
-永久图片缓存，不删除这两个平台能力。平台调用位于 `adapters/`，编排只依赖
-`application/ports.py` 中的 `BailianGateway` 与 `CozeGateway`。
+Agent Run 同时启动三路能力：
 
-## 配置
+- `title`：本地代码化标题图，调用图搜、生意参谋、搜索建议和模型节点。
+- `attributes`：本地代码化属性图，调用同行属性服务、聚水潭、1688 类目和 Schema。
+- `images`：Coze 图片工作流，由内部适配器提交、查询并验证输出。
 
-百炼标题：
+三路能力独立保存执行账本和 checkpoint。任一能力等待外部服务或人工处理时，其他能力可以继续；
+恢复操作不得再次提交已经获得远端 ID 的任务。
 
-```dotenv
-BAILIAN_API_KEY=
-BAILIAN_APP_ID=
-AUTO_LISTING_BAILIAN_PROMPT=根据我输入参数生成标题
-```
+## 标题能力
 
-Coze 图片：
+标题链路按代码节点完成来源采集、关键词标准化、图片相关性过滤、关键词规划、标题生成、校验、
+语义审核和必要修复。模型调用统一使用超时、指数退避和备用模型策略。
 
-```dotenv
-COZE_ACCESS_TOKEN=
-COZE_WORKFLOW_ID=
-AUTO_LISTING_COZE_BASE_URL=https://api.coze.cn
-AUTO_LISTING_COZE_BOT_ID=
-AUTO_LISTING_COZE_APP_ID=
-AUTO_LISTING_INPUT_DIR=inputs
-```
+标题图搜、生意参谋和搜索建议是外部数据源。单一来源失败会记录降级证据；只有缺少继续生成所需
+的核心证据时才阻断整个标题能力。
 
-百炼和 Coze 可以独立启用，但同一平台的必需配置必须完整。Coze 的 `bot_id` 与 `app_id`
-不能同时配置。密钥只存在于进程配置，不写入任务产物。
+## 属性能力
 
-## 本地图片目录
+属性链路使用商品名称、目标类目、主图和 SKU 颜色。主要节点为：
 
-目录提交接口从 `AUTO_LISTING_INPUT_DIR` 下解析安全的相对 `input_ref`，并自动发现：
+1. 校验输入并提交同行属性异步任务。
+2. 查询聚水潭商品事实和 1688 类目候选。
+3. 用目标类目匹配唯一叶子类目 ID。
+4. 获取完整 Schema，解析普通属性、销售属性和动态组件。
+5. 清洗同行属性并统计跨同行频次。
+6. 多模态模型只判断同行属性与当前商品的相关性。
+7. 按固定策略、聚水潭事实和同行证据填写表单。
+8. 循环获取 SubSchema，直到动态 Schema 稳定。
+9. 输出属性结果、真实 SKU、库存、报价和定制服务选择。
 
-```text
-<product>/
-  main/          # 必需，至少一张
-  detail_image/  # 必需，至少一张
-  comimage/      # 必需，至少一张
-  sku/           # 可选
-  moban/         # 必需，恰好一张
-```
+同行属性不能覆盖 SKU、库存、价格或官方 ID；没有证据的必填项必须明确阻断，不能虚构。
 
-支持 `.jpg`、`.jpeg`、`.png`、`.webp`，递归发现、忽略其他格式并按相对路径稳定排序。
-空文件和缺失的必需分类会在上传前被拒绝。
+## 图片能力
 
-百炼标题只读取 `main/`。本地主图经 Pillow 校验后，仅在当前请求内存中转换为
-Base64 Data URL；不会上传 1688 相册，也不会把 Base64 写入任务产物或日志。Coze 会把
-目录中的本地图片上传为平台文件对象后再提交工作流。
+图片输入按 Session 素材槽位上传：`main`、`sku`、`detail_image`、`moban`、`main_video` 和
+`intro_video`。Coze 内部执行器上传所需文件并提交工作流，完成后必须返回有效图片分组；平台
+状态为成功但图片字段为空仍按本地失败处理。
 
-## 接口
+图片能力支持单独刷新、恢复和重试。标题或属性完成后无需等待图片才能展示结果；最终草稿汇合
+仍要求三个分支都达到可用状态。
 
-先创建 v2 任务：
+## 状态与操作
 
-```http
-POST /api/v2/tasks
-Content-Type: application/json
-
-{"task_id":"JOB-001"}
-```
-
-提交百炼标题：
-
-```http
-POST /api/jobs/JOB-001/workflows/title/submit
-Content-Type: application/json
-
-{
-  "image_url": ["https://example.com/main.jpg"],
-  "product_info": "不锈钢保温杯，500ml",
-  "current_title": "",
-  "task_type": "generate",
-  "max_results": 10,
-  "top_k": 8,
-  "candidate_count": 8,
-  "brand_name": ""
-}
-```
-
-提交 Coze 图片：
-
-```http
-POST /api/jobs/JOB-001/workflows/images/submit
-Content-Type: application/json
-
-{
-  "category": "保温杯",
-  "main_image": ["/absolute/input/main/01.jpg"],
-  "detail_image": ["/absolute/input/detail_image/01.jpg"],
-  "parameters": "500ml，银色",
-  "comimage": ["/absolute/input/comimage/01.jpg"],
-  "sku_info": [],
-  "platform": "1688",
-  "Product_Name": "不锈钢保温杯",
-  "filename": "cup-001",
-  "moban": "/absolute/input/moban/template.jpg"
-}
-```
-
-从目录提交百炼标题：
-
-```http
-POST /api/v2/tasks/JOB-001/workflows/title/submit-from-directory
-Content-Type: application/json
-
-{
-  "input_ref": "TEST-001-images",
-  "product_info": "不锈钢保温杯，500ml",
-  "current_title": "",
-  "task_type": "generate",
-  "max_results": 10,
-  "top_k": 8,
-  "candidate_count": 8,
-  "brand_name": ""
-}
-```
-
-从同一目录提交 Coze 图片：
-
-```http
-POST /api/v2/tasks/JOB-001/workflows/images/submit-from-directory
-Content-Type: application/json
-
-{
-  "input_ref": "TEST-001-images",
-  "category": "保温杯",
-  "parameters": "500ml，银色",
-  "platform": "1688",
-  "Product_Name": "不锈钢保温杯",
-  "filename": "cup-001"
-}
-```
-
-查询一次状态：
+前端读取：
 
 ```text
-POST /api/jobs/JOB-001/workflows/title/refresh
-POST /api/jobs/JOB-001/workflows/images/refresh
+GET /api/v2/agent/sessions/{session_id}/capabilities
 ```
 
-接口不在单次请求中长时间轮询。调用方根据返回的 `QUEUED`、`RUNNING`、`COMPLETED`、
-`FAILED` 或 `CANCELLED` 决定何时再次查询。
-
-## 幂等与恢复
-
-每个分支保存：
+每个能力返回技术状态、业务状态、远端 ID、已用次数、剩余次数、最近错误和可用操作。可用操作
+由服务端决定，前端不复制恢复规则。
 
 ```text
-title|images/
-  input.json
-  submission_intent.json
-  submission.json
-  status.json
-  raw_response.json
-  normalized.json | groups.json
+POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/refresh
+POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/resume
+POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/retry
 ```
 
-- 相同输入重复提交会返回已保存远程 ID，不重复创建平台任务。
-- 已保存输入与新输入不一致时拒绝覆盖。
-- 目录提交的输入快照保存 `input_ref` 和业务字段，不保存 Base64 或机器相关绝对路径。
-- 远程提交前先保存意图；若只有意图而没有远程 ID，结果视为不确定并禁止自动重发。
-- 完成结果经过严格解析后保存，进程重启后继续复用。
-- Coze 输出同时兼容三元素计数和逐图中文标签，至少必须包含一张主图。
-
-## 进入属性和发布链
-
-属性流水线会读取完成后的标题候选与图片分组：
-
-1. 百炼候选写入草稿 `title_candidates`，首个候选成为 `selected_title`。
-2. Coze 图片写入 `main_images`、`detail_images` 和 `sku_images`。
-3. 图片语义标签进入属性工作流，用于销售属性图片绑定。
-4. 已配置的平台没有完成时，属性流水线返回阻断错误，不使用商品名或占位图降级。
-5. `prepare-payload` 只在临时工作区下载这些 URL，上传 1688 相册后立即释放本地文件。
+验证码、登录态或人工确认通过 pending interaction 暴露。用户完成外部操作后，工作台提交
+`interaction_id` 和服务端给出的选项，再从原 checkpoint 继续。

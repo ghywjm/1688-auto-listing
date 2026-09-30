@@ -1,41 +1,38 @@
-"""运营配置页面必须连接真实后端契约。"""
+"""验证运营配置页面连接真实后端契约。"""
 
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PAGE = ROOT / "frontend/src/pages/OperationsConfig.js"
-CLIENT = ROOT / "frontend/src/api/client.js"
+PAGE = (ROOT / "frontend/public/operations-sample.html").read_text(encoding="utf-8")
+API = (ROOT / "frontend/public/sample-api.js").read_text(encoding="utf-8")
 
 
 def test_operations_page_uses_real_crud_and_excel_apis() -> None:
-    """验证页面使用真实读取、保存和 Excel 接口。"""
-    source = PAGE.read_text(encoding="utf-8")
-
-    assert "API.getOperationsConfig()" in source
-    assert "API.updateOperationsConfig" in source
-    assert "API.uploadOperationsConfig" in source
-    assert "API.downloadOperationsConfig()" in source
-    assert "临时示例数据" not in source
-    assert "TODO" not in source
-    assert "setTimeout" not in source
-
-
-def test_operations_page_has_real_file_input_and_unsaved_state() -> None:
-    """验证页面提供文件选择和未保存状态保护。"""
-    source = PAGE.read_text(encoding="utf-8")
-
-    assert 'accept=".xlsx"' in source
-    assert "handleImportFile" in source
-    assert "dirty" in source
-    assert "beforeunload" in source
+    """页面必须使用真实读取、保存、导入和导出接口。"""
+    for call in (
+        "SampleAPI.getOperations()",
+        "SampleAPI.updateOperations",
+        "SampleAPI.uploadOperations",
+        "SampleAPI.downloadOperations()",
+    ):
+        assert call in PAGE
+    assert "临时示例数据" not in PAGE
+    assert "TODO" not in PAGE
 
 
-def test_operations_api_client_exposes_backend_contract() -> None:
-    """验证 API 客户端暴露后端已有的运营配置契约。"""
-    source = CLIENT.read_text(encoding="utf-8")
+def test_operations_page_protects_unsaved_changes() -> None:
+    """文件选择和规则编辑必须标记脏状态并拦截误关闭。"""
+    assert 'accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"' in PAGE
+    assert "state.dirty" in PAGE
+    assert "beforeunload" in PAGE
+    assert "event.returnValue = ''" in PAGE
 
-    assert "getOperationsConfig()" in source
-    assert "updateOperationsConfig(config)" in source
-    assert "uploadOperationsConfig(file)" in source
-    assert "downloadOperationsConfig()" in source
+
+def test_operations_api_bridge_matches_backend_paths() -> None:
+    """API 桥接层必须暴露当前 v2 运营配置路径。"""
+    assert "getOperations: function" in API
+    assert "updateOperations: function" in API
+    assert "uploadOperations: function" in API
+    assert "downloadOperations: function" in API
+    assert "/api/v2/operations-config" in API

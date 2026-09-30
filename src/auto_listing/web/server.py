@@ -1,4 +1,4 @@
-"""创建暴露 v2、核心兼容路径和外部工作流接口的 FastAPI 应用。"""
+"""创建只暴露 Agent 主链、v2 任务和业务支撑接口的 FastAPI 应用。"""
 
 from contextlib import asynccontextmanager
 
@@ -6,20 +6,10 @@ from fastapi import FastAPI
 
 from auto_listing.application.ports import TaskRepository
 from auto_listing.config import DEFAULT_MAX_REQUEST_BODY_BYTES
-from auto_listing.orchestration.attribute_pipeline_service import AttributePipelineService
 from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.services.task_commit_service import TaskCommitService
 from auto_listing.services.agent_run_scheduler import AgentRunScheduler
 from auto_listing.services.task_stop_service import TaskStopService
-from auto_listing.web.ai_routes import AiWorkflowProtocol, create_ai_router
-from auto_listing.web.attribute_workflow_routes import (
-    AttributeAiWorkflowProtocol,
-    create_attribute_workflow_router,
-)
-from auto_listing.web.directory_ai_routes import (
-    DirectoryAiWorkflowProtocol,
-    create_directory_ai_router,
-)
 from auto_listing.web.routes import create_api_router
 from auto_listing.web.security import ApiKeyMiddleware, SecurityHeadersMiddleware
 from auto_listing.web.task_v2_routes import (
@@ -29,7 +19,6 @@ from auto_listing.web.task_v2_routes import (
     IntelligentDetailProtocol,
     PayloadPreparationProtocol,
     PublishWorkflowProtocol,
-    create_task_compatibility_router,
     create_task_v2_router,
 )
 from auto_listing.web.workflow_routes import (
@@ -45,8 +34,6 @@ from auto_listing.web.logistics_routes import (
     create_logistics_workflow_router,
 )
 from auto_listing.web.operations_config_routes import create_operations_config_router
-from auto_listing.web.full_pipeline_routes import create_full_pipeline_router
-from auto_listing.web.input_upload_routes import create_input_upload_router
 from auto_listing.web.shop_routes import create_shop_router
 from auto_listing.web.oauth_routes import create_oauth_router
 from auto_listing.web.customization_routes import create_customization_router
@@ -58,9 +45,6 @@ from auto_listing.application.ports import AgentSessionRepository
 def create_app(
     *,
     task_repository: TaskRepository,
-    ai_workflow: AiWorkflowProtocol | None = None,
-    attribute_ai_workflow: AttributeAiWorkflowProtocol | None = None,
-    directory_ai_workflow: DirectoryAiWorkflowProtocol | None = None,
     payload_workflow: PayloadPreparationProtocol | None = None,
     publish_workflow: PublishWorkflowProtocol | None = None,
     workflow_category_service: WorkflowCategoryServiceProtocol | None = None,
@@ -68,7 +52,6 @@ def create_app(
     workflow_logistics_service: WorkflowLogisticsServiceProtocol | None = None,
     workflow_customization_service: object | None = None,
     task_cleanup_service: TaskCleanupService | None = None,
-    attribute_pipeline_service: AttributePipelineService | None = None,
     draft_assembly_workflow: DraftAssemblyProtocol | None = None,
     draft_video_workflow: DraftVideoWorkflowProtocol | None = None,
     intelligent_detail_workflow: IntelligentDetailProtocol | None = None,
@@ -82,7 +65,7 @@ def create_app(
     task_commit_service: TaskCommitService | None = None,
     agent_run_scheduler: AgentRunScheduler | None = None,
 ) -> FastAPI:
-    """创建注入 v2 任务仓储、兼容路由和工作流依赖的 API 服务。"""
+    """创建只暴露 Agent 主链、任务读取和业务支撑接口的 API 服务。"""
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -103,12 +86,6 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.payload_workflow = payload_workflow
-    app.state.ai_workflow = ai_workflow
-    app.state.attribute_ai_workflow = attribute_ai_workflow
-    # 兼容路由仍可返回稳定的 503，但 canonical runtime 不再装配固定三路协调器。
-    app.state.workflow_progress_service = None
-    app.state.workflow_progress_coordinator = None
-    app.state.directory_ai_workflow = directory_ai_workflow
     app.state.publish_workflow = publish_workflow
     app.state.workflow_category_service = workflow_category_service
     app.state.workflow_jushuitan_sku_service = workflow_jushuitan_sku_service
@@ -117,7 +94,6 @@ def create_app(
     app.state.task_repository = task_repository
     app.state.task_cleanup_service = task_cleanup_service
     app.state.task_stop_service = TaskStopService(task_repository)
-    app.state.attribute_pipeline_service = attribute_pipeline_service
     app.state.draft_assembly_workflow = draft_assembly_workflow
     app.state.draft_video_workflow = draft_video_workflow
     app.state.intelligent_detail_workflow = intelligent_detail_workflow
@@ -129,18 +105,12 @@ def create_app(
     app.state.task_commit_service = task_commit_service
     app.state.agent_run_scheduler = agent_run_scheduler
     app.include_router(create_api_router())
-    app.include_router(create_ai_router())
-    app.include_router(create_attribute_workflow_router())
-    app.include_router(create_directory_ai_router())
     app.include_router(create_workflow_router())
     app.include_router(create_jushuitan_workflow_router())
     app.include_router(create_logistics_workflow_router())
     app.include_router(create_customization_router())
-    app.include_router(create_task_compatibility_router())
     app.include_router(create_task_v2_router())
     app.include_router(create_operations_config_router())
-    app.include_router(create_full_pipeline_router())
-    app.include_router(create_input_upload_router())
     app.include_router(create_shop_router())
     app.include_router(create_oauth_router())
     app.include_router(agent_router)  # Agent API routes

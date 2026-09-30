@@ -1,62 +1,44 @@
-"""验证生产页面统一使用 Listing Command 工作台界面。"""
+"""验证四个正式页面保持统一的 Listing Command 工作区。"""
 
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SIDEBAR = ROOT / "frontend/src/components/AppSidebar.js"
-TASK_LIST = ROOT / "frontend/src/pages/TaskList.js"
-OPERATIONS = ROOT / "frontend/src/pages/OperationsConfig.js"
-TASK_DETAIL = ROOT / "frontend/src/pages/TaskDetail.js"
-SHARED_CSS = ROOT / "frontend/src/assets/styles/shared.css"
+PUBLIC = ROOT / "frontend/public"
 
 
-def test_shared_shell_uses_listing_command_navigation() -> None:
-    """所有页面共用有品牌层级和分组语义的新版 Rail。"""
-    sidebar = SIDEBAR.read_text(encoding="utf-8")
-    css = SHARED_CSS.read_text(encoding="utf-8")
-
-    assert "Listing Command" in sidebar
-    assert "商品发布指挥台" in sidebar
-    assert "Workspace" in sidebar
-    assert "Control" in sidebar
-    assert "command-rail" in sidebar
-    assert "第一版生产控制台" not in sidebar
-    assert "@media (max-width: 1080px)" in css
-    assert "@media (max-width: 760px)" in css
+def _page(name: str) -> str:
+    """读取一个正式静态页面。"""
+    return (PUBLIC / name).read_text(encoding="utf-8")
 
 
-def test_task_list_has_inline_offline_and_custom_empty_states() -> None:
-    """列表请求失败与真实空列表必须有不同的页面内状态。"""
-    source = TASK_LIST.read_text(encoding="utf-8")
-
-    assert "serviceError" in source
-    assert "服务暂不可用" in source
-    assert "重新连接" in source
-    assert "task-queue-empty" in source
-    assert "<el-empty" not in source
-    assert "API.listTasks" in source
+def test_all_pages_share_brand_and_four_page_navigation() -> None:
+    """所有页面必须保留统一品牌和四个生产入口。"""
+    for name in ("tasks-sample.html", "sample.html", "workbench-sample.html", "operations-sample.html"):
+        source = _page(name)
+        assert "LISTING COMMAND" in source
+        assert "商品发布指挥台" in source
+        for target in ("tasks-sample.html", "sample.html", "workbench-sample.html", "operations-sample.html"):
+            assert target in source
 
 
-def test_operations_has_inline_offline_and_rule_workspace() -> None:
-    """运营配置必须保留真实接口，并使用规则工作台与自定义空状态。"""
-    source = OPERATIONS.read_text(encoding="utf-8")
+def test_task_list_distinguishes_empty_and_service_error_states() -> None:
+    """真实空列表与服务离线必须显示不同提示。"""
+    source = _page("tasks-sample.html")
 
-    assert "serviceError" in source
-    assert "运营规则" in source
-    assert "重新连接" in source
-    assert "operations-rule-empty" in source
-    assert "operations-save-dock" in source
-    assert "<el-empty" not in source
-    assert "API.getOperationsConfig()" in source
-    assert "API.updateOperationsConfig" in source
+    assert "没有找到任务" in source
+    assert "任务服务暂不可用" in source
+    assert "重新读取" in source
+    assert "SampleAPI.listTasks" in source
 
 
-def test_task_detail_uses_execution_workspace_shell() -> None:
-    """任务详情必须挂载已确认的执行工作台视觉语义。"""
-    source = TASK_DETAIL.read_text(encoding="utf-8")
+def test_workbench_keeps_runtime_graph_and_agent_context() -> None:
+    """任务详情使用可视化执行图、运行上下文和断点操作。"""
+    source = _page("workbench-sample.html")
 
-    assert "execution-workspace-page" in source
-    assert "execution-command-header" in source
-    assert "execution-service-error" in source
-    assert "Agent 运行上下文" in source
+    assert "执行工作台" in source
+    assert "运行上下文" in source
+    assert "从断点继续" in source
+    assert "data-run-node=\"title\"" in source
+    assert "data-run-node=\"attribute\"" in source
+    assert "data-run-node=\"images\"" in source

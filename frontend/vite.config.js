@@ -31,14 +31,8 @@ export default defineConfig(({ mode }) => {
           groups: [
             {
               name: 'vue-core',
-              test: /node_modules[\\/](@vue|vue|vue-router|pinia)[\\/]/,
+              test: /node_modules[\\/](@vue|vue|vue-router)[\\/]/,
               priority: 20,
-            },
-            {
-              name: 'element-plus',
-              test: /node_modules[\\/](@element-plus|element-plus)[\\/]/,
-              priority: 10,
-              maxSize: 350_000,
             },
             {
               name: 'vendor',
