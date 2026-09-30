@@ -16,6 +16,7 @@ from auto_listing.services.pricing_sku_compatibility import (
     PricingSkuCompatibilityProtocol,
 )
 from auto_listing.services.scheduled_sale_contract import normalize_cbu_shelf_time
+from auto_listing.services.custom_delivery_service import build_buyer_protection_value
 
 
 def build_publish_payload(
@@ -25,6 +26,7 @@ def build_publish_payload(
     references: Mapping[str, UploadedImageReference],
     raw_schema: Mapping[str, object] | None = None,
     buyer_protection_service_codes: list[str] | None = None,
+    custom_delivery_service_code: str | None = None,
     main_video_id: int | None = None,
     intro_video_id: int | None = None,
 ) -> PublishPayload:
@@ -46,7 +48,14 @@ def build_publish_payload(
         # 官方发布接口 buyerProtection 提交结构为扁平服务码数组（spsCode），
         # 与 schema 里 cbubuyerprotection 组件展示用的 hasProtect/stockOffer
         # 等账号能力标志完全不同，因此单独构造，不走通用动态组件映射。
-        form_values["buyerProtection"] = {"spsCode": list(buyer_protection_service_codes)}
+        form_values["buyerProtection"] = build_buyer_protection_value(
+            buyer_protection_service_codes,
+            custom_delivery_service_code=(
+                custom_delivery_service_code
+                if draft.customization is not None and draft.customization.enabled
+                else None
+            ),
+        )
     if main_video_id is not None or intro_video_id is not None:
         form_values["primaryVideo"] = {
             "mainVideoId": str(main_video_id) if main_video_id else "",

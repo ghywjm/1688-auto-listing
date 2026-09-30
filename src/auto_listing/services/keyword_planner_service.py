@@ -9,6 +9,15 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
+from auto_listing.services.model_fallback_service import (
+    build_fallback_model_call,
+    model_request_timeout_seconds,
+)
+from auto_listing.services.retry_service import (
+    ModelRetryConfig,
+    invoke_model_with_fallback,
+)
+
 
 class KeywordItem(BaseModel):
     """关键词项。"""
@@ -82,7 +91,12 @@ class KeywordPlannerService:
     对候选关键词进行最终语义分类和 SEO 优先级规划。
     """
 
-    def __init__(self, model_name: str | None = None, temperature: float | None = None):
+    def __init__(
+        self,
+        model_name: str | None = None,
+        temperature: float | None = None,
+        retry_config: ModelRetryConfig | None = None,
+    ):
         """初始化服务。
 
         Args:
@@ -93,6 +107,7 @@ class KeywordPlannerService:
 
         self.model_name = model_name or get_service_model("keyword_planner")
         self.temperature = temperature if temperature is not None else get_service_temperature("keyword_planner")
+        self.retry_config = retry_config or ModelRetryConfig.from_env()
 
     def plan_keywords(
         self,
@@ -112,9 +127,9 @@ class KeywordPlannerService:
         llm = ChatOpenAI(
             model=self.model_name,
             temperature=self.temperature,
+            timeout=model_request_timeout_seconds(),
+            max_retries=0,
         )
-
-        structured_llm = llm.with_structured_output(KeywordPlanningResult)
 
         # 构建 Prompt
         prompt = ChatPromptTemplate.from_messages([
@@ -132,10 +147,29 @@ class KeywordPlannerService:
             "knowledge_result": knowledge_text,
         }
 
-        # 执行规划
-        chain = prompt | structured_llm
-        result = chain.invoke(prompt_input)
-        return KeywordPlanningResult.model_validate(result)
+        # 执行规划；模型响应和契约校验都在同一个幂等重试边界内。
+        chains = {}
+
+        def invoke_model(model) -> KeywordPlanningResult:
+            """说明 invoke_model 的职责。"""
+            chain = chains.get(id(model))
+            if chain is None:
+                chain = prompt | model.with_structured_output(KeywordPlanningResult)
+                chains[id(model)] = chain
+            return KeywordPlanningResult.model_validate(chain.invoke(prompt_input))
+
+        fallback_call = build_fallback_model_call(
+            model_factory=ChatOpenAI,
+            primary_model_name=self.model_name,
+            temperature=self.temperature,
+            invoke_model=invoke_model,
+        )
+        return invoke_model_with_fallback(
+            lambda: invoke_model(llm),
+            fallback_call,
+            self.retry_config,
+            operation="keyword_planner",
+        )
 
     def _get_system_prompt(self) -> str:
         """获取系统提示词。"""

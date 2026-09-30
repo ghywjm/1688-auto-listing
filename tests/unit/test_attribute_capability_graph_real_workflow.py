@@ -36,6 +36,17 @@ class CandidateEvaluator:
         ])
 
 
+class FailOnceCandidateEvaluator(CandidateEvaluator):
+    """第一次在模型节点失败，显式断点恢复后返回有效结果。"""
+
+    def evaluate(self, image, evidence):
+        """说明 evaluate 的职责。"""
+        if not self.calls:
+            self.calls.append((image, evidence))
+            raise ValueError("模型候选数量越界")
+        return super().evaluate(image, evidence)
+
+
 def dependencies():
     category = Mock()
     category.search.return_value = [CategoryCandidate(category_id=3, name="类目", is_leaf=True)]
@@ -102,6 +113,40 @@ async def test_sqlite_resume_across_new_graph_instances_never_resubmits(tmp_path
     assert deps.category_service.search.call_count == 1
     with pytest.raises(ValueError, match="输入已锁定"):
         await run_attribute_capability(session, "另一个商品", **args)
+
+
+@pytest.mark.asyncio
+async def test_failed_model_node_resumes_from_its_previous_checkpoint(tmp_path):
+    """模型节点失败后只重跑该节点及下游，不重复同行和业务接口。"""
+    deps = dependencies()
+    evaluator = FailOnceCandidateEvaluator()
+    deps.peer_relevance_evaluator = evaluator
+    session = AgentSession(
+        session_id="failed-model-resume",
+        product_context=ProductContext(product_name="商品", category_intent="类目"),
+    )
+    args = {
+        "image_urls": initial()["image_urls"],
+        "dependencies": deps,
+        "checkpoint_config": CheckpointConfig(tmp_path / "checkpoints.db"),
+    }
+
+    failed = await run_attribute_capability(session, "商品", **args)
+    assert failed.execution_status is ExecutionStatus.FAILED
+    assert failed.stop_reason == "evaluate_peer_relevance"
+
+    resumed = await run_attribute_capability(
+        session,
+        "商品",
+        retry_failed=True,
+        **args,
+    )
+
+    assert resumed.publishable, resumed.failure_reason
+    assert len(evaluator.calls) == 2
+    deps.peer_collector.submit.assert_called_once()
+    deps.category_service.search.assert_called_once()
+    deps.jushuitan_gateway.query_product_facts.assert_called_once()
 
 
 @pytest.mark.asyncio

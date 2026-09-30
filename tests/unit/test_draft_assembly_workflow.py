@@ -248,6 +248,30 @@ def test_assemble_advances_state_and_saves_snapshots(tmp_path: Path) -> None:
     assert resolver.calls == 1
 
 
+def test_publish_rejected_task_can_reassemble_after_payload_fix(tmp_path: Path) -> None:
+    """1688 明确拒绝后应允许复用三路结果重建草稿和发布参数。"""
+    workflow, repository, _, _, _ = _workflow(tmp_path)
+    original = workflow.assemble("TASK-1")
+    task = repository.load("TASK-1")
+    for target in (
+        TaskState.ASSET_PREPARING,
+        TaskState.READY_FOR_PUBLISH,
+        TaskState.PUBLISHING,
+        TaskState.PUBLISH_REJECTED,
+    ):
+        task = repository.save(
+            task.model_copy(update={"state": target}),
+            expected_revision=task.revision,
+        )
+
+    recovered = workflow.assemble("TASK-1")
+
+    assert recovered.model_dump(exclude={"revision", "created_at", "updated_at"}) == (
+        original.model_dump(exclude={"revision", "created_at", "updated_at"})
+    )
+    assert repository.load("TASK-1").state is TaskState.DRAFT_READY
+
+
 def test_assemble_accepts_canonical_capability_results_without_legacy_readers(
     tmp_path: Path,
 ) -> None:

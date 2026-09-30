@@ -9,6 +9,15 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field, model_validator
 
+from auto_listing.services.model_fallback_service import (
+    build_fallback_model_call,
+    model_request_timeout_seconds,
+)
+from auto_listing.services.retry_service import (
+    ModelRetryConfig,
+    invoke_model_with_fallback,
+)
+
 
 class TitleCandidate(BaseModel):
     """标题候选。"""
@@ -40,6 +49,7 @@ class TitleGeneratorService:
         self,
         model_name: str | None = None,
         temperature: float | None = None,
+        retry_config: ModelRetryConfig | None = None,
     ):
         """初始化服务。
 
@@ -51,6 +61,7 @@ class TitleGeneratorService:
 
         self.model_name = model_name or get_service_model("title_generator")
         self.temperature = temperature if temperature is not None else get_service_temperature("title_generator")
+        self.retry_config = retry_config or ModelRetryConfig.from_env()
 
     def generate_titles(
         self,
@@ -94,9 +105,9 @@ class TitleGeneratorService:
         llm = ChatOpenAI(
             model=self.model_name,
             temperature=self.temperature,
+            timeout=model_request_timeout_seconds(),
+            max_retries=0,
         )
-
-        structured_llm = llm.with_structured_output(TitleGenerationResult)
 
         # 构建 Prompt
         prompt = ChatPromptTemplate.from_messages([
@@ -131,10 +142,29 @@ class TitleGeneratorService:
             "retry_feedback_json": retry_feedback_text,
         }
 
-        # 执行生成
-        chain = prompt | structured_llm
-        result = chain.invoke(prompt_input)
-        return TitleGenerationResult.model_validate(result)
+        # 执行生成；模型结果校验失败时复用同一输入重试。
+        chains = {}
+
+        def invoke_model(model) -> TitleGenerationResult:
+            """说明 invoke_model 的职责。"""
+            chain = chains.get(id(model))
+            if chain is None:
+                chain = prompt | model.with_structured_output(TitleGenerationResult)
+                chains[id(model)] = chain
+            return TitleGenerationResult.model_validate(chain.invoke(prompt_input))
+
+        fallback_call = build_fallback_model_call(
+            model_factory=ChatOpenAI,
+            primary_model_name=self.model_name,
+            temperature=self.temperature,
+            invoke_model=invoke_model,
+        )
+        return invoke_model_with_fallback(
+            lambda: invoke_model(llm),
+            fallback_call,
+            self.retry_config,
+            operation="title_generator",
+        )
 
     def _get_system_prompt(self) -> str:
         """获取系统提示词。"""
@@ -467,7 +497,12 @@ class TitleSemanticReviewer:
     使用 LLM 进行语义层面的质量检查。
     """
 
-    def __init__(self, model_name: str | None = None, temperature: float | None = None):
+    def __init__(
+        self,
+        model_name: str | None = None,
+        temperature: float | None = None,
+        retry_config: ModelRetryConfig | None = None,
+    ):
         """初始化服务。
 
         Args:
@@ -478,6 +513,7 @@ class TitleSemanticReviewer:
 
         self.model_name = model_name or get_service_model("title_semantic_reviewer")
         self.temperature = temperature if temperature is not None else get_service_temperature("title_semantic_reviewer")
+        self.retry_config = retry_config or ModelRetryConfig.from_env()
 
     def review_titles(
         self,
@@ -503,9 +539,9 @@ class TitleSemanticReviewer:
         llm = ChatOpenAI(
             model=self.model_name,
             temperature=self.temperature,
+            timeout=model_request_timeout_seconds(),
+            max_retries=0,
         )
-
-        structured_llm = llm.with_structured_output(SemanticReviewResult)
 
         # 构建 Prompt
         prompt = ChatPromptTemplate.from_messages([
@@ -527,10 +563,29 @@ class TitleSemanticReviewer:
             "platform_rules_text": platform_rules_text,
         }
 
-        # 执行质检
-        chain = prompt | structured_llm
-        result = chain.invoke(prompt_input)
-        return SemanticReviewResult.model_validate(result)
+        # 执行质检；结果校验纳入统一模型重试边界。
+        chains = {}
+
+        def invoke_model(model) -> SemanticReviewResult:
+            """说明 invoke_model 的职责。"""
+            chain = chains.get(id(model))
+            if chain is None:
+                chain = prompt | model.with_structured_output(SemanticReviewResult)
+                chains[id(model)] = chain
+            return SemanticReviewResult.model_validate(chain.invoke(prompt_input))
+
+        fallback_call = build_fallback_model_call(
+            model_factory=ChatOpenAI,
+            primary_model_name=self.model_name,
+            temperature=self.temperature,
+            invoke_model=invoke_model,
+        )
+        return invoke_model_with_fallback(
+            lambda: invoke_model(llm),
+            fallback_call,
+            self.retry_config,
+            operation="title_semantic_reviewer",
+        )
 
     def _get_system_prompt(self) -> str:
         """获取系统提示词。"""

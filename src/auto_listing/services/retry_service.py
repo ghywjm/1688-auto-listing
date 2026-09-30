@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+import os
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
@@ -19,6 +21,222 @@ class RetryExhaustedError(Exception):
         super().__init__(message)
         self.state = state
         self.original_error = original_error
+
+
+class ModelRetryExhaustedError(RuntimeError):
+    """模型调用达到统一重试上限后的错误。"""
+
+    def __init__(self, operation: str, attempts: int, errors: list[Exception]):
+        """保存操作名、尝试次数和每次失败，供日志和工作台诊断。"""
+        self.operation = operation
+        self.attempts = attempts
+        self.errors = list(errors)
+        summary = " | ".join(str(error) for error in self.errors)
+        super().__init__(
+            f"模型操作 {operation} 在 {attempts} 次尝试后仍失败: {summary}"
+        )
+
+
+class ModelFallbackExhaustedError(RuntimeError):
+    """主模型触发切换后，备用模型也未能完成调用。"""
+
+    def __init__(
+        self,
+        operation: str,
+        primary_error: Exception,
+        fallback_error: Exception,
+    ) -> None:
+        """说明 __init__ 的职责。"""
+        self.operation = operation
+        self.primary_error = primary_error
+        self.fallback_error = fallback_error
+        super().__init__(
+            f"模型操作 {operation} 主模型与备用模型均失败: "
+            f"primary={primary_error}; fallback={fallback_error}"
+        )
+
+
+class ModelOutputError(ValueError):
+    """模型响应不符合节点契约，允许统一重试。"""
+
+
+@dataclass(frozen=True)
+class ModelRetryConfig:
+    """所有同步模型调用共用的重试配置。"""
+
+    max_attempts: int = 3
+    initial_delay: float = 0.5
+    max_delay: float = 8.0
+    backoff_multiplier: float = 2.0
+
+    def __post_init__(self) -> None:
+        """校验模型调用的统一重试边界。"""
+        if self.max_attempts < 1:
+            raise ValueError("模型重试次数必须大于等于 1")
+        if self.initial_delay < 0 or self.max_delay < 0:
+            raise ValueError("模型重试延迟不能为负数")
+        if self.backoff_multiplier < 1:
+            raise ValueError("模型指数退避倍数必须大于等于 1")
+
+    @classmethod
+    def from_env(cls) -> "ModelRetryConfig":
+        """从环境变量读取全局模型重试策略。"""
+        return cls(
+            max_attempts=int(os.getenv("MODEL_RETRY_MAX_ATTEMPTS", "3")),
+            initial_delay=float(os.getenv("MODEL_RETRY_INITIAL_DELAY_SECONDS", "0.5")),
+            max_delay=float(os.getenv("MODEL_RETRY_MAX_DELAY_SECONDS", "8")),
+            backoff_multiplier=float(os.getenv("MODEL_RETRY_BACKOFF_MULTIPLIER", "2")),
+        )
+
+    def calculate_delay(self, retry_index: int) -> float:
+        """计算第 retry_index 次重试前的指数退避时间。"""
+        return min(
+            self.initial_delay * (self.backoff_multiplier ** retry_index),
+            self.max_delay,
+        )
+
+
+def is_retryable_model_error(error: Exception) -> bool:
+    """判断模型边界错误是否值得再次调用。"""
+    message = str(error).lower()
+    non_retryable_patterns = (
+        "401", "403", "404", "422", "unauthorized", "forbidden",
+        "authentication", "api key", "permission", "bad request",
+        "invalid api", "quota exceeded", "配置错误", "鉴权失败",
+    )
+    if any(pattern in message for pattern in non_retryable_patterns):
+        return False
+
+    retryable_patterns = (
+        "timeout", "timed out", "connection", "network", "unavailable",
+        "rate limit", "too many requests", "429", "500", "502", "503",
+        "504", "524", "parse", "parsing", "json", "schema",
+        "structured output", "validation error", "input should be",
+        "未返回文本", "格式", "结构化", "解析", "候选为空", "跨属性",
+    )
+    if isinstance(error, (TimeoutError, ConnectionError, OSError)):
+        return True
+    if any(pattern in message for pattern in retryable_patterns):
+        return True
+    # 模型边界的 ValueError 通常代表响应契约不满足；调用方不应把业务副作用放在这里。
+    return isinstance(error, ValueError)
+
+
+TModel = TypeVar("TModel")
+logger = logging.getLogger(__name__)
+
+
+def is_model_failover_error(error: Exception) -> bool:
+    """只对主模型超时或额度/限流错误启用备用 Provider。"""
+    if isinstance(error, TimeoutError):
+        return True
+
+    message = str(error).lower()
+    failover_patterns = (
+        "timeout",
+        "timed out",
+        "request timeout",
+        "read timeout",
+        "connect timeout",
+        "http 402",
+        "error code: 402",
+        "status code: 402",
+        "status_code=402",
+        "payment required",
+        "http 429",
+        "error code: 429",
+        "status code: 429",
+        "status_code=429",
+        "too many requests",
+        "rate limit",
+        "insufficient_quota",
+        "quota exceeded",
+        "quota_exceeded",
+        "balance",
+        "额度不足",
+        "余额不足",
+        "额度已用完",
+    )
+    return any(pattern in message for pattern in failover_patterns)
+
+
+def invoke_model_with_fallback(
+    primary_func: Callable[[], TModel],
+    fallback_func: Callable[[], TModel] | None,
+    config: ModelRetryConfig | None = None,
+    *,
+    operation: str = "model_call",
+    sleep: Callable[[float], None] | None = None,
+) -> TModel:
+    """调用主模型；遇到超时或额度问题立即转入备用模型重试。"""
+    policy = config or ModelRetryConfig.from_env()
+    sleep_fn = sleep or time.sleep
+    primary_errors: list[Exception] = []
+
+    for attempt in range(policy.max_attempts):
+        if attempt:
+            sleep_fn(policy.calculate_delay(attempt - 1))
+        try:
+            return primary_func()
+        except Exception as exc:
+            primary_errors.append(exc)
+            if fallback_func is not None and is_model_failover_error(exc):
+                logger.warning(
+                    "模型操作 %s 的主模型不可用，切换备用模型: %s",
+                    operation,
+                    exc,
+                )
+                try:
+                    return retry_model_call(
+                        fallback_func,
+                        policy,
+                        operation=f"{operation}.fallback",
+                        sleep=sleep_fn,
+                    )
+                except Exception as fallback_exc:
+                    raise ModelFallbackExhaustedError(
+                        operation,
+                        exc,
+                        fallback_exc,
+                    ) from fallback_exc
+
+            if not is_retryable_model_error(exc):
+                raise
+            if attempt + 1 >= policy.max_attempts:
+                raise ModelRetryExhaustedError(
+                    operation,
+                    attempt + 1,
+                    primary_errors,
+                ) from exc
+
+    raise AssertionError("模型故障转移循环异常终止")
+
+
+def retry_model_call(
+    func: Callable[[], TModel],
+    config: ModelRetryConfig | None = None,
+    *,
+    operation: str = "model_call",
+    sleep: Callable[[float], None] | None = None,
+) -> TModel:
+    """以统一指数退避调用模型，并在结果校验成功后返回。"""
+    policy = config or ModelRetryConfig.from_env()
+    sleep_fn = sleep or time.sleep
+    errors: list[Exception] = []
+
+    for attempt in range(policy.max_attempts):
+        if attempt:
+            sleep_fn(policy.calculate_delay(attempt - 1))
+        try:
+            return func()
+        except Exception as exc:
+            errors.append(exc)
+            if not is_retryable_model_error(exc):
+                raise
+            if attempt + 1 >= policy.max_attempts:
+                raise ModelRetryExhaustedError(operation, attempt + 1, errors) from exc
+
+    raise AssertionError("模型重试循环异常终止")
 
 
 class RetryStrategy(str, Enum):

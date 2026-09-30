@@ -6,6 +6,11 @@ import json
 from pydantic import BaseModel, ConfigDict, Field
 
 from auto_listing.domain.attribute_facts import PeerAttributeCandidate
+from auto_listing.services.model_fallback_service import build_fallback_model_call
+from auto_listing.services.retry_service import (
+    ModelRetryConfig,
+    invoke_model_with_fallback,
+)
 
 
 class RankedPeerValue(BaseModel):
@@ -91,6 +96,22 @@ USER_PROMPT = """请根据目标商品图片，从以下同行商品清洗完整
 22. 只输出合法JSON对象，不输出Markdown、代码块、分析过程或额外解释。"""
 
 
+def cap_ranked_candidates(decoded):
+    """保留模型既有排序的前五项，修复唯一可确定处理的数量越界。"""
+    if not isinstance(decoded, dict):
+        return decoded
+    attributes = decoded.get("attribute_candidates")
+    if not isinstance(attributes, list):
+        return decoded
+    for attribute in attributes:
+        if not isinstance(attribute, dict):
+            continue
+        candidates = attribute.get("candidates")
+        if isinstance(candidates, list) and len(candidates) > 5:
+            attribute["candidates"] = candidates[:5]
+    return decoded
+
+
 def peer_data_for_prompt(evidence) -> dict:
     """转换清洗证据，保持统计顺序、同行明细和每个属性的真实值。"""
     by_property: dict[str, list[dict]] = {}
@@ -115,12 +136,22 @@ def peer_data_for_prompt(evidence) -> dict:
 class PeerAttributeRelevanceEvaluator:
     """一次调用模型筛选全部同行属性，严格校验候选出处。"""
 
-    def __init__(self, *, model=None, model_name=None, api_key=None, base_url=None, timeout_seconds=240):
+    def __init__(
+        self,
+        *,
+        model=None,
+        model_name=None,
+        api_key=None,
+        base_url=None,
+        timeout_seconds=240,
+        retry_config: ModelRetryConfig | None = None,
+    ):
         self.model = model
         self.model_name = model_name
         self.api_key = api_key
         self.base_url = base_url
         self.timeout_seconds = timeout_seconds
+        self.retry_config = retry_config or ModelRetryConfig.from_env()
 
     def evaluate(self, image_url, evidence):
         """只把主图和清洗后的同行属性发送给模型。"""
@@ -130,16 +161,22 @@ class PeerAttributeRelevanceEvaluator:
         from auto_listing.config.model_config import get_service_model
         from auto_listing.services.main_image_input import model_image_url
 
+        active_model_name = (
+            self.model_name
+            or os.getenv("ATTRIBUTE_RELEVANCE_MODEL")
+            or get_service_model("image_keyword_filter")
+        )
         model = self.model or ChatOpenAI(
-            model=self.model_name or os.getenv("ATTRIBUTE_RELEVANCE_MODEL") or get_service_model("image_keyword_filter"),
+            model=active_model_name,
             api_key=self.api_key,
             base_url=self.base_url,
             temperature=0,
             timeout=self.timeout_seconds,
-            max_retries=1,
+            # 重试与 Provider 切换由统一模型边界控制，避免 SDK 内层重复重试。
+            max_retries=0,
         )
         peer_data = peer_data_for_prompt(evidence)
-        response = model.bind(response_format={"type": "json_object"}).invoke([
+        messages = [
             SystemMessage(content=SYSTEM_PROMPT),
             HumanMessage(content=[
                 {"type": "text", "text": USER_PROMPT.format(
@@ -147,22 +184,48 @@ class PeerAttributeRelevanceEvaluator:
                 )},
                 {"type": "image_url", "image_url": {"url": model_image_url(image_url)}},
             ]),
-        ])
-        content = response.content
-        if isinstance(content, list):
-            content = "".join(
-                str(part.get("text", "")) for part in content if isinstance(part, dict)
-            )
-        decoded = json.loads(content)
-        if isinstance(decoded, list) and len(decoded) == 1:
-            decoded = decoded[0]
-        result = PeerRelevanceResult.model_validate(decoded)
-        self.validate_result(result, evidence)
-        return result
+        ]
+        bound_models = {}
+
+        def invoke_model(active_model) -> PeerRelevanceResult:
+            """执行一次同行属性筛选并校验所有出处约束。"""
+            bound_model = bound_models.get(id(active_model))
+            if bound_model is None:
+                bound_model = active_model.bind(response_format={"type": "json_object"})
+                bound_models[id(active_model)] = bound_model
+            response = bound_model.invoke(messages)
+            content = response.content
+            if isinstance(content, list):
+                content = "".join(
+                    str(part.get("text", ""))
+                    for part in content
+                    if isinstance(part, dict)
+                )
+            decoded = json.loads(content)
+            if isinstance(decoded, list) and len(decoded) == 1:
+                decoded = decoded[0]
+            decoded = cap_ranked_candidates(decoded)
+            result = PeerRelevanceResult.model_validate(decoded)
+            self.validate_result(result, evidence)
+            return result
+
+        fallback_call = build_fallback_model_call(
+            model_factory=ChatOpenAI,
+            primary_model_name=active_model_name,
+            temperature=0,
+            invoke_model=invoke_model,
+            timeout_seconds=self.timeout_seconds,
+        )
+        return invoke_model_with_fallback(
+            lambda: invoke_model(model),
+            fallback_call,
+            self.retry_config,
+            operation="peer_attribute_relevance",
+        )
 
     @staticmethod
     def validate_result(result, evidence):
-        """拒绝遗漏属性、跨属性取值、空候选及乱序分数。"""
+        """允许模型淘汰全部值，但拒绝遗漏属性、伪造值及乱序分数。"""
         expected = [statistic.property_name for statistic in evidence.statistics]
         actual = [attribute.attribute_name for attribute in result.attribute_candidates]
         if actual != expected:
@@ -172,8 +235,6 @@ class PeerAttributeRelevanceEvaluator:
             values.setdefault(candidate.property_name, set()).add(candidate.value_text)
         for attribute in result.attribute_candidates:
             allowed = values.get(attribute.attribute_name, set())
-            if bool(allowed) != bool(attribute.candidates):
-                raise ValueError(f"模型属性 {attribute.attribute_name} 的候选为空或无同行统计值")
             previous_score = 1.0
             seen = set()
             for candidate in attribute.candidates:

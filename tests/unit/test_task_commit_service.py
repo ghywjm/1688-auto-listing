@@ -37,6 +37,7 @@ def _execution_input() -> ListingExecutionInput:
         category_id=123456,
         category_intent="测试类目",
         brand_name="测试品牌",
+        sku_colors=["红色", "蓝色"],
         pricing_intent="specification",
         publish_policy=PublishPolicy.CONFIRM_BEFORE_PUBLISH,
     )
@@ -104,6 +105,11 @@ async def test_commit_creates_context_ready_task_and_both_snapshots(
     assert task.auto_publish is False
     assert (tmp_path / "inputs/TASK-001/input_snapshot.v1.json").is_file()
     assert (tmp_path / "inputs/TASK-001/input_snapshot.v2.json").is_file()
+    snapshot = (tmp_path / "inputs/TASK-001/input_snapshot.v2.json").read_text(
+        encoding="utf-8"
+    )
+    assert '"sku_colors"' in snapshot
+    assert '"红色"' in snapshot
     assert session_repo.list_session_tasks("SESSION-001") == ["TASK-001"]
     assert session_repo.load("SESSION-001").active_task_id == "TASK-001"
     intent = session_repo.list_commit_intents("SESSION-001")[0]

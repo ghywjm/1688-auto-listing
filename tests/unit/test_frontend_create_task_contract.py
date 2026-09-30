@@ -53,15 +53,22 @@ def test_create_page_only_collects_real_session_inputs() -> None:
     """创建页不得继续暴露迁移前参数和人工报价意图。"""
     source = (PROJECT_ROOT / "frontend/src/pages/NewTask.js").read_text(encoding="utf-8")
 
-    for field in ("productName", "productCode", "categoryIntent", "publishPolicy", "albumName"):
+    for field in (
+        "productName",
+        "productCode",
+        "categoryIntent",
+        "skuColors",
+        "publishPolicy",
+        "albumName",
+    ):
         assert field in source
+    assert "SKU 颜色" in source
     for obsolete in (
         "pricingIntent",
         "taskType",
         "maxResults",
         "topK",
         "candidateCount",
-        "SKU 颜色",
         "执行要求",
     ):
         assert obsolete not in source
@@ -85,3 +92,37 @@ def test_create_page_has_recoverable_stages_and_real_status_copy() -> None:
     assert "API.listSessionAssets" in source
     assert "remoteAssets" in source
     assert "uploadProgress" in source
+
+
+def test_static_create_page_collects_and_submits_sku_colors() -> None:
+    """生产路由使用的静态创建页也必须提交真实 SKU 颜色输入。"""
+    source_path = PROJECT_ROOT / "frontend/sample.html"
+    public_path = PROJECT_ROOT / "frontend/public/sample.html"
+    source = source_path.read_text(encoding="utf-8")
+    public_source = public_path.read_text(encoding="utf-8")
+
+    assert public_source == source
+    assert 'for="sku-colors">SKU 颜色 <span>03 / 04</span>' in source
+    assert 'id="sku-colors"' in source
+    assert "function normalizeSkuColors" in source
+    assert "const skuColors = normalizeSkuColors" in source
+    assert "!skuColors.length" in source
+    assert "sku_colors: skuColors" in source
+    assert 'id="completion-count">输入完整度 0 / 4' in source
+    assert "'输入完整度 ' + readyCount + ' / 4'" in source
+
+
+def test_static_create_page_starts_empty_and_restores_text_draft() -> None:
+    """静态创建页不得预填商品数据，并应恢复 24 小时内的文字草稿。"""
+    source = (PROJECT_ROOT / "frontend/public/sample.html").read_text(encoding="utf-8")
+
+    assert '<input id="product-name" value=' not in source
+    assert '<input id="category" value=' not in source
+    assert '<input id="sku-colors" value=' not in source
+    assert "LISTING_DRAFT_CACHE_KEY" in source
+    assert "24 * 60 * 60 * 1000" in source
+    assert "localStorage.getItem(LISTING_DRAFT_CACHE_KEY)" in source
+    assert "localStorage.setItem(LISTING_DRAFT_CACHE_KEY" in source
+    assert "restoreDraft()" in source
+    assert "persistDraft()" in source
+    assert "window.addEventListener('pagehide', persistDraft)" in source

@@ -33,6 +33,8 @@ from auto_listing.agent.checkpoint_config import (
 
 def _merge_errors(left: str | None, right: str | None) -> str | None:
     """合并并行能力分支的错误，去重后保留稳定顺序。"""
+    if right == "":
+        return None
     values = [value for value in (left, right) if value]
     if not values:
         return None
@@ -57,11 +59,13 @@ class ListingGraphState(TypedDict):
     # 产品上下文
     product_name: str | None
     product_code: str | None
+    sku_colors: list[str]
     category_id: str | None
     category_intent: str | None
     brand_name: str | None
     image_urls: list[str]
     product_info: str
+    image_instruction: str
 
     # 消息历史（使用 add_messages reducer）
     messages: Annotated[list, add_messages]
@@ -332,6 +336,8 @@ def decide_capabilities(state: ListingGraphState) -> str:
 async def execute_title_node(
     state: ListingGraphState,
     executor: Callable | None = None,
+    *,
+    retry_failed: bool = False,
 ) -> dict:
     """把与属性相同的主图交给现有真实标题能力。"""
     from auto_listing.agent.title_capability_graph import run_title_capability
@@ -348,7 +354,11 @@ async def execute_title_node(
                 raise ValueError("标题输入缺少主图")
             result = await run_title_capability(
                 AgentSession(session_id=str(state.get("task_id") or state["session_id"])),
-                state.get("product_name"), state["image_urls"], state.get("product_info", ""))
+                state.get("product_name"),
+                state["image_urls"],
+                state.get("product_info", ""),
+                retry_failed=retry_failed,
+            )
     except Exception as exc:
         result = TitleCapabilityResult(execution_status=ExecutionStatus.FAILED,
             business_status=BusinessStatus.FAILED, publishable=False, failure_reason=str(exc))
@@ -362,6 +372,7 @@ async def execute_attributes_node(
     *,
     executor: Callable | None = None,
     resume_human: bool = False,
+    retry_failed: bool = False,
 ) -> dict:
     """执行属性生成能力。
 
@@ -392,16 +403,16 @@ async def execute_attributes_node(
                 dependencies=dependencies,
                 checkpoint_config=checkpoint_config,
                 resume_human=resume_human,
+                retry_failed=retry_failed,
             )
     except Exception as exc:
         return {"error": str(exc)}
 
-    messages = state.get("messages", [])
-    messages.append(AIMessage(content="属性生成完成"))
-
     return {
         "attribute_result": attribute_result,
-        "messages": messages,
+        "messages": [
+            AIMessage(content="属性能力状态：" + attribute_result.execution_status.value)
+        ],
     }
 
 
@@ -644,6 +655,52 @@ def finalize_node(state: ListingGraphState) -> dict:
     }
 
 
+async def _ready_external_interrupts(
+    snapshot,
+    *,
+    title_executor: Callable | None,
+    attribute_dependencies,
+    checkpoint_config,
+    attribute_executor: Callable | None,
+    image_executor: Callable | None,
+) -> dict[str, bool]:
+    """只读刷新外部能力，仅返回已经可以恢复的 interrupt。"""
+    ready: dict[str, bool] = {}
+    state = snapshot.values
+    for task in snapshot.tasks:
+        for item in task.interrupts:
+            if item.value.get("type") != "WAITING_EXTERNAL":
+                continue
+            if task.name == "execute_title":
+                result = await execute_title_node(state, title_executor)
+                capability = result.get("title_result")
+                if capability and capability.execution_status in {
+                    "WAITING_EXTERNAL", "WAITING_USER"
+                }:
+                    continue
+            elif task.name == "execute_attributes":
+                result = await execute_attributes_node(
+                    state,
+                    attribute_dependencies,
+                    checkpoint_config,
+                    executor=attribute_executor,
+                )
+                capability = result.get("attribute_result")
+                if capability and capability.execution_status in {
+                    "WAITING_EXTERNAL", "WAITING_USER"
+                }:
+                    continue
+            elif task.name == "execute_images":
+                try:
+                    result = execute_images_node(state, image_executor)
+                    if inspect.isawaitable(result):
+                        await result
+                except AssetPendingError:
+                    continue
+            ready[item.id] = True
+    return ready
+
+
 async def run_listing_agent(
     session: AgentSession,
     user_instruction: str,
@@ -659,6 +716,13 @@ async def run_listing_agent(
     payload_preparer: Callable | None = None,
     publisher: Callable | None = None,
     resume_human: bool = False,
+    # 直接调用主图时沿用历史“再次调用即继续”语义；服务调度器首次执行
+    # 显式传 False，进入等待后再按轮询周期设置 True 恢复同一 checkpoint。
+    resume_external: bool = True,
+    resume_capability: str | None = None,
+    recovered_title_result: TitleCapabilityResult | dict | None = None,
+    recovered_attribute_result: AttributeCapabilityResult | dict | None = None,
+    recovered_image_result: ImageGroups | dict | None = None,
     confirm_publish: bool = False,
 ) -> ListingGraphState:
     """运行 Listing Agent。
@@ -695,6 +759,7 @@ async def run_listing_agent(
         "user_instruction": user_instruction,
         "product_name": session.product_context.product_name,
         "product_code": session.product_context.product_code,
+        "sku_colors": session.product_context.sku_colors,
         "category_id": (
             str(session.product_context.category_id)
             if session.product_context.category_id is not None
@@ -704,6 +769,7 @@ async def run_listing_agent(
         "brand_name": None,
         "image_urls": shared_images,
         "product_info": "",
+        "image_instruction": ",".join(session.product_context.sku_colors),
         "messages": [],
         "title_result": None,
         "attribute_result": None,
@@ -730,6 +796,77 @@ async def run_listing_agent(
         checkpoint_config=checkpoint_config,
     ) as (app, runtime_config):
         snapshot = await app.aget_state(runtime_config)
+        recovered_title = (
+            TitleCapabilityResult.model_validate(recovered_title_result)
+            if recovered_title_result is not None
+            else None
+        )
+        recovered_attribute = (
+            AttributeCapabilityResult.model_validate(recovered_attribute_result)
+            if recovered_attribute_result is not None
+            else None
+        )
+        recovered_image = (
+            ImageGroups.model_validate(recovered_image_result)
+            if recovered_image_result is not None
+            else None
+        )
+        if resume_capability is not None:
+            if resume_capability not in {"title", "attributes", "images"}:
+                raise ValueError(f"{resume_capability} 尚未接入代码化能力断点恢复")
+            if resume_capability == "title":
+                current_title = snapshot.values.get("title_result") if snapshot.values else None
+                if current_title is None:
+                    raise ValueError("当前主任务没有可恢复的标题结果")
+                current_title = TitleCapabilityResult.model_validate(current_title)
+                if current_title.execution_status.value != "FAILED":
+                    raise ValueError("标题能力当前不是失败状态，无需断点恢复")
+                retry_update = await execute_title_node(
+                    snapshot.values,
+                    title_executor,
+                    retry_failed=True,
+                )
+                recovered_title = TitleCapabilityResult.model_validate(
+                    retry_update["title_result"]
+                )
+            elif resume_capability == "attributes":
+                current_attribute = snapshot.values.get("attribute_result") if snapshot.values else None
+                if current_attribute is None:
+                    raise ValueError("当前主任务没有可恢复的属性结果")
+                current_attribute = AttributeCapabilityResult.model_validate(current_attribute)
+                if current_attribute.execution_status.value != "FAILED":
+                    raise ValueError("属性能力当前不是失败状态，无需断点恢复")
+                retry_update = await execute_attributes_node(
+                    snapshot.values,
+                    attribute_dependencies,
+                    checkpoint_config,
+                    executor=attribute_executor,
+                    retry_failed=True,
+                )
+                recovered_attribute = AttributeCapabilityResult.model_validate(
+                    retry_update["attribute_result"]
+                )
+            else:
+                image_update = execute_images_node(snapshot.values, image_executor)
+                if inspect.isawaitable(image_update):
+                    image_update = await image_update
+                if not isinstance(image_update, dict) or image_update.get("image_result") is None:
+                    raise ValueError(
+                        "图片能力当前没有可恢复的结果，请先刷新图片外部任务"
+                    )
+                recovered_image = ImageGroups.model_validate(image_update["image_result"])
+
+        if recovered_image is not None:
+            await app.aupdate_state(
+                runtime_config,
+                {
+                    "image_result": recovered_image,
+                    "error": "",
+                    "draft_issues": [],
+                },
+                as_node="execute_images",
+            )
+            snapshot = await app.aget_state(runtime_config)
         if snapshot.next:
             pending_interrupts = [
                 item
@@ -742,11 +879,69 @@ async def run_listing_agent(
                 item.value.get("type") == "CONFIRMATION"
                 for item in pending_interrupts
             )
-            if (
+            pending_external = any(
+                item.value.get("type") == "WAITING_EXTERNAL"
+                for item in pending_interrupts
+            )
+            blocked = (
                 (pending_human and not resume_human)
                 or (pending_confirmation and not confirm_publish)
-            ):
+                # 能力分支的外部任务必须由刷新/恢复动作明确推进；Payload
+                # 转码等已完成三路能力的等待仍保留原有自动续跑行为。
+                or (
+                    pending_external
+                    and not resume_external
+                    and not snapshot.values.get("draft_ready")
+                )
+            )
+            if blocked:
                 final_state = snapshot.values
+            elif (
+                pending_external
+                and resume_external
+                and not snapshot.values.get("draft_ready")
+            ):
+                resume_values = await _ready_external_interrupts(
+                    snapshot,
+                    title_executor=title_executor,
+                    attribute_dependencies=attribute_dependencies,
+                    checkpoint_config=checkpoint_config,
+                    attribute_executor=attribute_executor,
+                    image_executor=image_executor,
+                )
+                if resume_values:
+                    final_state = await app.ainvoke(
+                        Command(resume=resume_values),
+                        config=runtime_config,
+                    )
+                    if recovered_attribute is not None:
+                        # 先让其他并行 interrupt 落盘，再从已经具备图片结果的
+                        # 汇合点替换失败属性，避免提前破坏并行屏障。
+                        await app.aupdate_state(
+                            runtime_config,
+                            {
+                                "attribute_result": recovered_attribute,
+                                "error": "",
+                                "draft_issues": [],
+                                "messages": [
+                                    AIMessage(
+                                        content="属性能力状态："
+                                        + recovered_attribute.execution_status.value
+                                    )
+                                ],
+                            },
+                            as_node="execute_attributes",
+                        )
+                        final_state = await app.ainvoke(
+                            None,
+                            config=runtime_config,
+                        )
+                else:
+                    final_state = dict(snapshot.values)
+                    if recovered_attribute is not None:
+                        final_state["attribute_result"] = recovered_attribute
+                        final_state["error"] = None
+                        final_state["draft_issues"] = []
             elif len(pending_interrupts) > 1:
                 payload = Command(
                     resume={item.id: True for item in pending_interrupts}
@@ -758,7 +953,42 @@ async def run_listing_agent(
             else:
                 final_state = await app.ainvoke(None, config=runtime_config)
         elif snapshot.values:
-            final_state = snapshot.values
+            if recovered_title is not None:
+                await app.aupdate_state(
+                    runtime_config,
+                    {
+                        "title_result": recovered_title,
+                        "error": "",
+                        "draft_issues": [],
+                        "messages": [
+                            AIMessage(
+                                content="标题能力状态："
+                                + recovered_title.execution_status.value
+                            )
+                        ],
+                    },
+                    as_node="execute_title",
+                )
+                final_state = await app.ainvoke(None, config=runtime_config)
+            elif recovered_attribute is not None:
+                await app.aupdate_state(
+                    runtime_config,
+                    {
+                        "attribute_result": recovered_attribute,
+                        "error": "",
+                        "draft_issues": [],
+                        "messages": [
+                            AIMessage(
+                                content="属性能力状态："
+                                + recovered_attribute.execution_status.value
+                            )
+                        ],
+                    },
+                    as_node="execute_attributes",
+                )
+                final_state = await app.ainvoke(None, config=runtime_config)
+            else:
+                final_state = snapshot.values
         else:
             final_state = await app.ainvoke(initial_state, config=runtime_config)
         snapshot = await app.aget_state(runtime_config)

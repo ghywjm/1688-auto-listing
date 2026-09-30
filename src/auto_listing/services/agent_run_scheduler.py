@@ -85,6 +85,56 @@ class AgentRunScheduler:
             )
         return run.run_id
 
+    async def schedule_resume_run(
+        self,
+        session_id: str,
+        input_data: dict[str, Any],
+        graph_executor: GraphExecutor | None = None,
+    ) -> str:
+        """接管等待外部结果的 Run，并从同一 checkpoint 调度恢复。"""
+        executor = graph_executor or self.default_graph_executor
+        if executor is None:
+            raise RuntimeError("Agent Graph executor 未配置")
+        async with self._lock:
+            self.session_repo.load(session_id)
+            active = next(
+                (
+                    item
+                    for item in self.session_repo.list_runnable_agent_runs()
+                    if item.session_id == session_id
+                ),
+                None,
+            )
+            if active is not None:
+                if active.status is not AgentRunStatus.WAITING_EXTERNAL:
+                    raise AgentRunAlreadyActiveError(session_id, active.run_id)
+                task = self._tasks.get(active.run_id)
+                if task is not None and not task.done():
+                    task.cancel()
+                active.status = AgentRunStatus.CANCELLED
+                active.completed_at = datetime.now(UTC)
+                active.error = "由能力恢复请求接管"
+                self.session_repo.save_agent_run(active)
+                self._runs[active.run_id] = active
+                self.session_repo.append_event(
+                    session_id,
+                    "AGENT_RUN_SUPERSEDED",
+                    {"run_id": active.run_id, "reason": "CAPABILITY_RESUME"},
+                )
+            run = AgentRun(
+                run_id=self._generate_run_id(session_id),
+                session_id=session_id,
+                status=AgentRunStatus.PENDING,
+                started_at=datetime.now(UTC),
+                input_data=input_data,
+            )
+            self.session_repo.save_agent_run(run)
+            self._runs[run.run_id] = run
+            self._tasks[run.run_id] = asyncio.create_task(
+                self._execute_run(run.run_id, executor)
+            )
+        return run.run_id
+
     async def recover_runs(self) -> list[str]:
         """在应用启动时重新调度进程中断留下的 run。"""
         if self.default_graph_executor is None:
@@ -181,21 +231,50 @@ class AgentRunScheduler:
         run.error = None
         self.session_repo.save_agent_run(run)
         self._set_session_status(run.session_id, AgentSessionStatus.EXECUTING)
+        waiting_event_emitted = False
         try:
             while True:
                 run.result = await graph_executor(run.input_data)
+                resume_capability = str(
+                    run.input_data.get("resume_capability") or ""
+                )
+                result_key = {
+                    "title": "title_result",
+                    "attributes": "attribute_result",
+                    "images": "image_result",
+                }.get(resume_capability)
+                if result_key is not None and run.result.get(result_key) is not None:
+                    recovered = run.result[result_key]
+                    if hasattr(recovered, "model_dump"):
+                        recovered = recovered.model_dump(mode="json")
+                    run.input_data = {
+                        key: value
+                        for key, value in run.input_data.items()
+                        if key != "resume_capability"
+                    }
+                    recovered_key = {
+                        "title": "recovered_title_result",
+                        "attributes": "recovered_attribute_result",
+                        "images": "recovered_image_result",
+                    }[resume_capability]
+                    run.input_data[recovered_key] = recovered
                 graph_session_status = self._graph_session_status(run.result)
                 self._record_human_interaction(run)
                 if graph_session_status is AgentSessionStatus.WAITING_EXTERNAL:
                     run.status = AgentRunStatus.WAITING_EXTERNAL
                     run.completed_at = None
+                    # 后续 tick 必须真正恢复 LangGraph interrupt，才能重新查询
+                    # 原外部任务；该标志持久化后也能覆盖服务重启恢复场景。
+                    run.input_data = {**run.input_data, "resume_external": True}
                     self.session_repo.save_agent_run(run)
                     self._set_session_status(run.session_id, graph_session_status)
-                    self.session_repo.append_event(
-                        run.session_id,
-                        "AGENT_RUN_WAITING_EXTERNAL",
-                        {"run_id": run.run_id},
-                    )
+                    if not waiting_event_emitted:
+                        self.session_repo.append_event(
+                            run.session_id,
+                            "AGENT_RUN_WAITING_EXTERNAL",
+                            {"run_id": run.run_id},
+                        )
+                        waiting_event_emitted = True
                     await asyncio.sleep(self.external_poll_interval_seconds)
                     run.status = AgentRunStatus.RUNNING
                     self.session_repo.save_agent_run(run)

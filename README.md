@@ -45,6 +45,11 @@ python -m auto_listing.app serve
 npm --prefix frontend run dev
 ```
 
+./start_backend.sh restart
+
+./frontend/start.sh
+
+
 ### 运行测试
 
 ```bash

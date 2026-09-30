@@ -491,7 +491,25 @@ class AiWorkflow:
             if result.status is RemoteRunStatus.COMPLETED:
                 print(f"[图片工作流] 解析输出结果: job_id={job_id}")
                 output = result.raw_response.get("output", result.raw_response)
-                groups = parse_image_groups(output)
+                try:
+                    groups = parse_image_groups(output)
+                except WorkflowOutputError as exc:
+                    # 远端生命周期完成不等于业务结果有效。把空输出落为可审计的
+                    # 可重试失败，避免账本停留在 COMPLETED 而本地产物不存在。
+                    failed = result.model_copy(
+                        update={
+                            "status": RemoteRunStatus.FAILED,
+                            "error_message": str(exc),
+                            "retryable": True,
+                        }
+                    )
+                    self.execution_budget.mark_status(job_id, "images", failed)
+                    self._write_artifact(
+                        job_id,
+                        "images/status.json",
+                        failed.model_dump(mode="json"),
+                    )
+                    return failed
                 self._write_artifact(
                     job_id,
                     "images/groups.json",
@@ -510,6 +528,58 @@ class AiWorkflow:
             self._save_retry_state(job_id, "images/retry_state.json", exc.state)
             # 抛出原始异常
             raise exc.original_error from exc
+
+    def retry_images(self, job_id: str, failed: RemoteRunResult | None = None) -> RemoteRunResult:
+        """对图片业务失败执行一次显式幂等重试，复用已锁定输入和上传参数。"""
+        self._ensure_task_active(job_id)
+        submission = self._require_submission(job_id, "images/submission.json", "Coze 图片")
+        current = failed or self._load_optional_result(job_id, "images/status.json")
+        if current is None:
+            raise WorkflowOutputError("Coze 图片缺少可重试的状态")
+        if current.remote_id != submission.remote_id:
+            raise WorkflowOutputError("Coze 图片待重试远程 ID 与提交记录不一致")
+        if (
+            current.status is RemoteRunStatus.COMPLETED
+            and not self.artifact_store.exists(job_id, "images/groups.json")
+        ):
+            current = current.model_copy(
+                update={
+                    "status": RemoteRunStatus.FAILED,
+                    "error_message": current.error_message or "图片远端完成但未生成有效分组",
+                    "retryable": True,
+                }
+            )
+            self.execution_budget.mark_status(job_id, "images", current)
+            self._write_artifact(job_id, "images/status.json", current.model_dump(mode="json"))
+        if current.status not in {RemoteRunStatus.FAILED, RemoteRunStatus.CANCELLED}:
+            raise WorkflowOutputError("Coze 图片当前状态不可重试")
+        ledger = self.execution_budget.load(job_id, "images")
+        if not ledger.attempts:
+            raise WorkflowOutputError("Coze 图片缺少执行账本")
+        previous = ledger.attempts[-1]
+        self._write_artifact(
+            job_id,
+            f"images/history/attempt-{previous.number:02d}.json",
+            current.model_dump(mode="json"),
+        )
+        self.execution_budget.reserve_retry(job_id, "images", current.remote_id)
+        uploaded = self.artifact_store.read_json(job_id, "images/uploaded_parameters.json")
+        if not isinstance(uploaded, dict):
+            raise WorkflowOutputError("Coze 已上传参数快照必须是 JSON 对象")
+        self._write_artifact(job_id, "images/submission_intent.json", {"status": "SUBMISSION_STARTED"})
+        try:
+            result = self.coze_client.submit(self.coze_workflow_id, uploaded) if self.coze_client else None
+        except Exception:
+            raise
+        if result is None:
+            raise ExternalConfigurationError("Coze 图片工作流尚未配置")
+        self._persist_submission(
+            job_id,
+            "images/submission.json",
+            "images/submission_intent.json",
+            result,
+        )
+        return result
 
     def load_title_result(self, job_id: str) -> TitleResult:
         """读取已经完成并规范化的标题候选。"""

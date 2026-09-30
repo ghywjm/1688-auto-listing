@@ -133,6 +133,27 @@ def test_identify_issues_locks_only_hard_and_semantic_passes():
     assert set(failed) == {2, 3, 4, 5}
 
 
+def test_identify_issues_preserves_semantic_score_on_locked_candidate():
+    """锁定候选时保留语义评分，供最终选择使用。"""
+    accepted = TitleCandidate(candidate_index=1, title=exact_title("保"))
+    state = {
+        "product_name": "面罩针织帽",
+        "current_target_count": 1,
+        "title_candidates": [accepted],
+        "validation_results": [
+            validate_title_hard_rules(accepted.title, "面罩针织帽")
+        ],
+        "semantic_review_result": {
+            "candidate_checks": [semantic_check(1).model_dump(mode="json")]
+        },
+        "locked_valid_candidates": [],
+    }
+
+    result = graph.identify_issues_node(state)
+
+    assert result["locked_valid_candidates"][0]["semantic_score"] == 90
+
+
 def test_prepare_retry_enters_single_title_fallback_on_last_round():
     """验证 test_prepare_retry_enters_single_title_fallback_on_last_round 对应的业务约束。"""
     result = graph.repair_slots_node({
@@ -168,6 +189,57 @@ def test_finalize_publishes_only_locked_valid_candidates(monkeypatch):
     assert result.selected_title == approved
     assert result.valid_count == 1
     assert result.business_status == BusinessStatus.PARTIAL_SUCCESS
+
+
+def test_finalize_selects_highest_semantic_score(monkeypatch):
+    """最终标题按语义评分降序选择，而不是固定选择候选 1。"""
+    monkeypatch.setattr(graph.TitleResultStore, "save_result", lambda *args, **kwargs: "ref")
+    first = exact_title("保")
+    highest = exact_title("暖")
+
+    result = graph.finalize_node({
+        "session_id": "loop-test",
+        "error": None,
+        "iteration": 1,
+        "seen_titles": [first, highest],
+        "locked_valid_candidates": [
+            {"candidate_index": 1, "title": first, "semantic_score": 85},
+            {"candidate_index": 2, "title": highest, "semantic_score": 90},
+        ],
+    })["result"]
+
+    assert result.selected_title == highest
+
+
+def test_finalize_keeps_candidate_order_when_scores_tie_or_are_missing(monkeypatch):
+    """同分或历史检查点缺少评分时按候选编号稳定选择。"""
+    monkeypatch.setattr(graph.TitleResultStore, "save_result", lambda *args, **kwargs: "ref")
+    first = exact_title("保")
+    second = exact_title("暖")
+    historical = exact_title("防")
+
+    tied_result = graph.finalize_node({
+        "session_id": "loop-test",
+        "error": None,
+        "iteration": 1,
+        "seen_titles": [second, first],
+        "locked_valid_candidates": [
+            {"candidate_index": 2, "title": second, "semantic_score": 90},
+            {"candidate_index": 1, "title": first, "semantic_score": 90},
+        ],
+    })["result"]
+    historical_result = graph.finalize_node({
+        "session_id": "loop-test",
+        "error": None,
+        "iteration": 1,
+        "seen_titles": [historical],
+        "locked_valid_candidates": [
+            {"candidate_index": 1, "title": historical},
+        ],
+    })["result"]
+
+    assert tied_result.selected_title == first
+    assert historical_result.selected_title == historical
 
 
 def test_finalize_rejects_unreviewed_candidates(monkeypatch):

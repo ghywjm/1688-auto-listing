@@ -7,6 +7,14 @@ _POLICY = {
         "p-346": {"label": "产地", "value_text": "义乌", "priority": "fixed_first"},
         "p-2176": {"label": "品牌", "value_text": "物岛", "priority": "fixed_first"},
         "p-182282223": {"label": "是否跨境出口专供货源", "value_text": "是", "priority": "fixed_first"},
+        "p-246192626": {"label": "是否IP授权", "value_text": "否", "priority": "fixed_first"},
+    },
+    # 同行详情页与 1688 Schema 使用的展示名不总是一致；只在确定同义的字段上做映射。
+    "attribute_aliases": {
+        "产品类别": ["产品类别", "产品类型"],
+        "面料名称": ["面料名称", "材质"],
+        "功能": ["功能", "商品功能", "功能特点"],
+        "处理工艺": ["处理工艺", "工艺", "加工工艺", "制作工艺"],
     },
     "sale_prop_values": {"p-450": {"label": "尺码", "value_text": "均码", "priority": "fallback"}},
     "dynamic_field_rules": {"主要销售地区": {"aliases": ["主要销售地区", "销售地区", "主要市场"], "strategy": "select_all_options"}},

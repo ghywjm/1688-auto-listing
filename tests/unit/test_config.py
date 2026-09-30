@@ -40,6 +40,20 @@ def test_settings_default_server_is_loopback(tmp_path: Path) -> None:
     assert settings.port == 4060
 
 
+def test_automatic_shop_token_refresh_is_opt_in(tmp_path: Path) -> None:
+    """自动刷新默认关闭，只有显式配置后才参与后端运行时。"""
+    disabled = Settings(project_root=tmp_path, _env_file=None)
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "AUTO_LISTING_TOKEN_AUTO_REFRESH_ENABLED=true\n",
+        encoding="utf-8",
+    )
+    enabled = Settings(project_root=tmp_path, _env_file=env_file)
+
+    assert disabled.token_auto_refresh_enabled is False
+    assert enabled.token_auto_refresh_enabled is True
+
+
 def test_settings_default_request_limit_allows_task_input_snapshot(tmp_path: Path) -> None:
     """生产中间件上限必须覆盖 300 MiB 快照和 multipart 开销。"""
     settings = Settings(project_root=tmp_path)

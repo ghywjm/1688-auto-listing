@@ -38,6 +38,7 @@ export function createEmptyDraft() {
     productName: '',
     productCode: '',
     categoryIntent: '',
+    skuColors: '',
     publishPolicy: 'CONFIRM_BEFORE_PUBLISH',
     albumName: '1688自动上架',
     assets: emptyAssets(),
@@ -48,6 +49,7 @@ export function validateNewTask(draft) {
   const errors = {};
   if (!draft.productName?.trim()) errors.productName = '请输入商品名称';
   if (!draft.categoryIntent?.trim()) errors.categoryIntent = '请输入目标类目';
+  if (!normalizeSkuColors(draft.skuColors).length) errors.skuColors = '请输入 SKU 颜色';
   if (!draft.assets?.main?.length) errors.main = '请上传至少一张商品主图';
   if (!draft.assets?.sku?.length) errors.sku = '请上传至少一张 SKU 图片';
   return errors;
@@ -60,7 +62,21 @@ export function buildCreateSessionPayload(draft) {
     product_name: draft.productName.trim(),
     product_code: draft.productCode.trim() || null,
     category_intent: draft.categoryIntent.trim(),
+    sku_colors: normalizeSkuColors(draft.skuColors),
   };
+}
+
+export function normalizeSkuColors(value) {
+  const seen = new Set();
+  return String(value || '')
+    .split(/[,，;；\n]+/)
+    .map(item => item.trim())
+    .filter(item => {
+      const key = item.toLocaleLowerCase();
+      if (!item || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 }
 
 export function rawFile(file) {
@@ -90,6 +106,7 @@ export function serializeDraft(draft, progress = {}) {
     productName: draft.productName,
     productCode: draft.productCode,
     categoryIntent: draft.categoryIntent,
+    skuColors: draft.skuColors,
     publishPolicy: draft.publishPolicy,
     albumName: draft.albumName,
     sessionId: progress.sessionId || '',

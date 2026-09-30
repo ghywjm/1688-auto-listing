@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 from fastapi import (
     APIRouter,
@@ -39,6 +40,8 @@ from auto_listing.domain.session_asset import SessionAsset
 from auto_listing.domain.task_input import InputSlot
 from auto_listing.services.task_commit_service import TaskCommitError, TaskCommitService
 from auto_listing.services.agent_run_scheduler import AgentRunAlreadyActiveError
+from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
+from auto_listing.storage.artifact_store import ArtifactStore
 
 router = APIRouter(prefix="/api/v2/agent", tags=["agent"])
 
@@ -52,6 +55,7 @@ class CreateSessionRequest(BaseModel):
     publish_policy: PublishPolicy = PublishPolicy.CONFIRM_BEFORE_PUBLISH
     product_name: str | None = None
     product_code: str | None = None
+    sku_colors: list[str] = Field(default_factory=list)
     category_id: int | None = None
     category_intent: str = ""
     pricing_intent: str = "specification"
@@ -116,11 +120,57 @@ class StartAgentRunResponse(BaseModel):
     status: AgentRunStatus
 
 
+CapabilityName = Literal["title", "attributes", "images"]
+
+
+class CapabilityStateResponse(BaseModel):
+    """返回单个能力的技术状态、业务状态和可执行动作。"""
+
+    name: CapabilityName
+    label: str
+    technical_status: str
+    business_status: str
+    remote_id: str | None = None
+    attempts_used: int = 0
+    max_attempts: int = 3
+    remaining_attempts: int = 3
+    last_error: str | None = None
+    detail: str | None = None
+    available_actions: list[Literal["refresh", "retry", "resume", "view"]] = Field(
+        default_factory=list
+    )
+
+
+class CapabilityStatesResponse(BaseModel):
+    """工作台和对话流共用的能力状态聚合。"""
+
+    session_id: str
+    task_id: str | None
+    capabilities: list[CapabilityStateResponse]
+    source_run_id: str | None = None
+
+
+class CapabilityActionResponse(BaseModel):
+    """能力级操作返回的下一步 Agent Run。"""
+
+    capability: CapabilityName
+    action: Literal["refresh", "retry", "resume"]
+    status: str
+    run_id: str | None = None
+    detail: str | None = None
+
+
 class ResolveInteractionRequest(BaseModel):
     """解析 Browser 人工操作或发布确认。"""
 
     peer_task_id: str | None = Field(default=None, min_length=1)
     confirmed: bool | None = None
+
+
+class CapabilityActionRequest(BaseModel):
+    """能力级恢复请求；不携带外部任务输入，避免重复提交。"""
+
+    peer_task_id: str | None = Field(default=None, min_length=1)
 
 
 def _dependency(request: Request, name: str):
@@ -165,6 +215,143 @@ def _load_session(repository: AgentSessionRepository, session_id: str) -> AgentS
         ) from exc
 
 
+def _capability_artifacts(request: Request, task_id: str) -> ArtifactStore | None:
+    """返回能力状态读取所需的产物仓储；未装配输出目录时保持降级。"""
+    settings = getattr(request.app.state, "settings", None)
+    output_dir = getattr(settings, "resolved_output_dir", None)
+    if output_dir is None:
+        return None
+    return ArtifactStore(Path(output_dir))
+
+
+def _read_artifact(store: ArtifactStore | None, task_id: str, path: str) -> object | None:
+    """只读读取可选产物，损坏产物由能力状态明确暴露。"""
+    if store is None or not store.exists(task_id, path):
+        return None
+    try:
+        return store.read_json(task_id, path)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _capability_states(
+    request: Request,
+    session: AgentSession,
+    run_id: str | None = None,
+) -> CapabilityStatesResponse:
+    """从任务账本、能力产物和 Agent Run 聚合单一能力事实。"""
+    task_id = session.active_task_id
+    store = _capability_artifacts(request, task_id) if task_id else None
+    budget = WorkflowExecutionBudget(store) if store is not None else None
+    run = None
+    if run_id:
+        run = get_agent_run_scheduler(request).session_repo.load_agent_run(run_id)
+
+    labels: dict[CapabilityName, str] = {
+        "title": "标题生成",
+        "attributes": "同行属性",
+        "images": "图片处理",
+    }
+    states: list[CapabilityStateResponse] = []
+    result_map = (run.result if run and isinstance(run.result, dict) else {}) or {}
+    for name, label in labels.items():
+        ledger = budget.load(task_id, name) if budget is not None and task_id else None
+        latest = ledger.attempts[-1] if ledger and ledger.attempts else None
+        technical = latest.status if latest else "NOT_STARTED"
+        business = "PENDING" if technical in {"NOT_STARTED", "SUBMISSION_STARTED", "QUEUED", "RUNNING", "WAITING_USER"} else "UNKNOWN"
+        remote_id = latest.remote_id if latest else None
+        last_error = latest.error_message if latest else None
+        detail = None
+
+        result_key = {"title": "title_result", "attributes": "attribute_result", "images": "image_result"}[name]
+        result = result_map.get(result_key)
+        # 标题和属性是主 Agent 内部的代码化能力，没有旧远端执行账本。
+        # 主 Run 尚未写入分支结果时，至少把运行态反映到工作台，避免显示为未开始。
+        if (
+            name in {"title", "attributes"}
+            and latest is None
+            and not isinstance(result, dict)
+            and run is not None
+            and run.status in {
+                AgentRunStatus.PENDING,
+                AgentRunStatus.RUNNING,
+                AgentRunStatus.WAITING_EXTERNAL,
+                AgentRunStatus.WAITING_USER,
+            }
+        ):
+            technical = (
+                "WAITING_EXTERNAL"
+                if run.status is AgentRunStatus.WAITING_EXTERNAL
+                else "WAITING_USER"
+                if run.status is AgentRunStatus.WAITING_USER
+                else "RUNNING"
+            )
+        if isinstance(result, dict):
+            execution = str(result.get("execution_status") or "")
+            if execution:
+                technical = execution
+            last_error = result.get("failure_reason") or result.get("error_message") or last_error
+            if result.get("publishable") is True:
+                business = "SUCCESS"
+            elif execution in {"FAILED", "WAITING_EXTERNAL", "WAITING_USER"}:
+                business = "FAILED" if execution == "FAILED" else "PENDING"
+
+        status_path = f"{name}/status.json"
+        status_artifact = _read_artifact(store, task_id, status_path) if task_id else None
+        normalized_path = {
+            "title": "title/normalized.json",
+            "attributes": "attributes/normalized.v2.json",
+            "images": "images/groups.json",
+        }[name]
+        normalized = _read_artifact(store, task_id, normalized_path) if task_id else None
+        if isinstance(status_artifact, dict):
+            technical = str(status_artifact.get("status") or technical)
+            remote_id = status_artifact.get("remote_id") or remote_id
+            last_error = status_artifact.get("error_message") or last_error
+        if (
+            technical == "COMPLETED"
+            and normalized is None
+            and not (isinstance(result, dict) and result.get("publishable") is True)
+        ):
+            business = "INVALID"
+            detail = "远端执行完成，但没有可用的规范化结果"
+            last_error = last_error or detail
+        elif normalized is not None:
+            business = "SUCCESS"
+
+        remaining = ledger.remaining_attempts if ledger else 3
+        actions: list[str] = []
+        if name == "images" and technical in {
+            "SUBMISSION_STARTED", "QUEUED", "RUNNING", "WAITING_EXTERNAL"
+        }:
+            actions.append("refresh")
+        if name == "images" and technical in {"FAILED", "INVALID"} and remaining > 0:
+            actions.append("retry")
+        if technical in {"WAITING_USER", "WAITING_EXTERNAL"}:
+            actions.append("resume")
+        if normalized is not None or status_artifact is not None:
+            actions.append("view")
+        states.append(CapabilityStateResponse(
+            name=name,
+            label=label,
+            technical_status=technical,
+            business_status=business,
+            remote_id=remote_id,
+            attempts_used=ledger.attempts_used if ledger else 0,
+            max_attempts=ledger.max_attempts if ledger else 3,
+            remaining_attempts=remaining,
+            last_error=last_error,
+            detail=detail,
+            available_actions=actions,
+        ))
+    return CapabilityStatesResponse(
+        session_id=session.session_id,
+        task_id=task_id,
+        capabilities=states,
+        source_run_id=run_id,
+    )
+
+
 @router.post(
     "/sessions",
     response_model=CreateSessionResponse,
@@ -189,6 +376,7 @@ def create_session(value: CreateSessionRequest, request: Request) -> CreateSessi
         product_context=ProductContext(
             product_name=value.product_name,
             product_code=value.product_code,
+            sku_colors=value.sku_colors,
             category_id=value.category_id,
             category_intent=value.category_intent,
             pricing_intent=value.pricing_intent,
@@ -337,6 +525,126 @@ def list_pending_interactions(session_id: str, request: Request) -> list[Pending
     repository = get_session_repository(request)
     _load_session(repository, session_id)
     return repository.get_pending_interactions(session_id)
+
+
+@router.get("/sessions/{session_id}/capabilities", response_model=CapabilityStatesResponse)
+def list_capabilities(
+    session_id: str,
+    request: Request,
+    run_id: str | None = None,
+) -> CapabilityStatesResponse:
+    """返回工作台和对话流共用的能力状态聚合。"""
+    session = _load_session(get_session_repository(request), session_id)
+    return _capability_states(request, session, run_id=run_id)
+
+
+@router.post(
+    "/sessions/{session_id}/capabilities/{capability}/refresh",
+    response_model=CapabilityActionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def refresh_capability(
+    session_id: str,
+    capability: CapabilityName,
+    request: Request,
+) -> CapabilityActionResponse:
+    """只查询已有的外部执行，不创建新的提交。"""
+    session = _load_session(get_session_repository(request), session_id)
+    task_id = session.active_task_id
+    if not task_id:
+        raise HTTPException(status_code=409, detail="Session 尚未绑定 ListingTask")
+    if capability != "images":
+        raise HTTPException(
+            status_code=409,
+            detail=f"{capability} 为代码化能力，请从原 checkpoint 恢复",
+        )
+    workflow = getattr(request.app.state, "ai_workflow", None)
+    if workflow is None:
+        raise HTTPException(status_code=503, detail="图片工作流尚未配置")
+    refresher = workflow.refresh_images
+    try:
+        result = refresher(task_id)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return CapabilityActionResponse(
+        capability=capability,
+        action="refresh",
+        status=result.status.value,
+        detail=result.error_message,
+    )
+
+
+@router.post(
+    "/sessions/{session_id}/capabilities/{capability}/resume",
+    response_model=CapabilityActionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def resume_capability(
+    session_id: str,
+    capability: CapabilityName,
+    body: CapabilityActionRequest,
+    request: Request,
+) -> CapabilityActionResponse:
+    """从同一主 Agent checkpoint 恢复能力汇合，不重建 Session 或素材。"""
+    session = _load_session(get_session_repository(request), session_id)
+    if not session.active_task_id:
+        raise HTTPException(status_code=409, detail="Session 尚未绑定 ListingTask")
+    scheduler = get_agent_run_scheduler(request)
+    input_data: dict[str, object] = {
+        "session_id": session_id,
+        "user_instruction": "",
+        "resume_human": True,
+        "resume_external": True,
+        "resume_capability": capability,
+    }
+    if body.peer_task_id:
+        input_data["peer_task_id"] = body.peer_task_id
+    try:
+        run_id = await scheduler.schedule_resume_run(
+            session_id,
+            input_data=input_data,
+        )
+    except AgentRunAlreadyActiveError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return CapabilityActionResponse(
+        capability=capability,
+        action="resume",
+        status=AgentRunStatus.PENDING.value,
+        run_id=run_id,
+        detail="已从主 Agent checkpoint 排队恢复；各能力在汇合点前保持幂等",
+    )
+
+
+@router.post(
+    "/sessions/{session_id}/capabilities/{capability}/retry",
+    response_model=CapabilityActionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def retry_capability(
+    session_id: str,
+    capability: CapabilityName,
+    request: Request,
+) -> CapabilityActionResponse:
+    """执行已接入的单能力重试；未接入的能力明确返回不可用。"""
+    session = _load_session(get_session_repository(request), session_id)
+    task_id = session.active_task_id
+    if not task_id:
+        raise HTTPException(status_code=409, detail="Session 尚未绑定 ListingTask")
+    if capability != "images":
+        raise HTTPException(status_code=409, detail=f"{capability} 尚未接入单能力重试")
+    workflow = getattr(request.app.state, "ai_workflow", None)
+    if workflow is None:
+        raise HTTPException(status_code=503, detail="AI 工作流尚未配置")
+    try:
+        result = workflow.retry_images(task_id)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return CapabilityActionResponse(
+        capability=capability,
+        action="retry",
+        status=result.status.value,
+        detail=result.error_message,
+    )
 
 
 @router.post("/sessions/{session_id}/interactions/{interaction_id}/resolve",
@@ -501,10 +809,12 @@ def _build_execution_input(session: AgentSession) -> ListingExecutionInput:
     return ListingExecutionInput(
         product_name=context.product_name or "",
         product_code=context.product_code or session.session_id,
+        sku_colors=context.sku_colors,
         category_id=context.category_id,
         category_intent=context.category_intent or "",
         brand_name=context.brand_name,
         current_title=context.current_title,
+        image_instruction=",".join(context.sku_colors),
         pricing_intent=context.pricing_intent or "specification",
         publish_policy=(
             goal.publish_policy if goal else PublishPolicy.CONFIRM_BEFORE_PUBLISH

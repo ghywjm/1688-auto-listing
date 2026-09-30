@@ -20,12 +20,14 @@ test('创建任务必填项与后端 Commit 图片约束一致', () => {
   assert.deepEqual(validateNewTask(draft), {
     productName: '请输入商品名称',
     categoryIntent: '请输入目标类目',
+    skuColors: '请输入 SKU 颜色',
     main: '请上传至少一张商品主图',
     sku: '请上传至少一张 SKU 图片',
   });
 
   draft.productName = ' 贝雷帽 ';
   draft.categoryIntent = ' 成人帽 ';
+  draft.skuColors = ' 黑色，卡其色; 黑色\n米白色 ';
   draft.assets.main = [file('main.jpg', 1024)];
   draft.assets.sku = [file('black.jpg', 2048)];
   assert.deepEqual(validateNewTask(draft), {});
@@ -37,6 +39,7 @@ test('Session 请求只包含创建阶段真实输入', () => {
     productName: ' 贝雷帽 ',
     productCode: ' BLM-001 ',
     categoryIntent: ' 成人帽 ',
+    skuColors: ' 黑色，卡其色; 黑色\n米白色 ',
     publishPolicy: 'CONFIRM_BEFORE_PUBLISH',
   });
 
@@ -47,6 +50,7 @@ test('Session 请求只包含创建阶段真实输入', () => {
     product_name: '贝雷帽',
     product_code: 'BLM-001',
     category_intent: '成人帽',
+    sku_colors: ['黑色', '卡其色', '米白色'],
   });
   assert.equal('pricing_intent' in payload, false);
   assert.equal('instruction' in payload, false);

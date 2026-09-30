@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 from collections.abc import Sequence
 from datetime import timedelta
@@ -71,6 +72,39 @@ from auto_listing.storage.upload_store import UploadStore
 from auto_listing.web.server import create_app
 
 DELETE_CONFIRMATION = "DELETE_EXPIRED_TASKS"
+
+
+def configure_model_runtime_environment(settings: Settings) -> None:
+    """把 Settings 已解析的节点模型配置注入代码化模型运行时。"""
+    values = {
+        "KEYWORD_PARSER_MODEL": settings.keyword_parser_model,
+        "KEYWORD_PARSER_TEMPERATURE": settings.keyword_parser_temperature,
+        "KEYWORD_PLANNER_MODEL": settings.keyword_planner_model,
+        "KEYWORD_PLANNER_TEMPERATURE": settings.keyword_planner_temperature,
+        "TITLE_GENERATOR_MODEL": settings.title_generator_model,
+        "TITLE_GENERATOR_TEMPERATURE": settings.title_generator_temperature,
+        "TITLE_SEMANTIC_REVIEWER_MODEL": settings.title_semantic_reviewer_model,
+        "TITLE_SEMANTIC_REVIEWER_TEMPERATURE": settings.title_semantic_reviewer_temperature,
+        "TITLE_SLOT_REPAIR_MODEL": settings.title_slot_repair_model,
+        "TITLE_SLOT_REPAIR_TEMPERATURE": settings.title_slot_repair_temperature,
+        "IMAGE_KEYWORD_FILTER_MODEL": settings.image_keyword_filter_model,
+        "IMAGE_KEYWORD_FILTER_TEMPERATURE": settings.image_keyword_filter_temperature,
+        "MODEL_REQUEST_TIMEOUT_SECONDS": settings.model_request_timeout_seconds,
+        "MODEL_RETRY_MAX_ATTEMPTS": settings.model_retry_max_attempts,
+        "MODEL_RETRY_INITIAL_DELAY_SECONDS": settings.model_retry_initial_delay_seconds,
+        "MODEL_RETRY_MAX_DELAY_SECONDS": settings.model_retry_max_delay_seconds,
+        "MODEL_RETRY_BACKOFF_MULTIPLIER": settings.model_retry_backoff_multiplier,
+        "MODEL_FALLBACK_BASE_URL": settings.model_fallback_base_url,
+        "MODEL_FALLBACK_API_KEY": _secret_value(settings.model_fallback_api_key),
+        "MODEL_FALLBACK_MODEL": settings.model_fallback_model,
+    }
+    for name, value in values.items():
+        os.environ[name] = str(value)
+
+    # 测试和长生命周期进程可能已经读取过默认配置。
+    from auto_listing.config.model_config import get_model_config
+
+    get_model_config.cache_clear()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -363,6 +397,7 @@ def build_publish_workflow(
         DraftStore(settings.resolved_output_dir),
         ArtifactStore(settings.resolved_output_dir),
         alibaba_client,
+        settings.alibaba_buyer_protection_fhbz_service_code,
     )
 
 
@@ -452,7 +487,11 @@ def load_or_assemble_draft(
     **assembly_inputs,
 ):
     """复用已进入发布准备阶段的草稿，否则执行一次正式汇合。"""
-    if task_repository.load(task_id).state is TaskState.READY_FOR_PUBLISH:
+    if task_repository.load(task_id).state in {
+        TaskState.DRAFT_READY,
+        TaskState.ASSET_PREPARING,
+        TaskState.READY_FOR_PUBLISH,
+    }:
         return draft_store.load(task_id)
     return workflow.assemble(task_id, **assembly_inputs)
 
@@ -493,6 +532,15 @@ def run_cleanup(
 
 def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     """装配单一 v2 运行时并启动 API 服务。"""
+    configure_model_runtime_environment(settings)
+    # 代码化标题/属性 Graph 内部使用 LangChain OpenAI 兼容客户端。
+    # Settings 会读取 .env，但 LangChain 只读取进程环境，因此在装配主图前
+    # 显式同步凭证，避免把代码化能力误判为旧百炼工作流缺少凭证。
+    model_api_key = _secret_value(settings.attribute_model_api_key)
+    if model_api_key and not os.environ.get("OPENAI_API_KEY"):
+        os.environ["OPENAI_API_KEY"] = model_api_key
+    if settings.attribute_model_base_url and not os.environ.get("OPENAI_BASE_URL"):
+        os.environ["OPENAI_BASE_URL"] = settings.attribute_model_base_url
     api_key = _secret_value(settings.api_key)
     if not api_key:
         raise ExternalConfigurationError("启动服务需要设置 AUTO_LISTING_API_KEY")
@@ -526,6 +574,11 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         instruction = str(input_data.get("user_instruction", ""))
         session = session_repository.load(session_id)
         resume_human = bool(input_data.get("resume_human", False))
+        resume_external = bool(input_data.get("resume_external", False))
+        resume_capability = str(input_data.get("resume_capability") or "").strip() or None
+        recovered_title_result = input_data.get("recovered_title_result")
+        recovered_attribute_result = input_data.get("recovered_attribute_result")
+        recovered_image_result = input_data.get("recovered_image_result")
         confirm_publish = bool(input_data.get("confirm_publish", False))
         publish_policy = (
             session.goal.publish_policy
@@ -571,6 +624,11 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             payload_preparer=payload_workflow,
             publisher=agent_publisher,
             resume_human=resume_human,
+            resume_external=resume_external,
+            resume_capability=resume_capability,
+            recovered_title_result=recovered_title_result,
+            recovered_attribute_result=recovered_attribute_result,
+            recovered_image_result=recovered_image_result,
             confirm_publish=confirm_publish,
         )
         return dict(result)
@@ -607,12 +665,12 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             http_client,
         )
 
-        # 启动Token自动刷新服务（2小时检查一次）
-        token_refresh_service = build_token_refresh_service(
-            shop_credential_manager,
-            interval_seconds=7200,
-        )
-        token_refresh_service.start()
+        if settings.token_auto_refresh_enabled:
+            token_refresh_service = build_token_refresh_service(
+                shop_credential_manager,
+                interval_seconds=7200,
+            )
+            token_refresh_service.start()
 
         category_service = CategoryService(alibaba_client) if alibaba_client else None
         draft_assembly_workflow = build_draft_assembly_workflow(

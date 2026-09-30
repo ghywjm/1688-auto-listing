@@ -128,6 +128,187 @@ def test_get_schema_decodes_nested_biz_data() -> None:
     assert schema["global"]["systemParam"]["catId"] == 125748004
 
 
+def test_align_custom_delivery_service_replaces_45_days_with_48_hours() -> None:
+    """商品编辑必须删除45天阶梯并让48小时从1件起覆盖全部数量。"""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path.endswith("/alibaba.new.product.getSchema/123456"):
+            return httpx.Response(
+                200,
+                json={
+                    "result": {
+                        "success": True,
+                        "bizData": json.dumps(
+                            {
+                                "global": {"systemParam": {"catId": 1829}},
+                                "data": {
+                                    "title": {"fields": {"value": "贝雷帽"}},
+                                    "buyerProtection": {
+                                        "fields": {
+                                            "value": {
+                                                "spsCode": ["ssbxsfh", "qtbh"],
+                                                "selectedServices": {
+                                                    "dsc": [
+                                                        {
+                                                            "logicGroupId": "1",
+                                                            "offerMode": "step",
+                                                            "steps": [
+                                                                {"value": "ssbxsfh"},
+                                                                {"value": "sswtfh"},
+                                                            ],
+                                                        }
+                                                    ]
+                                                },
+                                            }
+                                        }
+                                    },
+                                },
+                            }
+                        ),
+                    }
+                },
+            )
+        if request.url.path.endswith("/alibaba.new.product.getSubSchema/123456"):
+            return httpx.Response(
+                200,
+                json={"result": {"success": True, "bizData": '{"reload":false}'}},
+            )
+        form = parse_qs(request.content.decode("utf-8"))
+        assert request.url.path.endswith("/alibaba.new.product.edit/123456")
+        assert form["offerId"] == ["1088016305276"]
+        data_body = json.loads(form["dataBody"][0])
+        assert data_body["formValues"]["title"] == "贝雷帽"
+        assert data_body["formValues"]["buyerProtection"]["selectedServices"]["dsc"][0][
+            "steps"
+        ] == [{"value": "ssbxsfh", "from": 1}]
+        assert data_body["formValues"]["buyerProtection"]["selectedServices"]["dsc"][0][
+            "offerRapidProcess"
+        ] is False
+        return httpx.Response(
+            200,
+            json={"result": {"success": True, "bizData": "{}"}},
+        )
+
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
+    )
+
+    result = client.align_custom_delivery_service(
+        1088016305276,
+        category_id=1829,
+        scene="popular",
+        service_code="ssbxsfh",
+    )
+
+    assert result["changed"] is True
+    assert result["before"] == ["ssbxsfh", "sswtfh"]
+    assert result["after"] == ["ssbxsfh"]
+    assert len(requests) == 3
+
+
+def test_align_custom_delivery_service_restores_description_when_edit_schema_is_empty() -> None:
+    """发布后编辑 Schema 的详情未落盘时，不得把已经发布的详情覆盖为空。"""
+    requests: list[httpx.Request] = []
+    original_description = {
+        "detailList": [
+            {
+                "id": "0",
+                "title": "图文详情",
+                "content": '<p><img src="https://cbu01.alicdn.com/detail-01.jpg" /></p>',
+                "isRequired": True,
+            }
+        ]
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """说明 handler 的职责。"""
+        requests.append(request)
+        if request.url.path.endswith("/alibaba.new.product.getSchema/123456"):
+            return httpx.Response(
+                200,
+                json={
+                    "result": {
+                        "success": True,
+                        "bizData": json.dumps(
+                            {
+                                "global": {"systemParam": {"catId": 1829}},
+                                "data": {
+                                    "description": {
+                                        "fields": {
+                                            "value": {
+                                                "detailList": [
+                                                    {
+                                                        "id": "0",
+                                                        "content": None,
+                                                        "contentUrl": "https://itemcdn.tmall.com/pending",
+                                                    }
+                                                ]
+                                            }
+                                        }
+                                    },
+                                    "buyerProtection": {
+                                        "fields": {
+                                            "value": {
+                                                "spsCode": ["ssbxsfh"],
+                                                "selectedServices": {
+                                                    "dsc": [
+                                                        {
+                                                            "offerMode": "step",
+                                                            "steps": [
+                                                                {"value": "ssbxsfh"},
+                                                                {"value": "sswtfh"},
+                                                            ],
+                                                        }
+                                                    ]
+                                                },
+                                            }
+                                        }
+                                    },
+                                },
+                            }
+                        ),
+                    }
+                },
+            )
+        if request.url.path.endswith("/alibaba.new.product.getSubSchema/123456"):
+            return httpx.Response(
+                200,
+                json={"result": {"success": True, "bizData": '{"reload":false}'}},
+            )
+        form = parse_qs(request.content.decode("utf-8"))
+        data_body = json.loads(form["dataBody"][0])
+        assert data_body["formValues"]["description"] == original_description
+        return httpx.Response(
+            200,
+            json={"result": {"success": True, "bizData": "{}"}},
+        )
+
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
+    )
+
+    result = client.align_custom_delivery_service(
+        1088215089928,
+        category_id=1829,
+        scene="popular",
+        service_code="ssbxsfh",
+        fallback_description=original_description,
+    )
+
+    assert result["description_restored"] is True
+    assert len(requests) == 3
+
+
 def test_get_schema_preserves_business_error_code() -> None:
     """验证 1688 业务失败时异常包含官方错误码和错误信息。"""
 
@@ -182,6 +363,7 @@ def test_save_custom_services_sends_json_arrays_matching_signature() -> None:
     """定制服务数组必须以同一 JSON 文本参与签名并写入表单。"""
 
     def handler(request: httpx.Request) -> httpx.Response:
+        """说明 handler 的职责。"""
         form = parse_qs(request.content.decode("utf-8"))
         assert form["offerIds"] == ["[1084305610578]"]
         assert form["valueIds"] == ["[5769363]"]

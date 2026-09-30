@@ -10,6 +10,16 @@ from langchain_core.messages import HumanMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
+from auto_listing.services.model_fallback_service import (
+    build_fallback_model_call,
+    model_request_timeout_seconds,
+)
+from auto_listing.services.retry_service import (
+    ModelOutputError,
+    ModelRetryConfig,
+    invoke_model_with_fallback,
+)
+
 
 class VisualProductAnchor(BaseModel):
     """视觉商品主体信息。"""
@@ -83,12 +93,14 @@ class ImageKeywordFilterService:
         self,
         model_name: str | None = None,
         temperature: float | None = None,
+        retry_config: ModelRetryConfig | None = None,
     ):
         """初始化服务。
 
         Args:
             model_name: 使用的模型名称（必须支持 vision）
             temperature: 温度参数
+            retry_config: 统一模型重试策略
         """
         from auto_listing.config.model_config import (
             get_service_model,
@@ -97,6 +109,7 @@ class ImageKeywordFilterService:
 
         self.model_name = model_name or get_service_model("image_keyword_filter")
         self.temperature = temperature if temperature is not None else get_service_temperature("image_keyword_filter")
+        self.retry_config = retry_config or ModelRetryConfig.from_env()
 
     def filter_candidate_terms(
         self,
@@ -118,9 +131,9 @@ class ImageKeywordFilterService:
         llm = ChatOpenAI(
             model=self.model_name,
             temperature=self.temperature,
+            timeout=model_request_timeout_seconds(),
+            max_retries=0,
         )
-
-        structured_llm = llm.with_structured_output(ImageKeywordFilterResult)
 
         # 构建多模态消息
         messages = [
@@ -138,9 +151,45 @@ class ImageKeywordFilterService:
             )
         ]
 
-        # 执行审核
-        result = structured_llm.invoke(messages)
-        return ImageKeywordFilterResult.model_validate(result)
+        structured_models = {}
+
+        def invoke_model(model) -> ImageKeywordFilterResult:
+            """调用一次模型并校验业务对象，失败交给公共重试器。"""
+            structured_llm = structured_models.get(id(model))
+            if structured_llm is None:
+                structured_llm = model.with_structured_output(
+                    ImageKeywordFilterResult,
+                    include_raw=True,
+                )
+                structured_models[id(model)] = structured_llm
+            response = structured_llm.invoke(messages)
+            parsed = response.get("parsed") if isinstance(response, dict) else None
+            if parsed is not None:
+                return ImageKeywordFilterResult.model_validate(parsed)
+
+            raw = response.get("raw") if isinstance(response, dict) else None
+            raw_content = getattr(raw, "content", None)
+            parsing_error = (
+                response.get("parsing_error") if isinstance(response, dict) else None
+            )
+            raise ModelOutputError(
+                "parsing_error="
+                f"{parsing_error!s}; raw_content_type={type(raw_content).__name__}; "
+                f"raw_content={raw_content!r}"[:1000]
+            )
+
+        fallback_call = build_fallback_model_call(
+            model_factory=ChatOpenAI,
+            primary_model_name=self.model_name,
+            temperature=self.temperature,
+            invoke_model=invoke_model,
+        )
+        return invoke_model_with_fallback(
+            lambda: invoke_model(llm),
+            fallback_call,
+            self.retry_config,
+            operation="image_keyword_filter",
+        )
 
     def _get_prompt(self, product_info: str, candidate_terms: list[dict]) -> str:
         """构建审核 Prompt。"""

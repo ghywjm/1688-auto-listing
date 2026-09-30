@@ -48,6 +48,16 @@ function createNewTaskApp() {
       const uploadStates = reactive({});
       const mainPreviewUrl = ref('');
       const restoring = ref(true);
+      const selectedFlowNode = ref('input');
+      const flowNodeDetails = {
+        input: { kicker: 'Selected / input', title: '商品输入', copy: '只确认商品事实和素材，提交后自动启动三路能力。' },
+        title: { kicker: 'Capability / title', title: '标题生成', copy: '使用商品名称、类目和同行证据生成候选标题。' },
+        attribute: { kicker: 'Capability / attribute', title: '属性填写', copy: '读取类目 Schema，合并同行属性、聚水潭和固定配置。' },
+        images: { kicker: 'Capability / image', title: '图片处理', copy: '图片分支独立执行，外部等待不会阻断标题和属性。' },
+        join: { kicker: 'Prepare / draft', title: '草稿组装', copy: '三路结果汇合后检查缺口，生成 ProductDraft。' },
+        release: { kicker: 'Release / gate', title: '核验与发布', copy: '发布前确认策略保持节点锁定，审核后再继续。' },
+      };
+      const selectedFlowDetail = computed(() => flowNodeDetails[selectedFlowNode.value]);
 
       const slots = ASSET_SLOTS;
       const secondarySlots = ASSET_SLOTS.filter(slot => slot.key !== 'main');
@@ -65,6 +75,7 @@ function createNewTaskApp() {
       const requiredReadyCount = computed(() => (
         Number(Boolean(form.productName.trim()))
         + Number(Boolean(form.categoryIntent.trim()))
+        + Number(Boolean(form.skuColors.trim()))
         + Number(slotCount('main') > 0)
         + Number(slotCount('sku') > 0)
       ));
@@ -237,6 +248,7 @@ function createNewTaskApp() {
           productName: cached.productName || '',
           productCode: cached.productCode || '',
           categoryIntent: cached.categoryIntent || '',
+          skuColors: cached.skuColors || '',
           publishPolicy: cached.publishPolicy || 'CONFIRM_BEFORE_PUBLISH',
           albumName: cached.albumName || '1688自动上架',
         });
@@ -255,6 +267,9 @@ function createNewTaskApp() {
           ]);
           session.value = restoredSession;
           remoteAssets.value = assets;
+          form.skuColors = (
+            restoredSession.product_context?.sku_colors || []
+          ).join(',') || form.skuColors;
           taskId.value = restoredSession.active_task_id || taskId.value;
           phase.value = NEW_TASK_PHASES.EDITING;
           ElementPlus.ElMessage.success(`已恢复 Session 和 ${assets.length} 个服务端素材`);
@@ -303,7 +318,7 @@ function createNewTaskApp() {
         }
         fieldErrors.value = validateNewTask(effectiveDraft.value);
         if (Object.keys(fieldErrors.value).length) {
-          ElementPlus.ElMessage.warning('请先补齐商品名称、类目、商品主图和 SKU 图片');
+          ElementPlus.ElMessage.warning('请先补齐商品名称、类目、SKU 颜色、商品主图和 SKU 图片');
           return;
         }
         errorMessage.value = '';
@@ -392,7 +407,7 @@ function createNewTaskApp() {
       }
 
       watch(
-        () => [form.productName, form.productCode, form.categoryIntent, form.publishPolicy, form.albumName],
+        () => [form.productName, form.productCode, form.categoryIntent, form.skuColors, form.publishPolicy, form.albumName],
         () => {
           if (Object.keys(fieldErrors.value).length) {
             fieldErrors.value = validateNewTask(effectiveDraft.value);
@@ -414,6 +429,7 @@ function createNewTaskApp() {
         fileName, fileSize, formatBytes, remoteForSlot, pendingForSlot,
         slotCount, slotState, slotStateClass, uploadStateLabel, selectFiles,
         removeLocalAsset, removeRemoteAsset, submit, goToTask, goToTasks, startOver,
+        selectedFlowNode, selectedFlowDetail,
       };
     },
     template: `
@@ -431,6 +447,15 @@ function createNewTaskApp() {
           </header>
 
           <div class="new-task-stage">
+            <section class="listing-flow-shell" aria-label="商品发布工作流">
+              <div class="listing-flow-canvas">
+                <svg class="listing-flow-lines" viewBox="0 0 1000 520" preserveAspectRatio="none" aria-hidden="true">
+                  <path d="M180 260 C230 260, 236 125, 320 125" /><path class="branch" d="M180 260 C235 260, 248 260, 320 260" /><path class="branch" d="M180 260 C230 260, 236 395, 320 395" /><path d="M495 125 C555 125, 560 260, 640 260" /><path d="M495 260 C555 260, 570 260, 640 260" /><path d="M495 395 C555 395, 560 260, 640 260" /><path class="future" d="M814 260 C850 260, 855 260, 870 260" />
+                </svg>
+                <button v-for="node in [{key:'input',label:'商品输入',copy:'主图 · 名称 · 类目 · SKU',kind:'Input',status:'Ready'},{key:'title',label:'标题生成',copy:'同行标题与商品上下文',kind:'Capability',status:'Ready'},{key:'attribute',label:'属性填写',copy:'类目 Schema 与同行属性',kind:'Capability',status:'Ready'},{key:'images',label:'图片处理',copy:'主图与素材生成',kind:'Capability',status:'Ready'},{key:'join',label:'草稿组装',copy:'汇合三路结果，检查缺口',kind:'Prepare',status:'Queued'},{key:'release',label:'核验与发布',copy:'发布前确认策略',kind:'Release',status:'Locked'}]" :key="node.key" type="button" class="listing-flow-node" :class="[node.key, {selected:selectedFlowNode===node.key}]" @click="selectedFlowNode=node.key"><span class="listing-flow-node-icon">{{ node.key === 'input' ? '01' : node.key === 'title' ? '02' : node.key === 'attribute' ? '03' : node.key === 'images' ? '04' : node.key === 'join' ? '05' : '06' }}</span><span class="listing-flow-node-kicker">{{ node.kind }} <b>{{ node.status }}</b></span><strong>{{ node.label }}</strong><small>{{ node.copy }}</small></button>
+              </div>
+              <aside class="listing-flow-inspector"><div class="listing-flow-inspector-head"><span>{{ selectedFlowDetail.kicker }}</span><h2>{{ selectedFlowDetail.title }}</h2></div><div class="listing-flow-inspector-body"><p>{{ selectedFlowDetail.copy }}</p><div class="listing-flow-facts"><div><span>商品名称</span><strong>{{ form.productName || '待填写' }}</strong></div><div><span>目标类目</span><strong>{{ form.categoryIntent || '待填写' }}</strong></div><div><span>主图 / SKU</span><strong>{{ slotCount('main') }} / {{ slotCount('sku') }} 张</strong></div><div><span>当前阶段</span><strong>{{ phaseText }}</strong></div></div></div><div class="listing-flow-inspector-footer"><span>三路能力会在提交后并行执行</span><button type="button" class="listing-flow-cta" @click="submit">{{ taskId ? '进入执行工作台 →' : '确认输入并创建任务 →' }}</button></div></aside>
+            </section>
             <section class="new-task-launchpad" aria-label="商品任务启动台">
               <div class="new-task-product-board">
                 <div class="new-task-board-head">
@@ -451,9 +476,14 @@ function createNewTaskApp() {
                       <label for="new-product-code">商品编码</label>
                       <input id="new-product-code" v-model="form.productCode" :disabled="factsLocked || isBusy" placeholder="选填，默认自动生成">
                     </div>
+                    <div class="new-task-identity-field">
+                      <label for="new-sku-colors">SKU 颜色</label>
+                      <input id="new-sku-colors" v-model="form.skuColors" :disabled="factsLocked || isBusy" placeholder="黑色, 卡其色, 米白色">
+                      <span v-if="fieldErrors.skuColors" class="new-task-field-error">{{ fieldErrors.skuColors }}</span>
+                    </div>
                   </div>
                   <div v-if="factsLocked && !taskId" class="new-task-locked-note">
-                    商品事实已绑定当前 Session。需要修改名称、类目或编码时，请重新开始。
+                    商品事实已绑定当前 Session。需要修改名称、类目、颜色或编码时，请重新开始。
                     <button type="button" @click="startOver">重新开始</button>
                   </div>
                 </div>
@@ -548,7 +578,7 @@ function createNewTaskApp() {
                     <input v-model="form.albumName" :disabled="factsLocked || isBusy" maxlength="80">
                   </label>
                   <div><span>素材总数</span><b>{{ assetCount }}</b></div>
-                  <div><span>必要输入</span><b>{{ requiredReadyCount }} / 4</b></div>
+                  <div><span>必要输入</span><b>{{ requiredReadyCount }} / 5</b></div>
                   <div><span>当前阶段</span><b>{{ activePhase || 'editing' }}</b></div>
                   <div class="new-task-snapshot-state" :class="{ ready: canSubmit || Boolean(taskId) }">
                     <el-icon><Check /></el-icon>{{ canSubmit || taskId ? '可以建立执行快照' : '等待必要输入' }}

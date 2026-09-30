@@ -14,6 +14,7 @@ from auto_listing.domain.draft import (
     DraftSku,
     ProductDraft,
 )
+from auto_listing.domain.customization import CustomizationDraft, CustomizationSelection
 from auto_listing.domain.marketplace import NormalizedSchema, SchemaOption
 from auto_listing.domain.operations import QuantityPriceRange
 from auto_listing.domain.payload import (
@@ -277,6 +278,71 @@ def test_build_payload_submits_buyer_protection_service_codes_as_sps_code() -> N
     )
 
     assert payload.data_body["formValues"]["buyerProtection"] == {"spsCode": ["czbz", "psbj"]}
+
+
+def test_build_payload_defers_custom_delivery_schedule_until_after_publish() -> None:
+    """创建商品时只提交完整服务码，定制发货阶梯由发布后编辑统一。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="JOB-CUSTOM-DELIVERY",
+        category=DraftCategory(
+            category_id=1829, name="成人帽", scene="popular", schema_hash="a" * 64
+        ),
+        selected_title="贝雷帽",
+        images=DraftImages(
+            image_urls_id=["1", "0", "0"],
+            main_images=["https://source/main.jpg"],
+        ),
+        customization=CustomizationDraft(
+            enabled=True,
+            snapshot_id="custom-snapshot",
+            selections=[CustomizationSelection(prop_id=1, value_ids=[6257640])],
+        ),
+        confirmed=True,
+        created_at=now,
+        updated_at=now,
+    )
+    schema = NormalizedSchema(
+        category_id=1829,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=[],
+        components=[],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="a" * 64,
+    )
+    plan = UploadPlan(
+        job_id=draft.job_id,
+        entries=[
+            UploadPlanEntry(
+                role=ImageRole.MAIN,
+                position=0,
+                source_url="https://source/main.jpg",
+                sha256="a" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            )
+        ],
+    )
+    references = {
+        "a" * 64: UploadedImageReference(
+            sha256="a" * 64, image_id="1", image_url="img/ibank/main.jpg"
+        )
+    }
+
+    payload = build_publish_payload(
+        draft,
+        schema,
+        plan,
+        references,
+        buyer_protection_service_codes=["ssbxsfh", "qtbh"],
+        custom_delivery_service_code="ssbxsfh",
+    )
+
+    buyer_protection = payload.data_body["formValues"]["buyerProtection"]
+    assert buyer_protection["spsCode"] == ["ssbxsfh", "qtbh"]
+    assert "selectedServices" not in buyer_protection
 
 
 def test_build_payload_omits_buyer_protection_when_no_codes_selected() -> None:
@@ -1022,3 +1088,78 @@ def test_quantity_payload_uses_price_range_and_per_sku_packaged_measurements() -
     assert sku_info[1]["length"] == 12
     assert form["weight"] == 0.035
     assert form["volume"] == {"length": 12, "width": 2, "height": 1.8}
+
+
+def test_build_payload_formats_style_multi_select_as_object_array() -> None:
+    """风格这类普通 checkbox 多选必须提交对象数组，而不是数组值对象。"""
+    now = datetime.now(UTC)
+    draft = ProductDraft(
+        job_id="JOB-STYLE",
+        category=DraftCategory(
+            category_id=1829,
+            name="成人帽",
+            scene="popular",
+            schema_hash="c" * 64,
+        ),
+        selected_title="贝雷帽",
+        attributes={
+            "p-18066441-401": DraftAttribute(
+                name="p-18066441-401",
+                property_id=18066441,
+                label="风格",
+                ui_type="checkbox",
+                field_type="enum",
+                required=False,
+                options=[
+                    SchemaOption(value=30835905, text="极简风"),
+                    SchemaOption(value=14806733, text="简约风"),
+                ],
+                value="30835905,14806733",
+                text="极简风,简约风",
+            )
+        },
+        images=DraftImages(
+            image_urls_id=["1"],
+            main_images=["https://source/main.jpg"],
+            detail_images=[],
+            sku_images=[],
+        ),
+        confirmed=True,
+        created_at=now,
+        updated_at=now,
+    )
+    schema = NormalizedSchema(
+        category_id=1829,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=[],
+        components=[],
+        item_properties=[],
+        sale_properties=[],
+        schema_hash="c" * 64,
+    )
+    plan = UploadPlan(
+        job_id="JOB-STYLE",
+        entries=[
+            UploadPlanEntry(
+                role=ImageRole.MAIN,
+                position=0,
+                source_url="https://source/main.jpg",
+                sha256="d" * 64,
+                size_bytes=1,
+                media_type="image/jpeg",
+            )
+        ],
+    )
+    references = {
+        "d" * 64: UploadedImageReference(
+            sha256="d" * 64, image_id="1", image_url="img/ibank/main.jpg"
+        )
+    }
+
+    payload = build_publish_payload(draft, schema, plan, references)
+
+    assert payload.data_body["formValues"]["catProp"]["p-18066441-401"] == [
+        {"value": 30835905, "text": "极简风"},
+        {"value": 14806733, "text": "简约风"},
+    ]

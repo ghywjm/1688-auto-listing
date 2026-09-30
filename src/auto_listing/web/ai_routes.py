@@ -48,6 +48,10 @@ class AiWorkflowProtocol(Protocol):
         """查询一次图片任务。"""
         ...
 
+    def retry_images(self, job_id: str, failed: RemoteRunResult | None = None) -> RemoteRunResult:
+        """为图片业务失败执行一次安全重试。"""
+        ...
+
 
 def _get_ai_workflow(request: Request) -> AiWorkflowProtocol:
     """取得已装配 AI 编排器，未配置时返回 503。"""
@@ -129,6 +133,17 @@ def create_ai_router() -> APIRouter:
         """查询一次 Coze 图片任务。"""
         try:
             return _get_ai_workflow(request).refresh_images(job_id)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise_ai_workflow_http_error(exc)
+            raise AssertionError("异常转换函数必须抛出异常") from exc
+
+    @router.post("/images/retry", response_model=RemoteRunResult)
+    def retry_images(job_id: str, request: Request) -> RemoteRunResult:
+        """只在图片结果无效或远端失败时创建下一次幂等执行。"""
+        try:
+            return _get_ai_workflow(request).retry_images(job_id)
         except HTTPException:
             raise
         except Exception as exc:

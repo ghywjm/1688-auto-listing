@@ -11,7 +11,15 @@ from pydantic import BaseModel, Field
 
 from auto_listing.domain.keyword_planning import NormalizedKeywordPlan
 from auto_listing.domain.title_models import SlotIssue, SlotType, TitleCandidate
+from auto_listing.services.model_fallback_service import (
+    build_fallback_model_call,
+    model_request_timeout_seconds,
+)
 from auto_listing.services.rule_knowledge_service import RuleKnowledgeService
+from auto_listing.services.retry_service import (
+    ModelRetryConfig,
+    invoke_model_with_fallback,
+)
 
 
 class SlotRepairRequest(BaseModel):
@@ -48,6 +56,7 @@ class TitleSlotRepairService:
         self,
         model_name: str | None = None,
         temperature: float | None = None,
+        retry_config: ModelRetryConfig | None = None,
     ):
         """初始化服务。
 
@@ -59,6 +68,7 @@ class TitleSlotRepairService:
 
         self.model_name = model_name or get_service_model("title_slot_repair")
         self.temperature = temperature if temperature is not None else get_service_temperature("title_slot_repair")
+        self.retry_config = retry_config or ModelRetryConfig.from_env()
         self.rule_service = RuleKnowledgeService()
 
     def repair_slot(
@@ -84,9 +94,9 @@ class TitleSlotRepairService:
         llm = ChatOpenAI(
             model=self.model_name,
             temperature=self.temperature,
+            timeout=model_request_timeout_seconds(),
+            max_retries=0,
         )
-
-        structured_llm = llm.with_structured_output(SlotRepairResult)
 
         # 构建 Prompt
         prompt = ChatPromptTemplate.from_messages([
@@ -124,10 +134,29 @@ class TitleSlotRepairService:
             "rules": rules_text,
         }
 
-        # 执行修复
-        chain = prompt | structured_llm
-        result = chain.invoke(prompt_input)
-        return SlotRepairResult.model_validate(result)
+        # 执行修复；只在模型结果校验成功后离开重试边界。
+        chains = {}
+
+        def invoke_model(model) -> SlotRepairResult:
+            """说明 invoke_model 的职责。"""
+            chain = chains.get(id(model))
+            if chain is None:
+                chain = prompt | model.with_structured_output(SlotRepairResult)
+                chains[id(model)] = chain
+            return SlotRepairResult.model_validate(chain.invoke(prompt_input))
+
+        fallback_call = build_fallback_model_call(
+            model_factory=ChatOpenAI,
+            primary_model_name=self.model_name,
+            temperature=self.temperature,
+            invoke_model=invoke_model,
+        )
+        return invoke_model_with_fallback(
+            lambda: invoke_model(llm),
+            fallback_call,
+            self.retry_config,
+            operation="title_slot_repair",
+        )
 
     def _extract_slot_keywords(
         self, slot_type: SlotType, plan: NormalizedKeywordPlan

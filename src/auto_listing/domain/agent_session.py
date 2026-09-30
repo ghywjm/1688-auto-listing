@@ -8,7 +8,32 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from pydantic import BaseModel, Field, JsonValue
+import re
+
+from pydantic import BaseModel, Field, JsonValue, field_validator
+
+
+def normalize_sku_colors(value: object) -> list[str]:
+    """规范化用户确认的 SKU 颜色，保留输入顺序并去重。"""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        values = re.split(r"[,，;；\n]+", value)
+    elif isinstance(value, (list, tuple, set)):
+        values = value
+    else:
+        raise ValueError("SKU 颜色必须是字符串数组")
+
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        color = str(raw).strip()
+        key = color.casefold()
+        if not color or key in seen:
+            continue
+        seen.add(key)
+        result.append(color)
+    return result
 
 
 class AgentSessionStatus(StrEnum):
@@ -90,6 +115,11 @@ class ProductContext(BaseModel):
     # 基本信息
     product_name: str | None = None
     product_code: str | None = None
+    sku_colors: list[str] = Field(default_factory=list)
+
+    _normalize_sku_colors = field_validator("sku_colors", mode="before")(
+        normalize_sku_colors
+    )
 
     # 类目意图
     category_intent: str | None = None  # 用户描述的类目
@@ -212,6 +242,11 @@ class ListingExecutionInput(BaseModel):
     # 商品基本信息
     product_name: str
     product_code: str
+    sku_colors: list[str] = Field(default_factory=list)
+
+    _normalize_sku_colors = field_validator("sku_colors", mode="before")(
+        normalize_sku_colors
+    )
 
     # 类目
     category_intent: str

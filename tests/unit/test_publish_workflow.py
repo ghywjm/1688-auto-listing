@@ -7,6 +7,7 @@ import pytest
 
 from auto_listing.app import publish_agent_task
 from auto_listing.domain.agent_session import PublishPolicy
+from auto_listing.domain.customization import CustomizationDraft, CustomizationSelection
 from auto_listing.domain.draft import DraftCategory, ProductDraft
 from auto_listing.domain.errors import (
     AlibabaApiError,
@@ -55,6 +56,79 @@ class AttachCapablePublisher(FakePublisher):
         if self.attach_error is not None:
             raise self.attach_error
         return self.attach_result
+
+
+class CustomDeliveryPublisher(FakePublisher):
+    """记录定制服务绑定和发货服务对齐的发布客户端。"""
+
+    def __init__(self) -> None:
+        """说明 __init__ 的职责。"""
+        super().__init__()
+        self.events: list[tuple[str, object]] = []
+
+    def save_custom_services(
+        self, offer_ids: list[int], value_ids: list[int], source: str = "ISV"
+    ) -> bool:
+        """说明 save_custom_services 的职责。"""
+        self.events.append(("bind", (offer_ids, value_ids, source)))
+        return True
+
+    def align_custom_delivery_service(
+        self,
+        product_id: int,
+        *,
+        category_id: int,
+        scene: str,
+        service_code: str,
+        fallback_description: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        """说明 align_custom_delivery_service 的职责。"""
+        self.events.append(
+            (
+                "align",
+                (
+                    product_id,
+                    category_id,
+                    scene,
+                    service_code,
+                    fallback_description,
+                ),
+            )
+        )
+        return {
+            "changed": True,
+            "before": ["ssbxsfh", "sswtfh"],
+            "after": ["ssbxsfh"],
+        }
+
+
+class EventuallyBoundCustomDeliveryPublisher(CustomDeliveryPublisher):
+    """模拟保存响应异常但商品反查已经绑定成功。"""
+
+    def save_custom_services(
+        self, offer_ids: list[int], value_ids: list[int], source: str = "ISV"
+    ) -> bool:
+        """说明 save_custom_services 的职责。"""
+        self.events.append(("bind", (offer_ids, value_ids, source)))
+        raise AlibabaApiError("None 未知错误")
+
+    def query_custom_services(
+        self,
+        offer_id: int,
+        cate1_id: int,
+        cate2_id: int,
+        cate3_id: int,
+    ) -> dict[str, object]:
+        """说明 query_custom_services 的职责。"""
+        self.events.append(
+            ("verify", (offer_id, cate1_id, cate2_id, cate3_id))
+        )
+        return {
+            "result": {
+                "success": True,
+                "model": {"offerCustomServiceValueIds": [6257640]},
+            }
+        }
 
 
 def _create_ready_workflow(
@@ -519,6 +593,103 @@ def test_publish_attaches_intro_video_when_cached(tmp_path: Path) -> None:
     assert attach_marker["video_id"] == 987654
     assert attach_marker["product_id"] == "123456"
     assert "attached_at" in attach_marker
+
+
+def test_publish_aligns_custom_delivery_after_binding_customization(tmp_path: Path) -> None:
+    """定制服务绑定完成后必须把定制发货阶梯对齐为48小时并保存证据。"""
+    publisher = CustomDeliveryPublisher()
+    workflow, _, drafts, artifacts = _create_ready_workflow(tmp_path, publisher)
+    current = drafts.load("JOB-1")
+    changed = drafts.save(
+        current.model_copy(
+            update={
+                "customization": CustomizationDraft(
+                    enabled=True,
+                    snapshot_id="custom-snapshot",
+                    selections=[
+                        CustomizationSelection(prop_id=1, value_ids=[6257640])
+                    ],
+                )
+            }
+        ),
+        current.revision,
+    )
+    description = {
+        "detailList": [
+            {
+                "id": "0",
+                "title": "图文详情",
+                "content": '<p><img src="https://cbu01.alicdn.com/detail.jpg" /></p>',
+                "isRequired": True,
+            }
+        ]
+    }
+    payload = PublishPayload(
+        cat_id=1,
+        scene="popular",
+        data_body={"formValues": {"description": description}},
+    )
+    artifacts.write_json(
+        "JOB-1", "publish_payload.json", payload.model_dump(mode="json")
+    )
+    manifest = artifacts.read_json("JOB-1", "publish_manifest.json")
+    manifest["draft_revision"] = changed.revision
+    manifest["payload_sha256"] = compute_payload_sha256(payload)
+    artifacts.write_json("JOB-1", "publish_manifest.json", manifest)
+
+    workflow.publish("JOB-1", "PUBLISH-JOB-1")
+
+    assert publisher.events == [
+        ("bind", ([123456], [6257640], "ISV")),
+        ("align", (123456, 1, "popular", "ssbxsfh", description)),
+    ]
+    marker = artifacts.read_json(
+        "JOB-1", "buyer_protection/custom_delivery_alignment.json"
+    )
+    assert marker["status"] == "ALIGNED"
+    assert marker["before"] == ["ssbxsfh", "sswtfh"]
+    assert marker["after"] == ["ssbxsfh"]
+
+
+def test_publish_verifies_customization_when_save_response_is_unknown(tmp_path: Path) -> None:
+    """save 响应异常但 offer 反查已绑定时应记录成功并清除误报错误。"""
+    publisher = EventuallyBoundCustomDeliveryPublisher()
+    workflow, _, drafts, artifacts = _create_ready_workflow(tmp_path, publisher)
+    current = drafts.load("JOB-1")
+    changed = drafts.save(
+        current.model_copy(
+            update={
+                "customization": CustomizationDraft(
+                    enabled=True,
+                    snapshot_id="custom-snapshot",
+                    selections=[
+                        CustomizationSelection(prop_id=1, value_ids=[6257640])
+                    ],
+                )
+            }
+        ),
+        current.revision,
+    )
+    manifest = artifacts.read_json("JOB-1", "publish_manifest.json")
+    manifest["draft_revision"] = changed.revision
+    artifacts.write_json("JOB-1", "publish_manifest.json", manifest)
+    artifacts.write_json(
+        "JOB-1",
+        "schema/final.raw.json",
+        {"global": {"systemParam": {"catIds": "54>127484008>1034419"}}},
+    )
+
+    workflow.publish("JOB-1", "PUBLISH-JOB-1")
+
+    assert publisher.events == [
+        ("bind", ([123456], [6257640], "ISV")),
+        ("verify", (123456, 54, 127484008, 1034419)),
+        ("align", (123456, 1, "popular", "ssbxsfh", None)),
+    ]
+    marker = artifacts.read_json("JOB-1", "customization/bind_result.json")
+    assert marker["status"] == "BOUND"
+    assert marker["evidence_source"] == "custom.query.byCate(offerId)"
+    assert not artifacts.exists("JOB-1", "customization/bind_error.json")
 
 
 def test_publish_succeeds_even_when_attach_raises(tmp_path: Path) -> None:

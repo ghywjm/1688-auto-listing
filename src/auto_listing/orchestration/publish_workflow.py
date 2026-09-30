@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 from datetime import UTC, datetime
 
 from auto_listing.application.ports import (
@@ -36,12 +37,14 @@ class PublishWorkflow:
         draft_reader: DraftReaderRepository,
         artifacts: ArtifactRepository,
         publisher: PublisherGateway,
+        custom_delivery_service_code: str = "ssbxsfh",
     ) -> None:
         """保存任务、产物和可替换的远程发布客户端。"""
         self.task_repository = task_repository
         self.draft_reader = draft_reader
         self.artifacts = artifacts
         self.publisher = publisher
+        self.custom_delivery_service_code = custom_delivery_service_code
 
     def publish(self, job_id: str, confirmation: str) -> dict[str, object]:
         """在确认词精确匹配后提交一次发布，绝不为不确定结果重试。"""
@@ -148,6 +151,7 @@ class PublishWorkflow:
         )
         self._attach_intro_video(job_id, str(item_id))
         self._attach_customization(job_id, str(item_id))
+        self._align_custom_delivery_service(job_id, str(item_id))
         return result
 
     def reconcile(self, job_id: str) -> dict[str, object] | None:
@@ -181,6 +185,7 @@ class PublishWorkflow:
                         )
                         self._attach_intro_video(job_id, str(item_id))
                         self._attach_customization(job_id, str(item_id))
+                        self._align_custom_delivery_service(job_id, str(item_id))
                         return result
         message = "服务重启后无法确认已开始的发布请求结果"
         self._record_unknown(
@@ -373,12 +378,148 @@ class PublishWorkflow:
             if isinstance(marker, dict) and marker.get("product_id") == item_id and marker.get("value_ids") == customization.value_ids:
                 return
         self.artifacts.write_json(job_id, "customization/bind_intent.json", {"product_id": item_id, "value_ids": customization.value_ids, "status": "SUBMISSION_STARTED"})
+        bind_error: str | None = None
         try:
             success = self.publisher.save_custom_services([int(item_id)], customization.value_ids)
         except Exception as exc:
-            self.artifacts.write_json(job_id, "customization/bind_error.json", {"product_id": item_id, "value_ids": customization.value_ids, "error": str(exc), "failed_at": datetime.now(UTC).isoformat()})
-            return
+            success = False
+            bind_error = str(exc)
         if not success:
-            self.artifacts.write_json(job_id, "customization/bind_error.json", {"product_id": item_id, "value_ids": customization.value_ids, "error": "1688 返回绑定失败", "failed_at": datetime.now(UTC).isoformat()})
+            try:
+                success = self._customization_is_bound(
+                    job_id,
+                    item_id,
+                    customization.value_ids,
+                )
+            except Exception as exc:
+                verification_error = str(exc)
+                bind_error = (
+                    f"{bind_error}; 反查失败：{verification_error}"
+                    if bind_error
+                    else f"反查失败：{verification_error}"
+                )
+        if not success:
+            self.artifacts.write_json(job_id, "customization/bind_error.json", {"product_id": item_id, "value_ids": customization.value_ids, "error": bind_error or "1688 返回绑定失败", "failed_at": datetime.now(UTC).isoformat()})
             return
-        self.artifacts.write_json(job_id, marker_path, {"product_id": item_id, "value_ids": customization.value_ids, "status": "BOUND", "bound_at": datetime.now(UTC).isoformat()})
+        self.artifacts.delete(job_id, "customization/bind_error.json")
+        self.artifacts.write_json(job_id, marker_path, {"product_id": item_id, "value_ids": customization.value_ids, "status": "BOUND", "evidence_source": "custom.query.byCate(offerId)" if bind_error else "custom.offerV.save", "bound_at": datetime.now(UTC).isoformat()})
+
+    def _customization_is_bound(
+        self,
+        job_id: str,
+        item_id: str,
+        expected_value_ids: list[int],
+    ) -> bool:
+        """通过商品定制查询确认 save 接口的未知响应是否实际生效。"""
+        query = getattr(self.publisher, "query_custom_services", None)
+        if not callable(query):
+            return False
+        category_ids: list[int] = []
+        for path in (
+            "schema/final.raw.json",
+            "schema/preflight.raw.json",
+            "schema/base.raw.json",
+            "schema.raw.json",
+        ):
+            if not self.artifacts.exists(job_id, path):
+                continue
+            raw = self.artifacts.read_json(job_id, path)
+            global_data = raw.get("global") if isinstance(raw, Mapping) else None
+            system_param = (
+                global_data.get("systemParam")
+                if isinstance(global_data, Mapping)
+                else None
+            )
+            raw_ids = system_param.get("catIds") if isinstance(system_param, Mapping) else None
+            if isinstance(raw_ids, str):
+                try:
+                    category_ids = [int(value) for value in raw_ids.split(">")]
+                except ValueError:
+                    category_ids = []
+            if len(category_ids) >= 3:
+                break
+        if len(category_ids) < 3:
+            return False
+        response = query(
+            int(item_id),
+            category_ids[-3],
+            category_ids[-2],
+            category_ids[-1],
+        )
+        result = response.get("result") if isinstance(response, Mapping) else None
+        model = result.get("model") if isinstance(result, Mapping) else None
+        if not isinstance(model, Mapping):
+            model = response.get("model") if isinstance(response, Mapping) else None
+        bound_ids = model.get("offerCustomServiceValueIds") if isinstance(model, Mapping) else None
+        if not isinstance(bound_ids, list):
+            return False
+        normalized_bound_ids = {int(value) for value in bound_ids}
+        return set(expected_value_ids).issubset(normalized_bound_ids)
+
+    def _align_custom_delivery_service(self, job_id: str, item_id: str) -> None:
+        """定制绑定后，把定制订单交期对齐到配置的现货发货服务。"""
+        draft = self.draft_reader.load(job_id)
+        customization = draft.customization
+        if customization is None or not customization.enabled:
+            return
+        marker_path = "buyer_protection/custom_delivery_alignment.json"
+        if self.artifacts.exists(job_id, marker_path):
+            marker = self.artifacts.read_json(job_id, marker_path)
+            if (
+                isinstance(marker, dict)
+                and marker.get("product_id") == item_id
+                and marker.get("service_code") == self.custom_delivery_service_code
+                and marker.get("status") == "ALIGNED"
+            ):
+                return
+        try:
+            fallback_description: Mapping[str, object] | None = None
+            payload_artifact = self.artifacts.read_json(job_id, "publish_payload.json")
+            data_body = (
+                payload_artifact.get("data_body")
+                if isinstance(payload_artifact, Mapping)
+                else None
+            )
+            form_values = (
+                data_body.get("formValues") if isinstance(data_body, Mapping) else None
+            )
+            description = (
+                form_values.get("description")
+                if isinstance(form_values, Mapping)
+                else None
+            )
+            if isinstance(description, Mapping):
+                fallback_description = description
+            result = self.publisher.align_custom_delivery_service(
+                int(item_id),
+                category_id=draft.category.category_id,
+                scene=draft.category.scene,
+                service_code=self.custom_delivery_service_code,
+                fallback_description=fallback_description,
+            )
+        except Exception as exc:
+            self.artifacts.write_json(
+                job_id,
+                "buyer_protection/custom_delivery_alignment_error.json",
+                {
+                    "product_id": item_id,
+                    "service_code": self.custom_delivery_service_code,
+                    "error": str(exc),
+                    "failed_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            return
+        self.artifacts.write_json(
+            job_id,
+            marker_path,
+            {
+                "product_id": item_id,
+                "service_code": self.custom_delivery_service_code,
+                "status": "ALIGNED",
+                "changed": bool(result.get("changed")),
+                "before": result.get("before"),
+                "after": result.get("after"),
+                "description_restored": bool(result.get("description_restored")),
+                "aligned_at": datetime.now(UTC).isoformat(),
+            },
+        )

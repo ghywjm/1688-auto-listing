@@ -501,6 +501,56 @@ def test_submit_and_refresh_images_persists_groups(tmp_path: Path) -> None:
     assert groups["sku_images"] == ["https://example.com/sku.jpg"]
 
 
+def test_completed_image_run_without_groups_is_business_failure(tmp_path: Path) -> None:
+    """Coze 远端完成但输出为空时，必须落为可审计的业务失败。"""
+    workflow, _, coze = _workflow(tmp_path)
+    workflow.submit_images("JOB-1", _image_input())
+    coze.result = RemoteRunResult(
+        remote_id="exec-1",
+        status=RemoteRunStatus.COMPLETED,
+        raw_response={"execute_status": "Success", "output": {}},
+    )
+
+    result = workflow.refresh_images("JOB-1")
+
+    assert result.status is RemoteRunStatus.FAILED
+    assert result.retryable is True
+    assert result.error_message == "image_urls 必须是字符串数组"
+    assert not workflow.artifact_store.exists("JOB-1", "images/groups.json")
+    saved = workflow.artifact_store.read_json("JOB-1", "images/status.json")
+    assert saved["status"] == "FAILED"
+    assert saved["retryable"] is True
+
+
+def test_retry_images_creates_new_execution_from_locked_upload(tmp_path: Path) -> None:
+    """图片业务失败重试只复用已上传参数，并创建下一次远端执行。"""
+    workflow, _, coze = _workflow(tmp_path)
+    workflow.submit_images("JOB-1", _image_input())
+    coze.result = RemoteRunResult(
+        remote_id="exec-1",
+        status=RemoteRunStatus.COMPLETED,
+        raw_response={"execute_status": "Success", "output": {}},
+    )
+    failed = workflow.refresh_images("JOB-1")
+
+    coze.result = RemoteRunResult(
+        remote_id="exec-2",
+        status=RemoteRunStatus.QUEUED,
+        raw_response={"execute_id": "exec-2", "status": "queued"},
+    )
+    retried = workflow.retry_images("JOB-1", failed)
+
+    assert retried.remote_id == "exec-2"
+    assert len(coze.upload_calls) == 1
+    assert len(coze.submit_calls) == 2
+    uploaded = workflow.artifact_store.read_json("JOB-1", "images/uploaded_parameters.json")
+    assert coze.submit_calls[1][1] == uploaded
+    assert workflow.artifact_store.exists("JOB-1", "images/history/attempt-01.json")
+    ledger = workflow.artifact_store.read_json("JOB-1", "images/execution_attempts.v1.json")
+    assert len(ledger["attempts"]) == 2
+    assert ledger["attempts"][-1]["remote_id"] == "exec-2"
+
+
 def test_deferred_image_retry_reuses_submission_before_reading_source(
     tmp_path: Path,
 ) -> None:

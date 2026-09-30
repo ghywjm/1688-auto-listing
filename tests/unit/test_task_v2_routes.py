@@ -1,6 +1,6 @@
 """验证新流水线 v2 任务与清理 API。"""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +18,9 @@ from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.draft_store import DraftStore
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 from auto_listing.domain.task import TaskState
+from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
+from auto_listing.domain.agent_session import AgentSession, AgentSessionStatus, ProductContext
+from auto_listing.storage.sqlite_agent_session_repository import SQLiteAgentSessionRepository
 from auto_listing.web.server import create_app
 from tests.unit.test_attribute_pipeline_service import (
     FakeAttributeGateway,
@@ -99,6 +102,67 @@ class FakePublishWorkflow:
     def publish(self, task_id: str, confirmation: str) -> dict[str, object]:
         """返回可断言的任务与确认词。"""
         return {"task_id": task_id, "confirmation": confirmation, "item_id": "123"}
+
+
+def test_task_detail_uses_code_capability_results_for_workflow_status(tmp_path: Path):
+    """任务详情必须把 Agent Run 的标题和属性结果同步给前端工作流状态。"""
+    task_repo = SQLiteTaskRepository(tmp_path / "tasks.db")
+    task_repo.create("TASK-CODE-STATUS", auto_publish=False)
+    session_repo = SQLiteAgentSessionRepository(tmp_path / "sessions.db")
+    session_repo.save(AgentSession(
+        session_id="SESSION-CODE-STATUS",
+        status=AgentSessionStatus.WAITING_FOR_USER,
+        active_task_id="TASK-CODE-STATUS",
+        product_context=ProductContext(product_name="商品"),
+    ))
+    session_repo.save_agent_run(AgentRun(
+        run_id="RUN-CODE-STATUS",
+        session_id="SESSION-CODE-STATUS",
+        status=AgentRunStatus.WAITING_USER,
+        started_at=datetime.now(UTC),
+        result={
+            "title_result": {"execution_status": "COMPLETED", "publishable": True},
+            "attribute_result": {"execution_status": "COMPLETED", "publishable": True},
+        },
+    ))
+
+    class Scheduler:
+        """说明 Scheduler 的职责。"""
+        def __init__(self, repository):
+            """说明 __init__ 的职责。"""
+            self.session_repo = repository
+
+    client = TestClient(create_app(
+        task_repository=task_repo,
+        agent_session_repository=session_repo,
+        agent_run_scheduler=Scheduler(session_repo),
+        settings=SimpleNamespace(resolved_output_dir=tmp_path / "output"),
+    ))
+
+    response = client.get("/api/v2/tasks/TASK-CODE-STATUS")
+
+    assert response.status_code == 200
+    workflows = response.json()["workflows"]
+    assert workflows["title"]["status"] == "COMPLETED"
+    assert workflows["attributes"]["status"] == "COMPLETED"
+    assert response.json()["session_id"] == "SESSION-CODE-STATUS"
+    assert response.json()["run_id"] == "RUN-CODE-STATUS"
+
+    list_item = client.get("/api/v2/tasks").json()["items"][0]
+    assert list_item["session_id"] == "SESSION-CODE-STATUS"
+    assert list_item["run_id"] == "RUN-CODE-STATUS"
+    assert response.json()["session_id"] == "SESSION-CODE-STATUS"
+    assert response.json()["run_id"] == "RUN-CODE-STATUS"
+
+    list_item = client.get("/api/v2/tasks").json()["items"][0]
+    assert list_item["session_id"] == "SESSION-CODE-STATUS"
+    assert list_item["run_id"] == "RUN-CODE-STATUS"
+    assert response.json()["session_id"] == "SESSION-CODE-STATUS"
+    assert response.json()["run_id"] == "RUN-CODE-STATUS"
+
+    list_item = client.get("/api/v2/tasks").json()["items"][0]
+    assert list_item["session_id"] == "SESSION-CODE-STATUS"
+    assert list_item["run_id"] == "RUN-CODE-STATUS"
 
 
 class FakeDraftVideoWorkflow:

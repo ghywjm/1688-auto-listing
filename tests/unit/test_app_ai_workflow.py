@@ -304,3 +304,36 @@ def test_agent_draft_reader_reuses_ready_for_publish_draft() -> None:
 
     assert result is expected
     assert calls == {"load": 1, "assemble": 0}
+
+
+def test_agent_draft_reader_reuses_draft_while_assets_are_preparing() -> None:
+    """视频或图片准备失败后恢复时必须复用已锁定草稿。"""
+    from types import SimpleNamespace
+
+    expected = object()
+    calls = {"load": 0, "assemble": 0}
+
+    class Tasks:
+        """说明 Tasks 的职责。"""
+        def load(self, task_id):
+            """说明 load 的职责。"""
+            return SimpleNamespace(state=TaskState.ASSET_PREPARING)
+
+    class Drafts:
+        """说明 Drafts 的职责。"""
+        def load(self, task_id):
+            """说明 load 的职责。"""
+            calls["load"] += 1
+            return expected
+
+    class Assembly:
+        """说明 Assembly 的职责。"""
+        def assemble(self, task_id):
+            """说明 assemble 的职责。"""
+            calls["assemble"] += 1
+            return object()
+
+    result = load_or_assemble_draft(Tasks(), Drafts(), Assembly(), "TASK-1")
+
+    assert result is expected
+    assert calls == {"load": 1, "assemble": 0}

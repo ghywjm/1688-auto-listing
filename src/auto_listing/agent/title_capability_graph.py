@@ -837,7 +837,11 @@ def identify_issues_node(state: TitleGraphState) -> dict:
                 "failure_reasons": list(dict.fromkeys(failure_reasons)),
             })
         else:
-            locked_by_index[index] = candidate.model_dump(mode="json")
+            locked_candidate = candidate.model_dump(mode="json")
+            locked_candidate["semantic_score"] = int(
+                semantic_check.get("semantic_score", 0)
+            )
+            locked_by_index[index] = locked_candidate
             locked_titles.add(candidate.title)
 
     for index in range(1, target_count + 1):
@@ -866,6 +870,17 @@ def identify_issues_node(state: TitleGraphState) -> dict:
     }
 
 
+def _rank_locked_candidates(candidates: list[dict]) -> list[dict]:
+    """按语义评分降序排列；同分和历史无评分数据按候选编号稳定排序。"""
+    return sorted(
+        candidates,
+        key=lambda item: (
+            -int(item.get("semantic_score") or 0),
+            int(item.get("candidate_index") or 0),
+        ),
+    )
+
+
 def repair_slots_node(state: TitleGraphState) -> dict:
     """推进一个生成轮次；最后一轮降级为只要求一条合格标题。"""
     next_iteration = state.get("iteration", 0) + 1
@@ -877,7 +892,7 @@ def repair_slots_node(state: TitleGraphState) -> dict:
 
     if fallback_mode:
         if locked:
-            selected = dict(locked[0])
+            selected = dict(_rank_locked_candidates(locked)[0])
             selected["candidate_index"] = 1
             locked = [selected]
             failed_slots = []
@@ -936,10 +951,15 @@ def decide_continue_repair(state: TitleGraphState) -> str:
 def finalize_node(state: TitleGraphState) -> dict:
     """最终评估结果并持久化。"""
     candidates = state.get("seen_titles") or state.get("candidates", [])
+    ranked_locked = _rank_locked_candidates([
+        item
+        for item in state.get("locked_valid_candidates", [])
+        if isinstance(item, dict)
+    ])
     approved = [
         item.get("title", "")
-        for item in state.get("locked_valid_candidates", [])
-        if isinstance(item, dict) and item.get("title")
+        for item in ranked_locked
+        if item.get("title")
     ]
     error = state.get("error")
     repair_round = state.get("repair_round", 0)
@@ -984,6 +1004,8 @@ async def run_title_capability(
     image_urls: list[str],
     product_info: str,
     max_iterations: int = 4,
+    *,
+    retry_failed: bool = False,
 ) -> TitleCapabilityResult:
     """运行标题生成能力（Phase 2 完整流程）。
 
@@ -1049,7 +1071,26 @@ async def run_title_capability(
         session.session_id,
     ) as (app, checkpoint_runtime_config):
         snapshot = await app.aget_state(checkpoint_runtime_config)
-        if snapshot.next:
+        if retry_failed and snapshot.values:
+            pending_nodes = set(snapshot.next)
+            image_search_raw = snapshot.values.get("image_search_raw") or {}
+            stale_image_search_failure = (
+                "parse_image_search_result" in pending_nodes
+                and (
+                    image_search_raw.get("success") is False
+                    or image_search_raw.get("collection_success") is False
+                )
+            )
+            if pending_nodes and not stale_image_search_failure:
+                final_state = await app.ainvoke(None, config=checkpoint_runtime_config)
+            else:
+                await app.aupdate_state(
+                    checkpoint_runtime_config,
+                    initial_state,
+                    as_node=START,
+                )
+                final_state = await app.ainvoke(None, config=checkpoint_runtime_config)
+        elif snapshot.next:
             final_state = await app.ainvoke(None, config=checkpoint_runtime_config)
         elif snapshot.values and snapshot.values.get("result") is not None:
             final_state = snapshot.values

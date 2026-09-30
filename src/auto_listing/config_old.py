@@ -88,6 +88,7 @@ class Settings(BaseSettings):
     task_published_retention_days: int = Field(default=30, ge=1, le=3650)
     task_rejected_retention_days: int = Field(default=14, ge=1, le=3650)
     workflow_poll_interval_seconds: float = Field(default=10.0, ge=2.0, le=300.0)
+    token_auto_refresh_enabled: bool = False
     peer_attribute_base_url: str = Field(
         default="", validation_alias=AliasChoices("PEER_ATTRIBUTE_BASE_URL", "AUTO_LISTING_PEER_ATTRIBUTE_BASE_URL")
     )
@@ -99,6 +100,91 @@ class Settings(BaseSettings):
     attribute_relevance_model: str = Field(default="", validation_alias=AliasChoices("ATTRIBUTE_RELEVANCE_MODEL"))
     attribute_model_api_key: SecretStr | None = Field(default=None, validation_alias=AliasChoices("OPENAI_API_KEY"))
     attribute_model_base_url: str | None = Field(default=None, validation_alias=AliasChoices("OPENAI_BASE_URL"))
+    keyword_parser_model: str = Field(
+        default="qwen3.6-flash",
+        validation_alias=AliasChoices("KEYWORD_PARSER_MODEL"),
+    )
+    keyword_parser_temperature: float = Field(
+        default=0.3,
+        validation_alias=AliasChoices("KEYWORD_PARSER_TEMPERATURE"),
+    )
+    keyword_planner_model: str = Field(
+        default="deepseek-v3.2",
+        validation_alias=AliasChoices("KEYWORD_PLANNER_MODEL"),
+    )
+    keyword_planner_temperature: float = Field(
+        default=0.3,
+        validation_alias=AliasChoices("KEYWORD_PLANNER_TEMPERATURE"),
+    )
+    title_generator_model: str = Field(
+        default="qwen3.6-plus",
+        validation_alias=AliasChoices("TITLE_GENERATOR_MODEL"),
+    )
+    title_generator_temperature: float = Field(
+        default=0.7,
+        validation_alias=AliasChoices("TITLE_GENERATOR_TEMPERATURE"),
+    )
+    title_semantic_reviewer_model: str = Field(
+        default="qwen3.6-plus-2026-04-02",
+        validation_alias=AliasChoices("TITLE_SEMANTIC_REVIEWER_MODEL"),
+    )
+    title_semantic_reviewer_temperature: float = Field(
+        default=0.3,
+        validation_alias=AliasChoices("TITLE_SEMANTIC_REVIEWER_TEMPERATURE"),
+    )
+    title_slot_repair_model: str = Field(
+        default="qwen3.6-plus",
+        validation_alias=AliasChoices("TITLE_SLOT_REPAIR_MODEL"),
+    )
+    title_slot_repair_temperature: float = Field(
+        default=0.5,
+        validation_alias=AliasChoices("TITLE_SLOT_REPAIR_TEMPERATURE"),
+    )
+    image_keyword_filter_model: str = Field(
+        default="qwen3.6-plus",
+        validation_alias=AliasChoices("IMAGE_KEYWORD_FILTER_MODEL"),
+    )
+    image_keyword_filter_temperature: float = Field(
+        default=0.3,
+        validation_alias=AliasChoices("IMAGE_KEYWORD_FILTER_TEMPERATURE"),
+    )
+    model_request_timeout_seconds: float = Field(
+        default=360,
+        gt=0,
+        validation_alias=AliasChoices("MODEL_REQUEST_TIMEOUT_SECONDS"),
+    )
+    model_retry_max_attempts: int = Field(
+        default=3,
+        ge=1,
+        validation_alias=AliasChoices("MODEL_RETRY_MAX_ATTEMPTS"),
+    )
+    model_retry_initial_delay_seconds: float = Field(
+        default=0.5,
+        ge=0,
+        validation_alias=AliasChoices("MODEL_RETRY_INITIAL_DELAY_SECONDS"),
+    )
+    model_retry_max_delay_seconds: float = Field(
+        default=8,
+        ge=0,
+        validation_alias=AliasChoices("MODEL_RETRY_MAX_DELAY_SECONDS"),
+    )
+    model_retry_backoff_multiplier: float = Field(
+        default=2,
+        ge=1,
+        validation_alias=AliasChoices("MODEL_RETRY_BACKOFF_MULTIPLIER"),
+    )
+    model_fallback_base_url: str = Field(
+        default="https://gpt.wlc-fyj.asia/v1",
+        validation_alias=AliasChoices("MODEL_FALLBACK_BASE_URL"),
+    )
+    model_fallback_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("MODEL_FALLBACK_API_KEY"),
+    )
+    model_fallback_model: str = Field(
+        default="",
+        validation_alias=AliasChoices("MODEL_FALLBACK_MODEL"),
+    )
     attribute_workflow_url: str = ""
     attribute_workflow_api_key: SecretStr | None = Field(
         default=None,

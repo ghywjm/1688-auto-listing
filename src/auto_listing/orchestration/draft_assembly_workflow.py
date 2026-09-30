@@ -145,6 +145,7 @@ class DraftAssemblyWorkflow:
             TaskState.CONTEXT_READY,
             TaskState.WORKFLOWS_RUNNING,
             TaskState.RESULTS_READY,
+            TaskState.PUBLISH_REJECTED,
         }:
             raise InvalidStateTransitionError(f"任务处于 {task.state.value}，不能组装 V2 商品草稿")
         if task.state is TaskState.CREATED:

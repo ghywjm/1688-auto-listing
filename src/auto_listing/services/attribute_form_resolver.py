@@ -26,11 +26,23 @@ def options(rules):
     return [o for o in rules.get("dataSource", []) if isinstance(o, dict) and "value" in o and writable(o) and o.get("selectable", True) is not False]
 
 
-def match_entry(entries, prop):
-    for identity in (prop.name, str(prop.property_id)):
+def match_entry(entries, prop, policy=None):
+    aliases = field_aliases(prop, policy or {})
+    for identity in (*aliases, str(prop.property_id)):
         if identity in entries:
             return entries[identity]
-    return next((v for k, v in entries.items() if canonical(v.get("label", k)) == canonical(prop.label)), {})
+    alias_keys = {canonical(alias) for alias in aliases}
+    return next((v for k, v in entries.items() if canonical(v.get("label", k)) in alias_keys), {})
+
+
+def field_aliases(prop, policy):
+    """返回 Schema 字段及其同行字段别名，保持官方字段名优先。"""
+    aliases = [prop.name, prop.label]
+    configured = (policy.get("attribute_aliases", {}) if isinstance(policy, dict) else {}).get(prop.label, [])
+    for alias in configured:
+        if alias not in aliases:
+            aliases.append(alias)
+    return tuple(alias for alias in aliases if alias)
 
 
 def legal_values(prop, texts, *, sale=False, limit=None, official_only=False):
@@ -138,10 +150,11 @@ class AttributeFormResolver:
         schema = parse_schema(raw_schema, category_id=category_id, scene=scene)
         form = build_attribute_draft(schema)
         for prop in schema.item_properties:
-            entry = match_entry(self.policy["cat_prop_values"], prop)
+            entry = match_entry(self.policy["cat_prop_values"], prop, self.policy)
             fixed = [entry["value_text"]] if entry.get("value_text") else []
             source = self._item_facts(prop, facts)
-            peers = [c.value_text for c in candidates if canonical(c.property_name) in {canonical(prop.name), canonical(prop.label)}]
+            aliases = {canonical(alias) for alias in field_aliases(prop, self.policy)}
+            peers = [c.value_text for c in candidates if canonical(c.property_name) in aliases]
             if prop.label in {"上市年份/季节", "上市年份季节"}:
                 accepted = legal_values(prop, self._latest_season(prop), official_only=True)
             elif entry.get("priority") == "fixed_first" and fixed:
@@ -149,7 +162,7 @@ class AttributeFormResolver:
             elif prop.label in self.policy["dynamic_field_rules"]["主要销售地区"]["aliases"]:
                 accepted = legal_values(prop, [o["text"] for o in options(prop.rules)], official_only=True)
             elif prop.label in {"主要下游平台", "下游平台", "主要销售平台"}:
-                full = [c for c in (all_candidates if all_candidates is not None else candidates) if canonical(c.property_name) == canonical(prop.label)]
+                full = [c for c in (all_candidates if all_candidates is not None else candidates) if canonical(c.property_name) in aliases]
                 full.sort(key=lambda c: (-c.occurrence_count, c.value_text))
                 accepted = []
                 for pair in legal_values(prop, [c.value_text for c in full], official_only=True):
@@ -161,7 +174,8 @@ class AttributeFormResolver:
             elif prop.property_id == 446 or prop.label in {"尺寸", "商品尺寸", "单品尺寸", "长宽高"}:
                 accepted = []
             else:
-                accepted = legal_values(prop, peers, limit=2 if prop.label == "功能" else 1)
+                peer_limit = None if prop.label == "风格" else (2 if prop.label == "功能" else 1)
+                accepted = legal_values(prop, peers, limit=peer_limit)
             form["cat_prop"][prop.name].update(
                 text=",".join(p["text"] for p in accepted),
                 value=([p["value"] for p in accepted] if is_multi(prop) else accepted[0]["value"]) if accepted else None,
@@ -171,7 +185,7 @@ class AttributeFormResolver:
             texts = [sku_text(s, prop) for s in facts.skus] if facts else []
             texts = [t for t in texts if t]
             if not texts:
-                entry = match_entry(self.policy["sale_prop_values"], prop)
+                entry = match_entry(self.policy["sale_prop_values"], prop, self.policy)
                 texts = [entry["value_text"]] if entry.get("value_text") else []
             form["sale_prop"][prop.name].update(values=legal_values(prop, texts, sale=True), ui_type=prop.ui_type,
                                                readonly=not writable(prop.rules), max_items=prop.max_items or 0)
@@ -231,7 +245,7 @@ class AttributeFormResolver:
                 values = form["sale_prop"][prop.name]["values"]
                 requested = sku_text(sku, prop)
                 if not requested:
-                    fallback = match_entry(self.policy["sale_prop_values"], prop)
+                    fallback = match_entry(self.policy["sale_prop_values"], prop, self.policy)
                     requested = fallback.get("value_text", "")
                 accepted = next((v for v in values if canonical(v["text"]) == canonical(requested)), None)
                 if accepted:

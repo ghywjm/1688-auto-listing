@@ -179,6 +179,37 @@ const API = {
     );
   },
 
+  getAgentCapabilities(sessionId, { runId = '', signal } = {}) {
+    const query = queryString({ run_id: runId });
+    return apiRequest(
+      'GET',
+      `/api/v2/agent/sessions/${encodeURIComponent(sessionId)}/capabilities${query}`,
+      { signal },
+    );
+  },
+
+  refreshAgentCapability(sessionId, capability) {
+    return apiRequest(
+      'POST',
+      `/api/v2/agent/sessions/${encodeURIComponent(sessionId)}/capabilities/${encodeURIComponent(capability)}/refresh`,
+    );
+  },
+
+  resumeAgentCapability(sessionId, capability, body = {}) {
+    return apiRequest(
+      'POST',
+      `/api/v2/agent/sessions/${encodeURIComponent(sessionId)}/capabilities/${encodeURIComponent(capability)}/resume`,
+      { body },
+    );
+  },
+
+  retryAgentCapability(sessionId, capability) {
+    return apiRequest(
+      'POST',
+      `/api/v2/agent/sessions/${encodeURIComponent(sessionId)}/capabilities/${encodeURIComponent(capability)}/retry`,
+    );
+  },
+
   resolveAgentInteraction(sessionId, interactionId, body) {
     return apiRequest(
       'POST',
@@ -429,6 +460,18 @@ const API = {
     return apiRequest('POST', `/api/v2/tasks/${taskId}/workflows/attributes/submit-from-directory`, {
       body: { input_ref: inputRef, product_code: productCode },
     });
+  },
+
+  // 旧任务详情页兼容接口；新的 Agent 工作台使用能力级 API。
+  refreshWorkflow(taskId, branch) {
+    const paths = {
+      title: `/api/jobs/${encodeURIComponent(taskId)}/workflows/title/refresh`,
+      images: `/api/jobs/${encodeURIComponent(taskId)}/workflows/images/refresh`,
+      attributes: `/api/v2/tasks/${encodeURIComponent(taskId)}/workflows/attributes/refresh`,
+    };
+    const path = paths[branch];
+    if (!path) throw new Error(`不支持刷新工作流：${branch}`);
+    return apiRequest('POST', path);
   },
 
   // 一键提交三路工作流（旧接口保留）

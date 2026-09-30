@@ -669,20 +669,19 @@ function createTaskDetailApp() {
         <main class="main-area execution-workspace-page">
           <div class="container execution-workspace-container">
             <!-- 顶部面包屑和操作 -->
-            <header class="execution-command-header">
+            <header class="execution-command-header" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px">
               <div>
-                <div class="page-kicker">WORKSPACE / EXECUTION</div>
-                <div class="breadcrumb execution-breadcrumb">
+                <div class="breadcrumb">
                   <a href="#/tasks" @click.prevent="goToTasks">任务列表</a> / 任务详情
                 </div>
-                <div class="execution-title-line">
+                <div style="display:flex;align-items:center;gap:12px">
                   <div class="page-title mono">{{ taskId }}</div>
                   <el-tag v-if="task" :type="STATE_META[task.state].type" effect="light">
                     {{ STATE_META[task.state].label }}
                   </el-tag>
                 </div>
               </div>
-              <div class="execution-command-actions">
+              <div style="display:flex;gap:10px">
                 <el-button v-if="task?.draft && !task.draft.confirmed && task.state === 'RESULTS_READY' && !partialEditing"
                            @click="startPartialEdit">
                   编辑部分草稿
@@ -719,17 +718,25 @@ function createTaskDetailApp() {
             </header>
 
             <!-- 错误提示 -->
-            <div v-if="error" class="service-state execution-service-error" role="alert">
-              <span class="service-state-icon"><el-icon><Warning /></el-icon></span>
-              <div><strong>{{ task ? '刷新任务失败，正在保留最后一次数据' : '任务服务暂不可用' }}</strong><p>{{ error }}</p></div>
-              <el-button class="touch-target" @click="refresh"><el-icon><Refresh /></el-icon>重新连接</el-button>
-            </div>
+            <div v-if="error" class="service-state execution-service-error" role="alert"><strong>任务服务暂不可用</strong><p>{{ error }}</p><el-button @click="refresh">重新连接</el-button></div>
 
             <!-- 加载中 -->
             <div v-if="loading && !task" v-loading="true" style="min-height:400px"></div>
 
             <!-- 任务详情 -->
             <template v-if="task">
+              <section class="run-flow-shell" aria-label="执行工作流">
+                <div class="run-flow-canvas">
+                  <div class="run-flow-node run-input"><span>01</span><small>Completed / input</small><strong>商品输入</strong><em>主图 · 名称 · 类目</em></div>
+                  <div class="run-flow-node run-title"><span>02</span><small>Title capability</small><strong>标题生成</strong><em>{{ task.workflows?.title?.status || 'READY' }}</em></div>
+                  <div class="run-flow-node run-attribute"><span>03</span><small>Attribute capability</small><strong>属性填写</strong><em>{{ task.workflows?.attributes?.status || 'READY' }}</em></div>
+                  <div class="run-flow-node run-images"><span>04</span><small>Image capability</small><strong>图片处理</strong><em>{{ task.workflows?.images?.status || 'READY' }}</em></div>
+                  <div class="run-flow-node run-join"><span>05</span><small>Prepare / draft</small><strong>草稿组装</strong><em>{{ task.state === 'RESULTS_READY' ? 'READY' : task.state }}</em></div>
+                  <div class="run-flow-node run-release"><span>06</span><small>Release / gate</small><strong>核验与发布</strong><em>{{ task.auto_publish ? 'AUTO' : 'CONFIRM' }}</em></div>
+                  <svg class="run-flow-lines" viewBox="0 0 1000 360" preserveAspectRatio="none" aria-hidden="true"><path d="M165 180 C230 180,240 80,315 80"/><path d="M165 180 C230 180,240 180,315 180"/><path d="M165 180 C230 180,240 280,315 280"/><path d="M485 80 C555 80,570 180,650 180"/><path d="M485 180 C555 180,570 180,650 180"/><path d="M485 280 C555 280,570 180,650 180"/><path d="M815 180 C855 180,865 180,900 180"/></svg>
+                </div>
+                <aside class="run-flow-inspector"><span>ACTIVE / WORKFLOW</span><h2>三路能力执行</h2><p>标题、属性和图片分别执行，单个节点失败时只恢复当前分支。</p><div><b>Session</b><strong class="mono">{{ sessionId || '—' }}</strong></div><div><b>Run</b><strong class="mono">{{ runId || '—' }}</strong></div><div><b>当前状态</b><strong>{{ STATE_META[task.state]?.label || task.state }}</strong></div></aside>
+              </section>
               <el-alert v-if="task.last_error" type="error" :closable="false"
                         :title="task.last_error" style="margin-bottom:16px" />
               <el-alert v-if="task.state === 'PUBLISH_UNKNOWN'" type="warning" :closable="false"

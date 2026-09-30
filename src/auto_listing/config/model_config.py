@@ -4,7 +4,22 @@
 """
 
 import os
+from dataclasses import dataclass
 from functools import lru_cache
+
+
+@dataclass(frozen=True)
+class ModelFallbackConfig:
+    """OpenAI 兼容备用模型 Provider 配置。"""
+
+    base_url: str
+    api_key: str
+    model: str
+
+    @property
+    def enabled(self) -> bool:
+        """只有地址和 Key 都存在时才允许执行外部切换。"""
+        return bool(self.base_url and self.api_key)
 
 
 @lru_cache(maxsize=1)
@@ -89,3 +104,15 @@ def get_openai_api_key() -> str:
 def get_openai_base_url() -> str | None:
     """获取 OpenAI Base URL。"""
     return os.getenv("OPENAI_BASE_URL")
+
+
+def get_model_fallback_config() -> ModelFallbackConfig:
+    """读取备用中转站；模型名留空时由调用节点沿用主模型名。"""
+    return ModelFallbackConfig(
+        base_url=os.getenv(
+            "MODEL_FALLBACK_BASE_URL",
+            "https://gpt.wlc-fyj.asia/v1",
+        ).strip().rstrip("/"),
+        api_key=os.getenv("MODEL_FALLBACK_API_KEY", "").strip(),
+        model=os.getenv("MODEL_FALLBACK_MODEL", "").strip(),
+    )

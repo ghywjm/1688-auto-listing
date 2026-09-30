@@ -855,7 +855,7 @@ async def test_main_graph_resumes_three_pending_branches_from_checkpoint(tmp_pat
     """外部三路完成后应从 checkpoint 恢复分支，不重跑已完成前置节点。"""
     import auto_listing.agent.listing_agent_graph as graph_module
 
-    ready = False
+    ready = {"title": False, "attributes": False, "images": False}
     interpret_calls = 0
     branch_calls = {"title": 0, "attributes": 0, "images": 0}
     original_interpret = graph_module.interpret_goal_node
@@ -869,7 +869,7 @@ async def test_main_graph_resumes_three_pending_branches_from_checkpoint(tmp_pat
 
     def title_reader(_state):
         branch_calls["title"] += 1
-        if not ready:
+        if not ready["title"]:
             return TitleCapabilityResult(
                 execution_status=ExecutionStatus.WAITING_EXTERNAL,
                 business_status=BusinessStatus.NOT_APPLICABLE,
@@ -887,7 +887,7 @@ async def test_main_graph_resumes_three_pending_branches_from_checkpoint(tmp_pat
 
     def attribute_reader(_state):
         branch_calls["attributes"] += 1
-        if not ready:
+        if not ready["attributes"]:
             return AttributeCapabilityResult(
                 execution_status=ExecutionStatus.WAITING_EXTERNAL,
                 business_status=BusinessStatus.NOT_APPLICABLE,
@@ -906,7 +906,7 @@ async def test_main_graph_resumes_three_pending_branches_from_checkpoint(tmp_pat
 
     def image_reader(_state):
         branch_calls["images"] += 1
-        if not ready:
+        if not ready["images"]:
             raise AssetPendingError(
                 "图片结果等待外部完成",
                 retry_after_seconds=10,
@@ -942,8 +942,8 @@ async def test_main_graph_resumes_three_pending_branches_from_checkpoint(tmp_pat
     )
 
     assert first.get("publish_decision") is None
-    ready = True
-    second = await run_listing_agent(
+    ready["attributes"] = True
+    partial = await run_listing_agent(
         session,
         "创建贝雷帽商品",
         checkpoint_config=checkpoint,
@@ -955,9 +955,624 @@ async def test_main_graph_resumes_three_pending_branches_from_checkpoint(tmp_pat
         payload_preparer=lambda task_id: {"job_id": task_id},
     )
 
-    assert second["publish_decision"] == "CONFIRM", (second, branch_calls)
+    assert partial["session_status"] == AgentSessionStatus.WAITING_EXTERNAL.value
+    assert partial["attribute_result"].execution_status is ExecutionStatus.COMPLETED
+    ready.update(title=True, images=True)
+    completed = await run_listing_agent(
+        session,
+        "创建贝雷帽商品",
+        checkpoint_config=checkpoint,
+        image_urls=["/tmp/main.jpg"],
+        title_executor=title_reader,
+        attribute_executor=attribute_reader,
+        image_executor=image_reader,
+        draft_assembler=lambda state: {"job_id": state["task_id"]},
+        payload_preparer=lambda task_id: {"job_id": task_id},
+    )
+
+    assert completed["publish_decision"] == "CONFIRM", (completed, branch_calls)
     assert interpret_calls == 1
-    assert branch_calls == {"title": 2, "attributes": 2, "images": 2}
+    assert branch_calls == {"title": 5, "attributes": 4, "images": 5}
+
+
+@pytest.mark.asyncio
+async def test_failed_title_capability_can_retry_without_rerunning_siblings(tmp_path):
+    """单标题恢复只替换失败结果，不重新执行属性或图片。"""
+    calls = {"title": 0, "attributes": 0, "images": 0}
+
+    def title_reader(_state):
+        """说明 title_reader 的职责。"""
+        calls["title"] += 1
+        if calls["title"] == 1:
+            return TitleCapabilityResult(
+                execution_status=ExecutionStatus.FAILED,
+                business_status=BusinessStatus.FAILED,
+                publishable=False,
+                failure_reason="captcha_required",
+            )
+        return TitleCapabilityResult(
+            execution_status=ExecutionStatus.COMPLETED,
+            business_status=BusinessStatus.SUCCESS,
+            publishable=True,
+            selected_title="波浪手套测试标题",
+            all_candidates=["波浪手套测试标题"],
+            valid_count=1,
+        )
+
+    def attribute_reader(_state):
+        """说明 attribute_reader 的职责。"""
+        calls["attributes"] += 1
+        return AttributeCapabilityResult(
+            execution_status=ExecutionStatus.FAILED,
+            business_status=BusinessStatus.FAILED,
+            publishable=False,
+            failure_reason="聚水潭白名单失败",
+        )
+
+    def image_reader(_state):
+        """说明 image_reader 的职责。"""
+        calls["images"] += 1
+        return ImageGroups(
+            image_urls=["https://img/main.jpg"],
+            image_urls_id=["主图1"],
+            main_images=["https://img/main.jpg"],
+            detail_images=[],
+            sku_images=[],
+        )
+
+    checkpoint = CheckpointConfig(tmp_path / "title-selective-resume.sqlite3")
+    session = AgentSession(
+        session_id="SESSION-TITLE-SELECTIVE-RESUME",
+        active_task_id="TASK-TITLE-SELECTIVE-RESUME",
+        goal=ListingGoal(
+            action=ListingAction.CREATE_LISTING,
+            publish_policy=PublishPolicy.DRAFT_ONLY,
+        ),
+    )
+    options = dict(
+        checkpoint_config=checkpoint,
+        image_urls=["/tmp/main.jpg"],
+        title_executor=title_reader,
+        attribute_executor=attribute_reader,
+        image_executor=image_reader,
+        draft_assembler=lambda state: {"job_id": state["task_id"]},
+        payload_preparer=lambda task_id: {"job_id": task_id},
+    )
+
+    failed = await run_listing_agent(session, "执行", **options)
+    assert failed["title_result"].execution_status is ExecutionStatus.FAILED
+
+    resumed = await run_listing_agent(
+        session,
+        "恢复标题",
+        resume_capability="title",
+        **options,
+    )
+
+    assert resumed["title_result"].publishable is True
+    assert resumed["attribute_result"].publishable is False
+    assert calls == {"title": 2, "attributes": 1, "images": 1}
+
+
+@pytest.mark.asyncio
+async def test_title_resume_marks_inner_capability_for_failed_checkpoint_retry(
+    tmp_path,
+    monkeypatch,
+):
+    """恢复标题时必须让真实标题子图越过已终止的失败 checkpoint。"""
+    import auto_listing.agent.title_capability_graph as title_graph_module
+
+    retry_flags = []
+
+    async def fake_run_title_capability(
+        _session,
+        _product_name,
+        _image_urls,
+        _product_info,
+        max_iterations=4,
+        *,
+        retry_failed=False,
+    ):
+        """说明 fake_run_title_capability 的职责。"""
+        del max_iterations
+        retry_flags.append(retry_failed)
+        if not retry_failed:
+            return TitleCapabilityResult(
+                execution_status=ExecutionStatus.FAILED,
+                business_status=BusinessStatus.FAILED,
+                publishable=False,
+                failure_reason="captcha_required",
+            )
+        return TitleCapabilityResult(
+            execution_status=ExecutionStatus.COMPLETED,
+            business_status=BusinessStatus.SUCCESS,
+            publishable=True,
+            selected_title="波浪手套恢复标题",
+            all_candidates=["波浪手套恢复标题"],
+            valid_count=1,
+        )
+
+    monkeypatch.setattr(
+        title_graph_module,
+        "run_title_capability",
+        fake_run_title_capability,
+    )
+
+    checkpoint = CheckpointConfig(tmp_path / "title-inner-retry.sqlite3")
+    session = AgentSession(
+        session_id="SESSION-TITLE-INNER-RETRY",
+        active_task_id="TASK-TITLE-INNER-RETRY",
+        goal=ListingGoal(
+            action=ListingAction.CREATE_LISTING,
+            publish_policy=PublishPolicy.DRAFT_ONLY,
+        ),
+    )
+    attributes = AttributeCapabilityResult(
+        execution_status=ExecutionStatus.COMPLETED,
+        business_status=BusinessStatus.SUCCESS,
+        publishable=True,
+        selected_attributes={"p-364": 29572},
+        all_candidates=[{"p-364": 29572}],
+        valid_count=1,
+        final_schema_stable=True,
+    )
+    images = ImageGroups(
+        image_urls=["https://img/main.jpg"],
+        image_urls_id=["main-1"],
+        main_images=["https://img/main.jpg"],
+        detail_images=[],
+        sku_images=[],
+    )
+    options = dict(
+        checkpoint_config=checkpoint,
+        image_urls=["/tmp/main.jpg"],
+        attribute_executor=lambda _state: attributes,
+        image_executor=lambda _state: images,
+        draft_assembler=lambda state: {"job_id": state["task_id"]},
+        payload_preparer=lambda task_id: {"job_id": task_id},
+    )
+
+    failed = await run_listing_agent(session, "执行", **options)
+    assert failed["title_result"].execution_status is ExecutionStatus.FAILED
+
+    resumed = await run_listing_agent(
+        session,
+        "恢复标题",
+        resume_capability="title",
+        **options,
+    )
+
+    assert retry_flags == [False, True]
+    assert resumed["title_result"].publishable is True
+
+
+@pytest.mark.asyncio
+async def test_recovered_title_clears_stale_terminal_error_before_rejoining(tmp_path):
+    """后置节点失败后复用成功标题时，必须清除旧错误并重新进入草稿汇合。"""
+    title = TitleCapabilityResult(
+        execution_status=ExecutionStatus.COMPLETED,
+        business_status=BusinessStatus.SUCCESS,
+        publishable=True,
+        selected_title="波浪手套测试标题",
+        all_candidates=["波浪手套测试标题"],
+        valid_count=1,
+    )
+    attributes = AttributeCapabilityResult(
+        execution_status=ExecutionStatus.COMPLETED,
+        business_status=BusinessStatus.SUCCESS,
+        publishable=True,
+        selected_attributes={"p-364": 29572},
+        all_candidates=[{"p-364": 29572}],
+        valid_count=1,
+        final_schema_stable=True,
+    )
+    images = ImageGroups(
+        image_urls=["https://img/main.jpg"],
+        image_urls_id=["main-1"],
+        main_images=["https://img/main.jpg"],
+        detail_images=[],
+        sku_images=[],
+    )
+    draft_calls = 0
+
+    def assemble(state):
+        """说明 assemble 的职责。"""
+        nonlocal draft_calls
+        draft_calls += 1
+        if draft_calls == 1:
+            raise RuntimeError("旧的 Schema 401")
+        return {"job_id": state["task_id"]}
+
+    session = AgentSession(
+        session_id="SESSION-TITLE-REJOIN",
+        active_task_id="TASK-TITLE-REJOIN",
+        goal=ListingGoal(
+            action=ListingAction.CREATE_LISTING,
+            publish_policy=PublishPolicy.DRAFT_ONLY,
+        ),
+    )
+    options = dict(
+        checkpoint_config=CheckpointConfig(tmp_path / "title-rejoin.sqlite3"),
+        image_urls=["/tmp/main.jpg"],
+        title_executor=lambda _state: title,
+        attribute_executor=lambda _state: attributes,
+        image_executor=lambda _state: images,
+        draft_assembler=assemble,
+        payload_preparer=lambda task_id: {"job_id": task_id},
+    )
+
+    failed = await run_listing_agent(session, "执行", **options)
+    assert failed["error"] == "旧的 Schema 401"
+
+    resumed = await run_listing_agent(
+        session,
+        "恢复后置流程",
+        recovered_title_result=title,
+        **options,
+    )
+
+    assert draft_calls == 2
+    assert resumed["error"] is None
+    assert resumed["draft_ready"] is True
+    assert resumed["payload_ready"] is True
+
+
+@pytest.mark.asyncio
+async def test_title_capability_retry_restarts_completed_failed_checkpoint(
+    tmp_path,
+    monkeypatch,
+):
+    """标题子图的显式重试必须重新从 START 执行，而不是返回旧失败结果。"""
+    from contextlib import asynccontextmanager
+
+    from langgraph.graph import END, START, StateGraph
+
+    import auto_listing.agent.title_capability_graph as title_graph_module
+
+    calls = 0
+
+    def build_test_graph():
+        """说明 build_test_graph 的职责。"""
+        graph = StateGraph(title_graph_module.TitleGraphState)
+
+        def collect(_state):
+            """说明 collect 的职责。"""
+            nonlocal calls
+            calls += 1
+            return {"image_search_raw": {"success": calls > 1}}
+
+        def parse(state):
+            """说明 parse 的职责。"""
+            if not state["image_search_raw"]["success"]:
+                raise RuntimeError("captcha_required")
+            result = TitleCapabilityResult(
+                execution_status=ExecutionStatus.COMPLETED,
+                business_status=BusinessStatus.SUCCESS,
+                publishable=True,
+                selected_title="波浪手套恢复标题",
+                all_candidates=["波浪手套恢复标题"],
+                valid_count=1,
+            )
+            return {"result": result}
+
+        graph.add_node("collect", collect)
+        graph.add_node("parse_image_search_result", parse)
+        graph.add_edge(START, "collect")
+        graph.add_edge("collect", "parse_image_search_result")
+        graph.add_edge("parse_image_search_result", END)
+        return graph
+
+    checkpoint = CheckpointConfig(tmp_path / "title-restart.sqlite3")
+    original_create_checkpointed_graph = title_graph_module.create_checkpointed_graph
+
+    @asynccontextmanager
+    async def use_test_checkpoint(graph, session_id):
+        """说明 use_test_checkpoint 的职责。"""
+        async with original_create_checkpointed_graph(
+            graph,
+            session_id,
+            checkpoint_config=checkpoint,
+        ) as compiled:
+            yield compiled
+
+    monkeypatch.setattr(title_graph_module, "create_title_capability_graph", build_test_graph)
+    monkeypatch.setattr(
+        title_graph_module,
+        "create_checkpointed_graph",
+        use_test_checkpoint,
+    )
+    session = AgentSession(session_id="TASK-TITLE-CHECKPOINT-RETRY")
+
+    with pytest.raises(RuntimeError, match="captcha_required"):
+        await title_graph_module.run_title_capability(
+            session,
+            "波浪手套",
+            ["/tmp/main.jpg"],
+            "",
+        )
+    resumed = await title_graph_module.run_title_capability(
+        session,
+        "波浪手套",
+        ["/tmp/main.jpg"],
+        "",
+        retry_failed=True,
+    )
+
+    assert resumed.publishable is True
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_title_capability_retry_resumes_failed_model_node_without_recollecting(
+    tmp_path,
+    monkeypatch,
+):
+    """模型节点失败时应从原节点重试，保留已完成的图搜和关键词规划。"""
+    from contextlib import asynccontextmanager
+
+    from langgraph.graph import END, START, StateGraph
+
+    import auto_listing.agent.title_capability_graph as title_graph_module
+
+    collect_calls = 0
+    generate_calls = 0
+
+    def build_test_graph():
+        """说明 build_test_graph 的职责。"""
+        graph = StateGraph(title_graph_module.TitleGraphState)
+
+        def collect(_state):
+            """说明 collect 的职责。"""
+            nonlocal collect_calls
+            collect_calls += 1
+            return {
+                "competitor_items": [{"title": "同行标题"}],
+                "normalized_keyword_plan": {"core": ["波浪手套"]},
+            }
+
+        def generate(state):
+            """说明 generate 的职责。"""
+            nonlocal generate_calls
+            generate_calls += 1
+            assert state["competitor_items"] == [{"title": "同行标题"}]
+            assert state["normalized_keyword_plan"] == {"core": ["波浪手套"]}
+            if generate_calls == 1:
+                raise TimeoutError("Request timed out")
+            return {
+                "result": TitleCapabilityResult(
+                    execution_status=ExecutionStatus.COMPLETED,
+                    business_status=BusinessStatus.SUCCESS,
+                    publishable=True,
+                    selected_title="波浪手套恢复标题",
+                    all_candidates=["波浪手套恢复标题"],
+                    valid_count=1,
+                )
+            }
+
+        graph.add_node("collect", collect)
+        graph.add_node("generate_titles", generate)
+        graph.add_edge(START, "collect")
+        graph.add_edge("collect", "generate_titles")
+        graph.add_edge("generate_titles", END)
+        return graph
+
+    checkpoint = CheckpointConfig(tmp_path / "title-model-node-resume.sqlite3")
+    original_create_checkpointed_graph = title_graph_module.create_checkpointed_graph
+
+    @asynccontextmanager
+    async def use_test_checkpoint(graph, session_id):
+        """说明 use_test_checkpoint 的职责。"""
+        async with original_create_checkpointed_graph(
+            graph,
+            session_id,
+            checkpoint_config=checkpoint,
+        ) as compiled:
+            yield compiled
+
+    monkeypatch.setattr(title_graph_module, "create_title_capability_graph", build_test_graph)
+    monkeypatch.setattr(
+        title_graph_module,
+        "create_checkpointed_graph",
+        use_test_checkpoint,
+    )
+    session = AgentSession(session_id="TASK-TITLE-MODEL-NODE-RESUME")
+
+    with pytest.raises(TimeoutError, match="Request timed out"):
+        await title_graph_module.run_title_capability(
+            session,
+            "波浪手套",
+            ["/tmp/main.jpg"],
+            "",
+        )
+    resumed = await title_graph_module.run_title_capability(
+        session,
+        "波浪手套",
+        ["/tmp/main.jpg"],
+        "",
+        retry_failed=True,
+    )
+
+    assert resumed.publishable is True
+    assert collect_calls == 1
+    assert generate_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_attribute_capability_can_retry_while_image_keeps_waiting(tmp_path):
+    """单属性恢复只替换失败结果，不重跑标题或重新提交图片。"""
+    calls = {"title": 0, "attributes": 0, "images": 0}
+    image_ready = False
+
+    def title_reader(_state):
+        """说明 title_reader 的职责。"""
+        calls["title"] += 1
+        return TitleCapabilityResult(
+            execution_status=ExecutionStatus.COMPLETED,
+            business_status=BusinessStatus.SUCCESS,
+            publishable=True,
+            selected_title="波浪手套测试标题",
+            all_candidates=["波浪手套测试标题"],
+            valid_count=1,
+        )
+
+    def attribute_reader(_state):
+        """说明 attribute_reader 的职责。"""
+        calls["attributes"] += 1
+        if calls["attributes"] == 1:
+            return AttributeCapabilityResult(
+                execution_status=ExecutionStatus.FAILED,
+                business_status=BusinessStatus.FAILED,
+                publishable=False,
+                stop_reason="evaluate_peer_relevance",
+                failure_reason="模型候选数量越界",
+            )
+        return AttributeCapabilityResult(
+            execution_status=ExecutionStatus.COMPLETED,
+            business_status=BusinessStatus.SUCCESS,
+            publishable=True,
+            selected_attributes={"p-364": 29572},
+            all_candidates=[{"p-364": 29572}],
+            valid_count=1,
+            final_schema_stable=True,
+        )
+
+    def image_reader(_state):
+        """说明 image_reader 的职责。"""
+        calls["images"] += 1
+        if not image_ready:
+            raise AssetPendingError("图片结果等待外部完成", retry_after_seconds=10)
+        return ImageGroups(
+            image_urls=["https://img/main.jpg"],
+            image_urls_id=["主图1"],
+            main_images=["https://img/main.jpg"],
+            detail_images=[],
+            sku_images=[],
+        )
+
+    checkpoint = CheckpointConfig(tmp_path / "selective-resume.sqlite3")
+    session = AgentSession(
+        session_id="SESSION-SELECTIVE-RESUME",
+        active_task_id="TASK-SELECTIVE-RESUME",
+        goal=ListingGoal(
+            action=ListingAction.CREATE_LISTING,
+            publish_policy=PublishPolicy.DRAFT_ONLY,
+        ),
+    )
+    options = dict(
+        checkpoint_config=checkpoint,
+        image_urls=["/tmp/main.jpg"],
+        title_executor=title_reader,
+        attribute_executor=attribute_reader,
+        image_executor=image_reader,
+        draft_assembler=lambda state: {"job_id": state["task_id"]},
+        payload_preparer=lambda task_id: {"job_id": task_id},
+    )
+
+    waiting = await run_listing_agent(session, "执行", **options)
+    assert waiting["attribute_result"].execution_status is ExecutionStatus.FAILED
+
+    resumed = await run_listing_agent(
+        session,
+        "恢复属性",
+        resume_capability="attributes",
+        **options,
+    )
+    assert resumed["session_status"] == AgentSessionStatus.WAITING_EXTERNAL.value, resumed
+    assert resumed["attribute_result"].publishable is True
+    assert calls["title"] == 1
+    assert calls["attributes"] == 2
+
+    image_ready = True
+    completed = await run_listing_agent(
+        session,
+        "继续",
+        recovered_attribute_result=resumed["attribute_result"],
+        **options,
+    )
+    assert completed["publish_decision"] == "DRAFT_ONLY", completed
+    assert completed["attribute_result"].publishable is True
+    assert calls["title"] == 1
+    assert calls["attributes"] == 2
+
+
+@pytest.mark.asyncio
+async def test_image_resume_rejoins_failed_checkpoint_without_rerunning_siblings(tmp_path):
+    """图片完成后恢复同一 checkpoint，并只继续图片后的汇合节点。"""
+    image_ready = False
+    calls = {"title": 0, "attributes": 0, "images": 0}
+
+    def title_reader(_state):
+        """说明 title_reader 的职责。"""
+        calls["title"] += 1
+        return TitleCapabilityResult(
+            execution_status=ExecutionStatus.COMPLETED,
+            business_status=BusinessStatus.SUCCESS,
+            publishable=True,
+            selected_title="测试标题",
+            all_candidates=["测试标题"],
+            valid_count=1,
+        )
+
+    def attribute_reader(_state):
+        """说明 attribute_reader 的职责。"""
+        calls["attributes"] += 1
+        return AttributeCapabilityResult(
+            execution_status=ExecutionStatus.COMPLETED,
+            business_status=BusinessStatus.SUCCESS,
+            publishable=True,
+            selected_attributes={"p-364": 29572},
+            all_candidates=[{"p-364": 29572}],
+            valid_count=1,
+            final_schema_stable=True,
+        )
+
+    def image_reader(_state):
+        """说明 image_reader 的职责。"""
+        calls["images"] += 1
+        if not image_ready:
+            raise ValueError("图片输出暂时无效")
+        return ImageGroups(
+            image_urls=["https://img/main.jpg"],
+            image_urls_id=["主图1"],
+            main_images=["https://img/main.jpg"],
+            detail_images=[],
+            sku_images=[],
+        )
+
+    session = AgentSession(
+        session_id="SESSION-IMAGE-RESUME",
+        active_task_id="TASK-IMAGE-RESUME",
+        goal=ListingGoal(
+            action=ListingAction.CREATE_LISTING,
+            publish_policy=PublishPolicy.DRAFT_ONLY,
+        ),
+    )
+    options = dict(
+        checkpoint_config=CheckpointConfig(tmp_path / "image-resume.sqlite3"),
+        image_urls=["/tmp/main.jpg"],
+        title_executor=title_reader,
+        attribute_executor=attribute_reader,
+        image_executor=image_reader,
+        draft_assembler=lambda state: {"job_id": state["task_id"]},
+        payload_preparer=lambda task_id: {"job_id": task_id},
+    )
+
+    waiting = await run_listing_agent(session, "执行", **options)
+    assert waiting["session_status"] == AgentSessionStatus.ERROR.value
+    assert calls == {"title": 1, "attributes": 1, "images": 1}
+
+    image_ready = True
+    completed = await run_listing_agent(
+        session,
+        "恢复图片",
+        resume_capability="images",
+        **options,
+    )
+    assert completed["session_status"] == AgentSessionStatus.REVIEW_REQUIRED.value, completed
+    assert completed["draft_ready"] is True
+    assert calls["title"] == 1
+    assert calls["attributes"] == 1
+    assert calls["images"] == 2
 
 
 @pytest.mark.asyncio

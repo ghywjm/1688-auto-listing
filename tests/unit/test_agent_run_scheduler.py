@@ -115,6 +115,159 @@ async def test_schedule_rejects_second_active_run_for_same_session(scheduler):
 
 
 @pytest.mark.asyncio
+async def test_resume_replaces_waiting_external_run(session_repo, test_session):
+    """能力恢复应接管等待 Run，并保留同一 Session 的 checkpoint 语义。"""
+    waiting = asyncio.Event()
+
+    async def waiting_executor(_input_data):
+        """说明 waiting_executor 的职责。"""
+        waiting.set()
+        return {"session_status": "WAITING_EXTERNAL", "waiting_for": "EXTERNAL"}
+
+    async def resumed_executor(input_data):
+        """说明 resumed_executor 的职责。"""
+        return {
+            "session_status": "REVIEW_REQUIRED",
+            "draft_ready": True,
+            "resume_external": input_data["resume_external"],
+        }
+
+    scheduler = AgentRunScheduler(
+        session_repo,
+        default_graph_executor=waiting_executor,
+        external_poll_interval_seconds=30,
+    )
+    waiting_run_id = await scheduler.schedule_run("test-session", input_data={})
+    await asyncio.wait_for(waiting.wait(), timeout=1)
+    for _ in range(100):
+        waiting_run = await scheduler.get_run_status(waiting_run_id)
+        if waiting_run.status is AgentRunStatus.WAITING_EXTERNAL:
+            break
+        await asyncio.sleep(0.01)
+
+    resumed_run_id = await scheduler.schedule_resume_run(
+        "test-session",
+        {"resume_external": True},
+        graph_executor=resumed_executor,
+    )
+    resumed = await scheduler.wait_for_run(resumed_run_id, timeout=1)
+
+    assert resumed_run_id != waiting_run_id
+    assert resumed.status is AgentRunStatus.COMPLETED
+    assert resumed.result["resume_external"] is True
+    assert session_repo.load_agent_run(waiting_run_id).status is AgentRunStatus.CANCELLED
+    assert any(
+        event.event_type == "AGENT_RUN_SUPERSEDED"
+        for event in session_repo.list_events("test-session")
+    )
+
+
+@pytest.mark.asyncio
+async def test_attribute_resume_result_is_persisted_across_external_poll_ticks(
+    session_repo,
+    test_session,
+):
+    """属性恢复只执行一次，等待图片期间由持久输入携带恢复结果。"""
+    from auto_listing.domain.attribute_capability import AttributeCapabilityResult
+    from auto_listing.domain.title_capability import BusinessStatus, ExecutionStatus
+
+    calls = []
+
+    async def executor(input_data):
+        calls.append(dict(input_data))
+        if len(calls) == 1:
+            return {
+                "session_status": "WAITING_EXTERNAL",
+                "waiting_for": "EXTERNAL",
+                "attribute_result": AttributeCapabilityResult(
+                    execution_status=ExecutionStatus.COMPLETED,
+                    business_status=BusinessStatus.SUCCESS,
+                    publishable=True,
+                    selected_attributes={"p-364": 29572},
+                    valid_count=1,
+                    final_schema_stable=True,
+                ),
+            }
+        assert "resume_capability" not in input_data
+        assert input_data["recovered_attribute_result"]["publishable"] is True
+        return {"session_status": "REVIEW_REQUIRED", "draft_ready": True}
+
+    scheduler = AgentRunScheduler(
+        session_repo,
+        default_graph_executor=executor,
+        external_poll_interval_seconds=0.01,
+    )
+    run_id = await scheduler.schedule_run(
+        "test-session",
+        input_data={
+            "session_id": "test-session",
+            "resume_external": True,
+            "resume_capability": "attributes",
+        },
+    )
+    completed = await scheduler.wait_for_run(run_id, timeout=1)
+
+    assert completed.status is AgentRunStatus.COMPLETED
+    assert len(calls) == 2
+    persisted = session_repo.load_agent_run(run_id)
+    assert "resume_capability" not in persisted.input_data
+    assert persisted.input_data["recovered_attribute_result"]["publishable"] is True
+
+
+@pytest.mark.asyncio
+async def test_image_resume_result_is_persisted_across_external_poll_ticks(
+    session_repo,
+    test_session,
+):
+    """图片恢复完成后，后续外部等待 tick 不得再次执行图片能力。"""
+    calls = []
+
+    async def executor(input_data):
+        calls.append(dict(input_data))
+        if len(calls) == 1:
+            return {
+                "session_status": "WAITING_EXTERNAL",
+                "waiting_for": "EXTERNAL",
+                "image_result": {
+                    "image_urls": ["https://img/main.jpg"],
+                    "image_urls_id": ["主图1"],
+                    "main_images": ["https://img/main.jpg"],
+                    "detail_images": [],
+                    "sku_images": [],
+                    "sku_image_bindings": {},
+                },
+            }
+        assert "resume_capability" not in input_data
+        assert input_data["recovered_image_result"]["main_images"] == [
+            "https://img/main.jpg"
+        ]
+        return {"session_status": "REVIEW_REQUIRED", "draft_ready": True}
+
+    scheduler = AgentRunScheduler(
+        session_repo,
+        default_graph_executor=executor,
+        external_poll_interval_seconds=0.01,
+    )
+    run_id = await scheduler.schedule_run(
+        "test-session",
+        input_data={
+            "session_id": "test-session",
+            "resume_external": True,
+            "resume_capability": "images",
+        },
+    )
+    completed = await scheduler.wait_for_run(run_id, timeout=1)
+
+    assert completed.status is AgentRunStatus.COMPLETED
+    assert len(calls) == 2
+    persisted = session_repo.load_agent_run(run_id)
+    assert "resume_capability" not in persisted.input_data
+    assert persisted.input_data["recovered_image_result"]["main_images"] == [
+        "https://img/main.jpg"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_waiting_user_graph_result_updates_session_and_stays_structured(
     scheduler,
     session_repo,
@@ -205,6 +358,7 @@ async def test_graph_error_status_maps_run_to_failed(scheduler, session_repo):
     """Graph 的业务 ERROR 必须作为失败 Run 暴露，不能伪装成完成。"""
 
     async def executor(_input_data):
+        """说明 executor 的职责。"""
         return {
             "session_status": "ERROR",
             "error": "草稿汇合失败",
@@ -355,10 +509,13 @@ async def test_restart_recovers_persisted_running_run(session_repo, test_session
 async def test_waiting_external_is_reinvoked_by_scheduler_tick(session_repo, test_session):
     """外部等待由 Scheduler 重新唤醒同一 run，不依赖旧三路 Coordinator。"""
     calls = 0
+    received_inputs = []
 
-    async def executor(_input_data):
+    async def executor(input_data):
+        """说明 executor 的职责。"""
         nonlocal calls
         calls += 1
+        received_inputs.append(dict(input_data))
         if calls == 1:
             return {
                 "session_status": "WAITING_EXTERNAL",
@@ -379,6 +536,7 @@ async def test_waiting_external_is_reinvoked_by_scheduler_tick(session_repo, tes
     run = await scheduler.wait_for_run(run_id, timeout=5)
 
     assert calls == 2
+    assert received_inputs == [{}, {"resume_external": True}]
     assert run.status is AgentRunStatus.COMPLETED
     assert run.result["draft_ready"] is True
 

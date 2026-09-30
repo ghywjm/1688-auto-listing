@@ -2,7 +2,7 @@
 
 import pytest
 
-from auto_listing.domain.buyer_protection import PtsTagQueryResult
+from auto_listing.domain.buyer_protection import PtsTagModel, PtsTagQueryResult
 from auto_listing.domain.errors import PayloadValidationError
 from auto_listing.services.buyer_protection_service import (
     select_buyer_protection_service_codes,
@@ -87,6 +87,25 @@ def test_ambiguous_single_group_uses_explicit_policy() -> None:
 
     assert "ssbxsfh" in result
     assert "essxsfh" not in result
+
+
+def test_explicit_fhbz_policy_does_not_submit_other_open_delivery_tiers() -> None:
+    """账号开放 45 天等候选时，只能提交显式选择的发货服务码。"""
+    query = _query_result()
+    query.pts_tag_groups[0].tag_models.append(
+        PtsTagModel(
+            serviceCode="sswtfh",
+            serviceName="45天发货",
+            status="OPEN",
+        )
+    )
+
+    result = select_buyer_protection_service_codes(
+        query, required_group_service_codes={"FHBZ": "ssbxsfh"}
+    )
+
+    assert "ssbxsfh" in result
+    assert "sswtfh" not in result
 
 
 def test_explicit_policy_rejects_service_not_open() -> None:

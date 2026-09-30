@@ -46,6 +46,97 @@ def test_form_resolves_later_legal_peer_and_real_sale_dimensions():
     assert output["sku_table"] == []
 
 
+def test_form_maps_peer_synonyms_to_official_schema_fields():
+    """同行常用的“产品类型/材质”必须映射到 Schema 的产品类别/面料名称。"""
+    from auto_listing.services.attribute_form_resolver import AttributeFormResolver
+    from auto_listing.services.peer_attribute_normalizer import PeerAttributeNormalizer
+
+    raw = schema()
+    raw["data"]["catProp"]["fields"]["dataSource"].extend([
+        {
+            "name": "p-364", "propertyId": 364, "label": "产品类别", "uiType": "select",
+            "customizable": True, "dataSource": [{"value": 99, "text": "贝雷帽"}],
+        },
+        {
+            "name": "p-100031521", "propertyId": 100031521, "label": "面料名称", "uiType": "select",
+            "customizable": True, "dataSource": [{"value": 100, "text": "星空呢"}],
+        },
+        {
+            "name": "p-7195", "propertyId": 7195, "label": "处理工艺", "uiType": "checkbox",
+            "customizable": False, "dataSource": [{"value": 101, "text": "针织"}],
+        },
+    ])
+    evidence = PeerAttributeNormalizer().normalize({"products": [{"attributes": [
+        {"name": "产品类型", "value": "贝雷帽"},
+        {"name": "材质", "value": "星空呢"},
+        {"name": "功能", "value": "保暖"},
+        {"name": "处理工艺", "value": "针织"},
+    ]}]})
+
+    form = AttributeFormResolver().resolve(raw, 3, "popular", facts(), evidence.candidates)
+
+    assert form["cat_prop"]["p-364"]["text"] == "贝雷帽"
+    assert form["cat_prop"]["p-100031521"]["text"] == "星空呢"
+    assert form["cat_prop"]["p-11"]["text"] == "保暖"
+    assert form["cat_prop"]["p-7195"]["text"] == "针织"
+
+
+def test_ip_authorization_is_fixed_to_no_from_live_schema_option():
+    """店铺策略必须把是否 IP 授权固定为“否”，并映射到实时官方值。"""
+    from auto_listing.services.attribute_form_resolver import AttributeFormResolver
+
+    raw = schema()
+    raw["data"]["catProp"]["fields"]["dataSource"].append(
+        {
+            "name": "p-246192626",
+            "propertyId": 246192626,
+            "label": "是否IP授权",
+            "uiType": "select",
+            "fieldType": "enum",
+            "dataSource": [
+                {"value": 21958, "text": "是"},
+                {"value": 21959, "text": "否"},
+            ],
+        }
+    )
+
+    form = AttributeFormResolver().resolve(raw, 3, "popular", facts(), [])
+
+    assert form["cat_prop"]["p-246192626"]["text"] == "否"
+    assert form["cat_prop"]["p-246192626"]["value"] == 21959
+
+
+def test_style_keeps_all_unique_peer_values_allowed_by_live_schema():
+    """风格应保留同行清洗后的全部去重值，不再人为截断为一个。"""
+    from auto_listing.services.attribute_form_resolver import AttributeFormResolver
+    from auto_listing.services.peer_attribute_normalizer import PeerAttributeNormalizer
+
+    raw = schema()
+    raw["data"]["catProp"]["fields"]["dataSource"].append(
+        {
+            "name": "p-18066441-401",
+            "propertyId": 18066441,
+            "label": "风格",
+            "uiType": "checkbox",
+            "fieldType": "enum",
+            "dataSource": [
+                {"value": 1, "text": "极简风"},
+                {"value": 2, "text": "简约风"},
+                {"value": 3, "text": "复古风"},
+            ],
+        }
+    )
+    peers = PeerAttributeNormalizer().normalize(
+        {"products": [{"attributes": [{"name": "风格", "value": "极简风、简约风、复古风、极简风"}]}]}
+    )
+
+    form = AttributeFormResolver().resolve(raw, 3, "popular", facts(), peers.candidates)
+
+    result = form["cat_prop"]["p-18066441-401"]
+    assert set(result["text"].split(",")) == {"极简风", "简约风", "复古风"}
+    assert set(result["value"]) == {1, 2, 3}
+
+
 def test_output_uses_only_real_skus_and_blocks_bad_cost():
     from auto_listing.services.attribute_form_resolver import AttributeFormResolver
     resolver = AttributeFormResolver()

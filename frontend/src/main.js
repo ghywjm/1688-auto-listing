@@ -54,6 +54,11 @@ import 'element-plus/dist/index.css';
 import './assets/styles/shared.css';
 import './assets/styles/new-task.css';
 
+const StaticSample = {
+  props: { src: { type: String, required: true } },
+  template: '<iframe class="static-sample-frame" :src="src" title="Listing Command 页面样本"></iframe>',
+};
+
 import { buildRouter } from './router.js';
 import { useNavigationStore } from './stores/navigation.js';
 
@@ -78,6 +83,23 @@ const router = buildRouter({
   create: window.createNewTaskApp(),
   task: window.createTaskDetailApp(),
   operations: window.createOperationsConfigApp(),
+  sampleTasks: { components: { StaticSample }, template: '<static-sample src="/tasks-sample.html" />' },
+  sampleCreate: { components: { StaticSample }, template: '<static-sample src="/sample.html" />' },
+  sampleTask: {
+    components: { StaticSample },
+    computed: {
+      sampleSrc() {
+        const taskId = this.$route.params.taskId;
+        if (!taskId) return '/workbench-sample.html';
+        const query = new URLSearchParams({ task_id: taskId });
+        if (this.$route.query.session) query.set('session', this.$route.query.session);
+        if (this.$route.query.run) query.set('run', this.$route.query.run);
+        return `/workbench-sample.html?${query.toString()}`;
+      },
+    },
+    template: '<static-sample :src="sampleSrc" />',
+  },
+  sampleOperations: { components: { StaticSample }, template: '<static-sample src="/operations-sample.html" />' },
 });
 const pinia = createPinia();
 const app = VueRuntime.createApp({ template: '<router-view />' });

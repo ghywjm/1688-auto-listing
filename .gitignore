@@ -21,5 +21,12 @@ frontend/dist/
 *.inspect.ndjson
 logs/
 data/checkpoints/
+data/audits/
+data/output/.state/agent_sessions.sqlite3*
+data/output/.state/*-shm
+data/output/.state/*-wal
+data/tasks.db-shm
+data/tasks.db-wal
+inputs/SESS_*/
 output/*
 !output/.gitkeep

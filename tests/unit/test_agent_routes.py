@@ -1,5 +1,6 @@
 """Agent API 的真实依赖注入与重启恢复测试。"""
 
+import json
 from io import BytesIO
 from pathlib import Path
 
@@ -21,6 +22,9 @@ from auto_listing.domain.agent_session import (
     PendingInteractionType, ProductContext,
 )
 from datetime import UTC, datetime
+from types import SimpleNamespace
+
+from auto_listing.domain.ai_workflows import RemoteRunStatus
 
 
 def test_human_interaction_requires_matching_peer_task_and_resumes_agent(tmp_path: Path):
@@ -61,6 +65,107 @@ def test_human_interaction_requires_matching_peer_task_and_resumes_agent(tmp_pat
     assert client.get(uri).json() == []
 
 
+def test_capabilities_distinguish_remote_completed_from_invalid_output(tmp_path: Path):
+    """工作台必须把远端完成但缺少规范化结果显示为 INVALID。"""
+    session_repo = SQLiteAgentSessionRepository(tmp_path / "sessions.db")
+    session_repo.save(AgentSession(
+        session_id="SESSION-CAPABILITIES",
+        status=AgentSessionStatus.ERROR,
+        active_task_id="TASK-CAPABILITIES",
+        product_context=ProductContext(product_name="商品"),
+    ))
+    artifact_store = ArtifactStore(tmp_path / "output")
+    artifact_store.write_json(
+        "TASK-CAPABILITIES",
+        "images/execution_attempts.v1.json",
+        {
+            "version": 1,
+            "branch": "images",
+            "max_attempts": 3,
+            "attempts": [{
+                "number": 1,
+                "status": "COMPLETED",
+                "started_at": datetime.now(UTC).isoformat(),
+                "remote_id": "coze-1",
+                "retry_of_remote_id": None,
+                "error_message": None,
+            }],
+        },
+    )
+    artifact_store.write_json(
+        "TASK-CAPABILITIES",
+        "images/status.json",
+        {"remote_id": "coze-1", "status": RemoteRunStatus.COMPLETED.value},
+    )
+    client = TestClient(create_app(
+        task_repository=SQLiteTaskRepository(tmp_path / "tasks.db"),
+        agent_session_repository=session_repo,
+        settings=SimpleNamespace(resolved_output_dir=tmp_path / "output"),
+    ))
+
+    response = client.get("/api/v2/agent/sessions/SESSION-CAPABILITIES/capabilities")
+
+    assert response.status_code == 200
+    images = next(item for item in response.json()["capabilities"] if item["name"] == "images")
+    assert images["technical_status"] == "COMPLETED"
+    assert images["business_status"] == "INVALID"
+    assert "远端执行完成" in images["detail"]
+    assert images["remote_id"] == "coze-1"
+
+
+def test_capabilities_mark_code_capabilities_success_when_agent_result_is_publishable(tmp_path: Path):
+    """代码化标题和属性已有可发布结果时不能被旧 normalized 文件规则误判。"""
+    session_repo = SQLiteAgentSessionRepository(tmp_path / "sessions.db")
+    session_repo.save(AgentSession(
+        session_id="SESSION-CODE-CAPABILITIES",
+        status=AgentSessionStatus.WAITING_FOR_USER,
+        active_task_id="TASK-CODE-CAPABILITIES",
+        product_context=ProductContext(product_name="商品"),
+    ))
+    run = AgentRun(
+        run_id="RUN-CODE-CAPABILITIES",
+        session_id="SESSION-CODE-CAPABILITIES",
+        status=AgentRunStatus.WAITING_USER,
+        started_at=datetime.now(UTC),
+        result={
+            "title_result": {
+                "execution_status": "COMPLETED",
+                "business_status": "SUCCESS",
+                "publishable": True,
+            },
+            "attribute_result": {
+                "execution_status": "COMPLETED",
+                "business_status": "SUCCESS",
+                "publishable": True,
+            },
+        },
+    )
+    session_repo.save_agent_run(run)
+
+    class Scheduler:
+        def __init__(self, repository):
+            """说明 __init__ 的职责。"""
+            self.session_repo = repository
+
+    client = TestClient(create_app(
+        task_repository=SQLiteTaskRepository(tmp_path / "tasks.db"),
+        agent_session_repository=session_repo,
+        agent_run_scheduler=Scheduler(session_repo),
+    ))
+
+    response = client.get(
+        "/api/v2/agent/sessions/SESSION-CODE-CAPABILITIES/capabilities"
+        "?run_id=RUN-CODE-CAPABILITIES"
+    )
+
+    assert response.status_code == 200
+    states = {item["name"]: item for item in response.json()["capabilities"]}
+    assert states["title"]["technical_status"] == "COMPLETED"
+    assert states["title"]["business_status"] == "SUCCESS"
+    assert states["title"]["last_error"] is None
+    assert states["attributes"]["business_status"] == "SUCCESS"
+
+
 def test_confirmation_interaction_requires_yes_and_resumes_publish(tmp_path: Path):
     """发布确认必须明确回答后才携带确认标记恢复主图。"""
     session_repo = SQLiteAgentSessionRepository(tmp_path / "sessions.db")
@@ -80,6 +185,7 @@ def test_confirmation_interaction_requires_yes_and_resumes_publish(tmp_path: Pat
     ))
 
     class Scheduler:
+        """说明 Scheduler 的职责。"""
         calls = []
 
         async def schedule_run(self, session_id, input_data):
@@ -149,6 +255,7 @@ def test_session_message_assets_commit_and_events_survive_restart(
             "product_code": "TEST-001",
             "category_id": 123,
             "category_intent": "测试类目",
+            "sku_colors": [" 红色 ", "蓝色", "红色"],
             "pricing_intent": "specification",
         },
     )
@@ -182,6 +289,12 @@ def test_session_message_assets_commit_and_events_survive_restart(
     session = restarted.get("/api/v2/agent/sessions/SESSION-001")
     assert session.status_code == 200
     assert session.json()["active_task_id"] == "TASK-001"
+    assert session.json()["product_context"]["sku_colors"] == ["红色", "蓝色"]
+    snapshot = tmp_path / "inputs/TASK-001/input_snapshot.v2.json"
+    assert json.loads(snapshot.read_text(encoding="utf-8"))["execution_input"]["sku_colors"] == [
+        "红色",
+        "蓝色",
+    ]
     assert len(restarted.get("/api/v2/agent/sessions/SESSION-001/assets").json()) == 2
     events = restarted.get("/api/v2/agent/sessions/SESSION-001/events")
     assert events.status_code == 200

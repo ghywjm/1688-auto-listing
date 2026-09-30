@@ -408,6 +408,18 @@ class PublisherGateway(Protocol):
         """将定制服务 V 值绑定到已发布商品。"""
         ...
 
+    def align_custom_delivery_service(
+        self,
+        product_id: int,
+        *,
+        category_id: int,
+        scene: str,
+        service_code: str,
+        fallback_description: Mapping[str, object] | None = None,
+    ) -> dict[str, object]:
+        """把定制订单发货服务对齐到现货发货服务。"""
+        ...
+
 
 class AttributeWorkflowGateway(Protocol):
     """声明属性工作流适配器必须实现的版本化边界。"""
@@ -593,6 +605,7 @@ class ListingMapper(Protocol):
         references: Mapping[str, UploadedImageReference],
         raw_schema: Mapping[str, object] | None = None,
         buyer_protection_service_codes: list[str] | None = None,
+        custom_delivery_service_code: str | None = None,
         main_video_id: int | None = None,
         intro_video_id: int | None = None,
     ) -> PublishPayload:

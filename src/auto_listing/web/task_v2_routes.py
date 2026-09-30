@@ -238,6 +238,8 @@ class TaskWithDraft(BaseModel):
     auto_publish: bool
     automation_failure_count: int
     automation_halted: bool
+    session_id: str | None = None
+    run_id: str | None = None
     workflows: dict[str, "WorkflowExecutionSummary"]
     draft: ProductDraft | None = None
     draft_issues: list[DraftValidationIssue] = Field(default_factory=list)
@@ -271,6 +273,8 @@ class TaskListItem(BaseModel):
     auto_publish: bool
     automation_failure_count: int
     automation_halted: bool
+    session_id: str | None = None
+    run_id: str | None = None
     workflows: dict[str, WorkflowExecutionSummary]
     can_delete: bool
     delete_block_reason: str | None
@@ -498,12 +502,81 @@ def _workflow_summaries(
     return summaries
 
 
+def _merge_agent_workflow_summaries(
+    request: Request,
+    task_id: str,
+    summaries: dict[str, WorkflowExecutionSummary],
+) -> dict[str, WorkflowExecutionSummary]:
+    """把代码化 Agent Run 的三路结果同步到任务详情和列表状态。"""
+    session_repository = getattr(request.app.state, "agent_session_repository", None)
+    if session_repository is None:
+        return summaries
+    try:
+        session = session_repository.find_session_by_task_id(task_id)
+    except (AttributeError, OSError, ValueError):
+        return summaries
+    if session is None:
+        return summaries
+    scheduler = getattr(request.app.state, "agent_run_scheduler", None)
+    run_repository = getattr(scheduler, "session_repo", session_repository)
+    try:
+        run = run_repository.latest_agent_run(session.session_id)
+    except (AttributeError, OSError, ValueError):
+        return summaries
+    if run is None:
+        return summaries
+    result_map = run.result if isinstance(run.result, dict) else {}
+    result_keys = {"title": "title_result", "attributes": "attribute_result", "images": "image_result"}
+    for branch, result_key in result_keys.items():
+        result = result_map.get(result_key)
+        current = summaries[branch]
+        if isinstance(result, dict):
+            execution = str(result.get("execution_status") or "")
+            if execution:
+                current = current.model_copy(update={"status": execution})
+            if result.get("publishable") is True:
+                current = current.model_copy(update={"status": "COMPLETED", "last_error": None})
+            elif result.get("failure_reason"):
+                current = current.model_copy(update={"last_error": result["failure_reason"]})
+            summaries[branch] = current
+    if run.status.value in {"PENDING", "RUNNING", "WAITING_EXTERNAL", "WAITING_USER"}:
+        status = "WAITING_EXTERNAL" if run.status.value == "WAITING_EXTERNAL" else (
+            "WAITING_USER" if run.status.value == "WAITING_USER" else "RUNNING"
+        )
+        for branch, result_key in result_keys.items():
+            if result_map.get(result_key) is None and summaries[branch].status == "NOT_STARTED":
+                summaries[branch] = summaries[branch].model_copy(update={"status": status})
+    return summaries
+
+
+def _agent_context(request: Request, task_id: str) -> tuple[str | None, str | None]:
+    """返回任务关联的 Agent Session 与最近一次 Run，供历史工作台恢复上下文。"""
+    session_repository = getattr(request.app.state, "agent_session_repository", None)
+    if session_repository is None:
+        return None, None
+    try:
+        session = session_repository.find_session_by_task_id(task_id)
+    except (AttributeError, OSError, ValueError):
+        return None, None
+    if session is None:
+        return None, None
+    scheduler = getattr(request.app.state, "agent_run_scheduler", None)
+    run_repository = getattr(scheduler, "session_repo", session_repository)
+    try:
+        run = run_repository.latest_agent_run(session.session_id)
+    except (AttributeError, OSError, ValueError):
+        run = None
+    return session.session_id, run.run_id if run is not None else None
+
+
 def _task_list_item(
     task: ListingTask,
     budget: WorkflowExecutionBudget | None,
+    request: Request,
 ) -> TaskListItem:
     """把任务聚合转换成列表与详情共享的序列化字段。"""
     block_reason = manual_task_delete_block_reason(task.state)
+    session_id, run_id = _agent_context(request, task.task_id)
     return TaskListItem(
         task_id=task.task_id,
         state=task.state.value,
@@ -519,7 +592,13 @@ def _task_list_item(
         auto_publish=task.auto_publish,
         automation_failure_count=task.automation_failure_count,
         automation_halted=task.automation_halted,
-        workflows=_workflow_summaries(task.task_id, budget),
+        session_id=session_id,
+        run_id=run_id,
+        workflows=_merge_agent_workflow_summaries(
+            request,
+            task.task_id,
+            _workflow_summaries(task.task_id, budget),
+        ),
         can_delete=block_reason is None,
         delete_block_reason=block_reason,
     )
@@ -612,7 +691,7 @@ def create_task_v2_router() -> APIRouter:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         budget = _execution_budget(request)
         return TaskListResponse(
-            items=[_task_list_item(task, budget) for task in tasks],
+            items=[_task_list_item(task, budget, request) for task in tasks],
             page=page,
             page_size=page_size,
             total=total,
@@ -645,6 +724,7 @@ def create_task_v2_router() -> APIRouter:
             # draft 不存在是正常的（任务可能还在早期阶段）
             pass
 
+        session_id, run_id = _agent_context(request, task.task_id)
         return TaskWithDraft(
             task_id=task.task_id,
             state=task.state.value,
@@ -660,7 +740,13 @@ def create_task_v2_router() -> APIRouter:
             auto_publish=task.auto_publish,
             automation_failure_count=task.automation_failure_count,
             automation_halted=task.automation_halted,
-            workflows=_workflow_summaries(task.task_id, _execution_budget(request)),
+            session_id=session_id,
+            run_id=run_id,
+            workflows=_merge_agent_workflow_summaries(
+                request,
+                task.task_id,
+                _workflow_summaries(task.task_id, _execution_budget(request)),
+            ),
             draft=draft,
             draft_issues=draft_issues,
         )

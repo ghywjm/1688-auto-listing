@@ -53,6 +53,8 @@ def test_image_capability_submits_once_then_refreshes_to_groups(tmp_path: Path) 
             self.submit_calls += 1
             value, manifest = prepare()
             assert input_snapshot.product_name == "贝雷帽"
+            assert input_snapshot.parameters == "黑色,卡其色"
+            assert value.parameters == "黑色,卡其色"
             assert len(value.main_image) == 1
             assert len(manifest.files) == 2
             self.submitted = True
@@ -80,6 +82,7 @@ def test_image_capability_submits_once_then_refreshes_to_groups(tmp_path: Path) 
         "task_id": "TASK-1",
         "product_name": "贝雷帽",
         "product_code": "BLM-1",
+        "image_instruction": "黑色,卡其色",
     }
 
     with pytest.raises(AssetPendingError, match="图片任务等待外部完成"):

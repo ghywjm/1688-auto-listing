@@ -318,7 +318,8 @@ def create_attribute_capability_graph(dependencies=None):
 
 async def run_attribute_capability(session: AgentSession, product_name=None, category_id=None, image_urls=None, product_info="", *,
                                    category_name=None, dependencies=None, max_schema_iterations=5, max_peer_iterations=1,
-                                   checkpoint_config=None, artifact_callback=None, resume_human=False):
+                                   checkpoint_config=None, artifact_callback=None, resume_human=False,
+                                   retry_failed=False):
     # category_id 仅保留调用签名兼容；本轮必须依据用户类目名重新匹配。
     initial = {"session_id": session.session_id, "product_name": product_name or "",
         "category_name": category_name or session.product_context.category_intent or "",
@@ -333,6 +334,20 @@ async def run_attribute_capability(session: AgentSession, product_name=None, cat
         snapshot = await app.aget_state(config)
         if snapshot.values and any(snapshot.values.get(k) != initial[k] for k in ("product_name", "category_name", "image_urls")):
             raise ValueError("属性运行输入已锁定；修改商品、类目或主图必须创建新运行")
+        execution_config = config
+        retrying_failed_node = False
+        if retry_failed and snapshot.values and not snapshot.next:
+            previous_result = AttributeCapabilityResult.model_validate(snapshot.values["result"])
+            failed_node = str(snapshot.values.get("failed_node") or "")
+            if previous_result.execution_status is not ExecutionStatus.FAILED or not failed_node:
+                raise ValueError("属性能力当前不是可断点恢复的节点失败状态")
+            async for historical in app.aget_state_history(config):
+                if failed_node in historical.next:
+                    execution_config = historical.config
+                    retrying_failed_node = True
+                    break
+            if not retrying_failed_node:
+                raise ValueError(f"未找到属性失败节点 {failed_node} 之前的 checkpoint")
         waiting = [i for task in snapshot.tasks for i in task.interrupts]
         human_wait = any(i.value.get("type") == "WAITING_FOR_HUMAN" for i in waiting)
         if snapshot.next and human_wait and resume_human:
@@ -359,8 +374,8 @@ async def run_attribute_capability(session: AgentSession, product_name=None, cat
             payload = None
         else:
             payload = initial
-        if (snapshot.next and not human_wait or resume_human) or not snapshot.values:
-            async for update in app.astream(payload, config=config, stream_mode="updates"):
+        if retrying_failed_node or (snapshot.next and not human_wait or resume_human) or not snapshot.values:
+            async for update in app.astream(payload, config=execution_config, stream_mode="updates"):
                 if artifact_callback:
                     for node, values in update.items():
                         if node != "__interrupt__":

@@ -45,9 +45,15 @@ def test_frontend_uses_single_vite_entry_and_hash_router_for_v1_pages() -> None:
     assert "diagnostic" not in router
 
 
-def test_frontend_public_directory_has_no_legacy_html_entrypoints() -> None:
-    """旧 HTML 不得被 Vite 原样复制到生产 dist 中绕过 Router。"""
-    assert list((FRONTEND_ROOT / "public").glob("*.html")) == []
+def test_frontend_public_directory_contains_only_approved_page_samples() -> None:
+    """生产入口只允许当前确认的四个页面样本，避免混入旧测试页面。"""
+    actual = {path.name for path in (FRONTEND_ROOT / "public").glob("*.html")}
+    assert actual == {
+        "tasks-sample.html",
+        "sample.html",
+        "workbench-sample.html",
+        "operations-sample.html",
+    }
 
 
 def test_vite_uses_vue_build_with_runtime_template_compiler() -> None:

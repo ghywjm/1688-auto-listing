@@ -276,7 +276,7 @@ class SQLiteAgentSessionRepository:
                 SELECT session_id, status, revision, goal_json, product_context_json,
                        active_task_id, last_error, created_at, updated_at, metadata_json
                 FROM agent_sessions
-                WHERE status IN ('ACTIVE', 'WAITING_FOR_USER', 'EXECUTING', 'REVIEW_REQUIRED')
+                WHERE status IN ('ACTIVE', 'WAITING_FOR_USER', 'WAITING_EXTERNAL', 'EXECUTING', 'REVIEW_REQUIRED')
                 ORDER BY updated_at DESC
                 LIMIT ?
                 """,
@@ -285,6 +285,23 @@ class SQLiteAgentSessionRepository:
             rows = cursor.fetchall()
 
         return [self._row_to_session(row) for row in rows]
+
+    def find_session_by_task_id(self, task_id: str) -> AgentSession | None:
+        """按关联任务读取最近 Session，包含已完成、失败和停止的历史记录。"""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                """
+                SELECT session_id, status, revision, goal_json, product_context_json,
+                       active_task_id, last_error, created_at, updated_at, metadata_json
+                FROM agent_sessions
+                WHERE active_task_id = ?
+                ORDER BY updated_at DESC, session_id DESC
+                LIMIT 1
+                """,
+                (task_id,),
+            ).fetchone()
+        return self._row_to_session(row) if row is not None else None
 
     def _row_to_session(self, row: sqlite3.Row) -> AgentSession:
         """将数据库行转换为 AgentSession 对象。"""
@@ -606,6 +623,7 @@ class SQLiteAgentSessionRepository:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(run_id) DO UPDATE SET
                     status = excluded.status,
+                    input_json = excluded.input_json,
                     result_json = excluded.result_json,
                     completed_at = excluded.completed_at,
                     error = excluded.error
@@ -636,6 +654,21 @@ class SQLiteAgentSessionRepository:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
                 "SELECT * FROM agent_runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+        return self._row_to_agent_run(row) if row is not None else None
+
+    def latest_agent_run(self, session_id: str) -> AgentRun | None:
+        """读取一个 Session 最近一次 Agent run，包含已完成和等待用户的结果。"""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                """
+                SELECT * FROM agent_runs
+                WHERE session_id = ?
+                ORDER BY started_at DESC, run_id DESC
+                LIMIT 1
+                """,
+                (session_id,),
             ).fetchone()
         return self._row_to_agent_run(row) if row is not None else None
 

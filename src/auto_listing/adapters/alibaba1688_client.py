@@ -15,6 +15,7 @@ from auto_listing.domain.errors import AlibabaApiError, AlibabaResponseError
 from auto_listing.domain.marketplace import CategoryCandidate, CategoryInfo
 from auto_listing.domain.payload import PublishPayload
 from auto_listing.domain.video import VideoCenterGetResult
+from auto_listing.services.custom_delivery_service import build_custom_delivery_edit_body
 
 
 def generate_signature(
@@ -115,13 +116,67 @@ class Alibaba1688Client:
                 return category
         raise AlibabaResponseError(f"categoryInfo 未返回请求的类目 {category_id}")
 
-    def get_schema(self, category_id: int, scene: str) -> dict[str, object]:
+    def get_schema(
+        self,
+        category_id: int,
+        scene: str,
+        offer_id: int | None = None,
+    ) -> dict[str, object]:
         """获取并解码新版商品发布 Schema。"""
+        params: dict[str, object] = {"catId": category_id, "scene": scene}
+        if offer_id is not None:
+            params["offerId"] = offer_id
         payload = self._call(
             "alibaba.new.product.getSchema",
-            {"catId": category_id, "scene": scene},
+            params,
         )
         return self._decode_business_data(payload, "getSchema")
+
+    def align_custom_delivery_service(
+        self,
+        product_id: int,
+        *,
+        category_id: int,
+        scene: str,
+        service_code: str,
+        fallback_description: Mapping[str, object] | None = None,
+    ) -> dict[str, object]:
+        """读取商品当前编辑值，把现货和定制发货阶梯统一后提交新版编辑接口。"""
+        schema = self.get_schema(category_id, scene, offer_id=product_id)
+        data_body, before, after, description_restored = build_custom_delivery_edit_body(
+            schema,
+            service_code,
+            fallback_description=fallback_description,
+        )
+        if before == after and not description_restored:
+            return {
+                "changed": False,
+                "before": before,
+                "after": after,
+                "description_restored": False,
+            }
+        self.get_sub_schema(category_id, scene, data_body)
+        payload = self._call(
+            "alibaba.new.product.edit",
+            {
+                "catId": category_id,
+                "offerId": product_id,
+                "scene": scene,
+                "dataBody": json.dumps(
+                    data_body,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+            },
+        )
+        result = self._decode_business_data(payload, "editProduct")
+        return {
+            "changed": True,
+            "before": before,
+            "after": after,
+            "description_restored": description_restored,
+            "result": result,
+        }
 
     def query_custom_services(
         self,

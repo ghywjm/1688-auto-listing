@@ -25,6 +25,7 @@ class AlibabaListingMapper:
         references: Mapping[str, UploadedImageReference],
         raw_schema: Mapping[str, object] | None = None,
         buyer_protection_service_codes: list[str] | None = None,
+        custom_delivery_service_code: str | None = None,
         main_video_id: int | None = None,
         intro_video_id: int | None = None,
     ) -> PublishPayload:
@@ -36,6 +37,7 @@ class AlibabaListingMapper:
             references,
             raw_schema,
             buyer_protection_service_codes,
+            custom_delivery_service_code,
             main_video_id,
             intro_video_id,
         )

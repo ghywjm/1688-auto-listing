@@ -3,12 +3,15 @@
 import json
 
 import pytest
+from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableLambda
 
 from auto_listing.services.keyword_parser_service import (
     KeywordGroups,
     KeywordParserService,
     parse_keyword_response,
 )
+from auto_listing.services.retry_service import ModelRetryConfig
 
 
 def test_keyword_groups_preserve_all_supported_categories() -> None:
@@ -83,6 +86,65 @@ def test_parse_keyword_response_normalizes_string_brand_risk_words() -> None:
         "同款",
     ]
     assert all(item.reason == "模型未提供原因" for item in result.risk_control.brand_risk_words)
+
+
+def test_text_model_timeout_switches_to_configured_fallback(monkeypatch) -> None:
+    """关键词文本节点必须把同一请求转交给备用中转站。"""
+    raw = json.dumps(
+        {
+            "product_anchor": "手套",
+            "relevance_check": {
+                "is_reliable": True,
+                "relevance_status": "related",
+            },
+            "keyword_groups": KeywordGroups(core_keywords=["手套"]).model_dump(
+                mode="json"
+            ),
+            "risk_control": {
+                "cautious_words": [],
+                "avoid_words": [],
+                "brand_risk_words": [],
+                "noise_words": [],
+            },
+        },
+        ensure_ascii=False,
+    )
+    created: list[dict] = []
+
+    def fake_chat_openai(**kwargs):
+        """说明 fake_chat_openai 的职责。"""
+        created.append(kwargs)
+        if kwargs.get("base_url"):
+            return RunnableLambda(lambda _: AIMessage(content=raw))
+
+        def timeout(_):
+            """说明 timeout 的职责。"""
+            raise TimeoutError("primary request timed out")
+
+        return RunnableLambda(timeout)
+
+    from auto_listing.services import keyword_parser_service as service_module
+
+    monkeypatch.setattr(service_module, "ChatOpenAI", fake_chat_openai)
+    monkeypatch.setenv("MODEL_FALLBACK_BASE_URL", "https://fallback.example/v1")
+    monkeypatch.setenv("MODEL_FALLBACK_API_KEY", "fallback-key")
+    monkeypatch.setenv("MODEL_FALLBACK_MODEL", "fallback-text-vision")
+
+    result = KeywordParserService(
+        model_name="primary-text",
+        retry_config=ModelRetryConfig(max_attempts=2, initial_delay=0),
+    ).parse_keywords(
+        product_info="手套",
+        current_title="",
+        task_type="new_listing",
+        clean_titles=["冬季保暖手套"],
+    )
+
+    assert result.product_anchor == "手套"
+    assert len(created) == 2
+    assert created[0]["model"] == "primary-text"
+    assert created[1]["model"] == "fallback-text-vision"
+    assert created[1]["base_url"] == "https://fallback.example/v1"
 
 
 @pytest.mark.skip(reason="需要真实 OPENAI_API_KEY，手动集成测试")

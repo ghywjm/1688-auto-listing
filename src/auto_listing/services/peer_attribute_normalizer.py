@@ -47,6 +47,23 @@ class PeerAttributeNormalizer:
     _MEASURE = re.compile(r"^(重量|毛重|净重|克重|单重|件重|长|长度|宽|宽度|高|高度|厚度|直径|体积|容量|外箱长|外箱宽|外箱高|装箱数|箱规|包装数量|包装尺寸|包装长|包装宽|包装高|包装重量)(?:[（(]?(?:cm|mm|m|g|kg|ml|l|克|千克|厘米|毫米|米|毫升|升|立方厘米|m³|cm³)?[）)]?)?$", re.I)
     _NUMERIC = re.compile(r"^-?\d+(?:\.\d+)?(?:(?:[×x*]\d+(?:\.\d+)?){1,2})?(?:g|kg|cm|mm|m|ml|l|克|千克|厘米|毫米|米|毫升|升|件|个|支|只|套|盒|包)?$", re.I)
     _COMMERCIAL = re.compile(r"活动价|非活动价|平台价|发布价|批发价|零售价|参考价|采购价|供货价|销售价|价格|全网销量|销量|成交量|起订量|采购量|交易量")
+    _PAGE_NOISE_NAMES = {"商品评价", "官方验货报告"}
+    _MASKED_REVIEWER = re.compile(r"^\d+\s*(?:件|双|个|只|套|副|对)\s+\S*\*{2}\S*$", re.I)
+
+    @classmethod
+    def _is_page_noise(cls, name):
+        """说明 _is_page_noise 的职责。"""
+        normalized = text(name)
+        compact = key(normalized)
+        return (
+            normalized in cls._PAGE_NOISE_NAMES
+            or cls._MASKED_REVIEWER.fullmatch(normalized) is not None
+            or (
+                "商品成交趋势情况" in compact
+                and "商品图片下载" in compact
+                and "ai主图优化" in compact
+            )
+        )
 
     def _is_peer(self, value):
         return isinstance(value, dict) and any(k in value for k in (*self._ATTRS, "peer_id", "offer_id"))
@@ -92,8 +109,6 @@ class PeerAttributeNormalizer:
 
     def _boundary(self, rows, index, seen):
         name, value = key(rows[index]["name"]), key(rows[index]["value"])
-        if name in self._SECTIONS:
-            return True
         following, left = rows[index + 1:index + 6], seen.get(name, set())
         if name in seen and name != value and sum(key(r["name"]) in left for r in following) >= 2:
             return True
@@ -114,9 +129,22 @@ class PeerAttributeNormalizer:
             rows, cleaned = self._rows(peer), []
             duplicates, seen = set(), defaultdict(set)
             meta = {"original_attribute_count": len(rows), "empty_removed_count": 0, "intra_product_duplicate_removed_count": 0,
-                    "invalid_removed_count": 0, "table_boundary_detected": False, "discarded_after_boundary_count": 0}
+                    "invalid_removed_count": 0, "explicit_section_removed_count": 0,
+                    "page_noise_removed_count": 0,
+                    "table_boundary_detected": False, "discarded_after_boundary_count": 0}
             for index, row in enumerate(rows):
                 name, values = text(row["name"]), split_values(row["value"])
+                if name and values and self._is_page_noise(name):
+                    meta["page_noise_removed_count"] += 1
+                    continue
+                if name and values and key(name) in self._SECTIONS:
+                    meta.update(
+                        explicit_section_removed_count=meta["explicit_section_removed_count"] + 1,
+                        table_boundary_detected=True,
+                        table_boundary_name=name,
+                        table_boundary_value=text(row["value"]),
+                    )
+                    continue
                 if name and values and self._boundary(rows, index, seen):
                     meta.update(table_boundary_detected=True, table_boundary_name=name, table_boundary_value=text(row["value"]),
                                 discarded_after_boundary_count=len(rows) - index)

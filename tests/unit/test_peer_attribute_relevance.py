@@ -64,6 +64,26 @@ def evidence():
     )
 
 
+def evidence_with_six_values():
+    """构造模型可能全量返回、但节点只应保留前五项的真实同行值。"""
+    values = ["黑色", "灰色", "白色", "米色", "藏青色", "咖色"]
+    return NormalizedPeerEvidence(
+        peer_count=6,
+        candidates=[
+            PeerAttributeCandidate(
+                property_name="颜色",
+                value_text=value,
+                occurrence_count=6 - index,
+                source_peer_ids=[str(index)],
+            )
+            for index, value in enumerate(values)
+        ],
+        statistics=[PeerAttributeStat(property_name="颜色", coverage=1)],
+        products=[],
+        cleaning_summary={"cleaned_attribute_count": 6},
+    )
+
+
 def test_model_only_receives_cleaned_peers_and_main_image():
     model = RecordingModel()
     original = evidence()
@@ -86,11 +106,45 @@ def test_model_only_receives_cleaned_peers_and_main_image():
     assert selected[0].source_peer_ids == ["A", "B"]
 
 
+def test_model_candidate_overflow_keeps_ranked_top_five_before_validation():
+    """候选数量越界可确定修复，不应让整条属性链路失败。"""
+    def append_sixth(result):
+        """说明 append_sixth 的职责。"""
+        result["attribute_candidates"][0]["candidates"].append(
+            {"text": "咖色", "match_score": 0.1}
+        )
+
+    result = PeerAttributeRelevanceEvaluator(
+        model=RecordingModel(transform=append_sixth)
+    ).evaluate("data:image/jpeg;base64,YQ==", evidence_with_six_values())
+
+    assert [item.text for item in result.attribute_candidates[0].candidates] == [
+        "黑色", "灰色", "白色", "米色", "藏青色"
+    ]
+
+
+def test_model_may_filter_all_values_for_an_irrelevant_peer_attribute():
+    """空候选表示模型淘汰该属性的同行值，下游不应把它误判为调用失败。"""
+    def remove_secondary_fabric_candidates(result):
+        """说明 remove_secondary_fabric_candidates 的职责。"""
+        result["attribute_candidates"][0]["candidates"] = []
+
+    original = evidence()
+    result = PeerAttributeRelevanceEvaluator(
+        model=RecordingModel(transform=remove_secondary_fabric_candidates)
+    ).evaluate("data:image/jpeg;base64,YQ==", original)
+
+    assert result.attribute_candidates[0].attribute_name == "材质"
+    assert result.attribute_candidates[0].candidates == []
+    assert [item.property_name for item in ranked_peer_candidates(original, result)] == [
+        "颜色"
+    ]
+
+
 @pytest.mark.parametrize("mutation,match", [
     (lambda value: value["attribute_candidates"].reverse(), "数量、名称和顺序"),
     (lambda value: value["attribute_candidates"].pop(), "数量、名称和顺序"),
     (lambda value: value["attribute_candidates"][0]["candidates"][0].update(text="黑色"), "跨属性或伪造"),
-    (lambda value: value["attribute_candidates"][0].update(candidates=[]), "候选为空"),
     (lambda value: value["attribute_candidates"][0]["candidates"].reverse(), "分数降序"),
     (lambda value: value["attribute_candidates"][0]["candidates"][0].update(match_score=1.1), "less_than_equal"),
 ])

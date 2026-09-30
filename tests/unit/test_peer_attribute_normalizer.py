@@ -84,3 +84,80 @@ def test_direct_attribute_fields_are_supported_and_placeholders_removed():
         ("颜色", "红色"),
         ("颜色", "蓝色"),
     }
+
+
+def test_explicit_measurement_section_does_not_drop_later_business_attributes():
+    """复合件重尺行只删除自身，后续正常属性必须继续参与统计。"""
+    raw = {
+        "products": [
+            {
+                "offer_id": "p1",
+                "attributes": [
+                    {"name": "材质", "value": "毛呢", "order": 1},
+                    {
+                        "name": "商品件重尺",
+                        "value": "颜色 尺码 长(cm) 宽(cm) 高(cm) 重量(g) 黑色 均码 10 10 2 100",
+                        "order": 2,
+                    },
+                    {"name": "是否可调节", "value": "可调节", "order": 3},
+                    {"name": "是否可折叠", "value": "可折叠", "order": 4},
+                ],
+            }
+        ]
+    }
+
+    evidence = PeerAttributeNormalizer().normalize(raw)
+    values = {(item.property_name, item.value_text) for item in evidence.candidates}
+
+    assert ("商品件重尺", "颜色 尺码 长(cm) 宽(cm) 高(cm) 重量(g) 黑色 均码 10 10 2 100") not in values
+    assert ("是否可调节", "可调节") in values
+    assert ("是否可折叠", "可折叠") in values
+    assert evidence.products[0]["cleaning_meta"]["table_boundary_detected"] is True
+    assert evidence.products[0]["cleaning_meta"]["discarded_after_boundary_count"] == 0
+
+
+def test_page_review_rows_are_removed_without_dropping_later_attributes():
+    """商品详情页评价区不是属性，但评价后的真实属性仍必须保留。"""
+    raw = {
+        "products": [
+            {
+                "offer_id": "1085299049199",
+                "attributes": [
+                    {
+                        "name": "商品成交趋势情况 商品图片下载 AI主图优化",
+                        "value": "请将所有插件插入此位置，方便用户使用，感谢",
+                        "order": 1,
+                    },
+                    {
+                        "name": "商品评价",
+                        "value": "5.0 10+条评价 好评率 100%",
+                        "order": 2,
+                    },
+                    {
+                        "name": "1件 t**7",
+                        "value": "手套戴上非常舒服，内里毛茸茸的，暖和又舒适",
+                        "order": 3,
+                    },
+                    {
+                        "name": "官方验货报告",
+                        "value": "1688平台通过实物验样等方式核验商品信息",
+                        "order": 4,
+                    },
+                    {"name": "功能", "value": "触屏,保暖", "order": 5},
+                    {"name": "款式", "value": "分指手套", "order": 6},
+                    {"name": "面料名称", "value": "腈纶", "order": 7},
+                ],
+            }
+        ]
+    }
+
+    evidence = PeerAttributeNormalizer().normalize(raw)
+    values = {(item.property_name, item.value_text) for item in evidence.candidates}
+
+    assert values == {
+        ("功能", "触屏"),
+        ("功能", "保暖"),
+        ("款式", "分指手套"),
+        ("面料名称", "腈纶"),
+    }
+    assert evidence.products[0]["cleaning_meta"]["page_noise_removed_count"] == 4

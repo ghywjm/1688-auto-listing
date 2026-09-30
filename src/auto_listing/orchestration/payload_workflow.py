@@ -207,6 +207,7 @@ class PayloadWorkflow:
                 references,
                 raw_schema,
                 buyer_protection_codes,
+                self.buyer_protection_required_group_service_codes.get("FHBZ"),
                 main_video_id,
                 intro_video_id,
             )
