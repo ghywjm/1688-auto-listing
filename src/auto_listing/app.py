@@ -268,6 +268,7 @@ def build_payload_workflow(
         settings.alibaba_album_name,
         {"FHBZ": settings.alibaba_buyer_protection_fhbz_service_code},
         settings.resolved_input_dir,
+        alibaba_client.video_cache_scope,
     )
 
 

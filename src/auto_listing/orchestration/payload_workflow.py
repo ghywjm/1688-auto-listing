@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from contextlib import ExitStack
 from datetime import UTC, datetime
@@ -31,6 +32,7 @@ from auto_listing.domain.payload import (
     compute_payload_sha256,
 )
 from auto_listing.domain.task import ListingTask, TaskState, transition_task_state
+from auto_listing.domain.video import UploadedVideoReference
 from auto_listing.services.asset_service import (
     build_upload_plan,
     upload_missing_images,
@@ -63,6 +65,7 @@ class PayloadWorkflow:
         album_name: str,
         buyer_protection_required_group_service_codes: dict[str, str] | None = None,
         input_root: Path | None = None,
+        video_cache_scope: str = "default",
     ) -> None:
         """保存任务、草稿、产物、相册和图片下载依赖。"""
         self.task_repository = task_repository
@@ -79,6 +82,7 @@ class PayloadWorkflow:
             buyer_protection_required_group_service_codes or {}
         )
         self.input_resolver = InputDirectoryResolver(input_root) if input_root else None
+        self.video_cache_scope = video_cache_scope
 
     def prepare(self, job_id: str) -> PublishPayload:
         """上传缺失图片、生成最终参数并在零错误时推进到可发布准备状态。"""
@@ -462,12 +466,16 @@ class PayloadWorkflow:
 
         # 阶段1：检查缓存，如果已上传则复用video_id
         cached_data = None
+        source_sha256: str | None = None
         if self.artifact_store.exists(job_id, cache_path):
             cached = self.artifact_store.read_json(job_id, cache_path)
             if not isinstance(cached, dict) or "video_id" not in cached:
                 raise PayloadValidationError([f"{cache_path} 结构不合法"])
             cached_data = cached
             video_id = int(cached["video_id"])
+            cached_sha256 = cached.get("source_sha256")
+            if isinstance(cached_sha256, str):
+                source_sha256 = cached_sha256
         else:
             # 首次上传视频
             upload_video = getattr(self.album_client, "upload_video", None)
@@ -483,6 +491,28 @@ class PayloadWorkflow:
                     str(Path(job_id) / video_local_path)
                 )
                 file_data, _ = read_local_video(path)
+                source_sha256 = hashlib.sha256(file_data).hexdigest()
+                reusable = self.upload_store.load_video_reference(
+                    self.video_cache_scope,
+                    source_sha256,
+                )
+                if reusable is not None:
+                    get_video = getattr(self.album_client, "get_video", None)
+                    if not callable(get_video):
+                        raise PayloadValidationError(["1688 客户端未配置视频查询能力"])
+                    reusable_result = get_video(reusable.video_id)
+                    if reusable_result.is_ready:
+                        self.artifact_store.write_json(
+                            job_id,
+                            cache_path,
+                            {
+                                "video_id": reusable.video_id,
+                                "status": "ready",
+                                "source_sha256": source_sha256,
+                                "reused_from_task_id": reusable.source_task_id,
+                            },
+                        )
+                        return reusable.video_id
                 video_id = upload_video(path.name, file_data=file_data)
 
             # 上传成功后立即缓存，状态为uploading
@@ -490,8 +520,10 @@ class PayloadWorkflow:
             cached_data = {
                 "video_id": video_id,
                 "status": "uploading",
-                "uploaded_at": datetime.now(UTC).isoformat()
+                "uploaded_at": datetime.now(UTC).isoformat(),
             }
+            if source_sha256 is not None:
+                cached_data["source_sha256"] = source_sha256
             self.artifact_store.write_json(job_id, cache_path, cached_data)
 
         # 阶段2：查询转码状态
@@ -515,6 +547,16 @@ class PayloadWorkflow:
             if cached_data:
                 cached_data["status"] = "ready"
                 self.artifact_store.write_json(job_id, cache_path, cached_data)
+            if source_sha256 is not None:
+                self.upload_store.save_video_reference(
+                    self.video_cache_scope,
+                    UploadedVideoReference(
+                        source_sha256=source_sha256,
+                        video_id=video_id,
+                        source_task_id=job_id,
+                        video_name=filename,
+                    ),
+                )
             return video_id
         except Exception as e:
             # API查询失败，但video_id已缓存，提示用户稍后重试

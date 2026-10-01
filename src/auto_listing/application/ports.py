@@ -37,6 +37,7 @@ from auto_listing.domain.shop_credential import ShopCredential
 from auto_listing.domain.task import ListingTask, TaskState, TaskStateEvent
 from auto_listing.domain.task_input import InputSlot
 from auto_listing.domain.video import VideoCenterGetResult
+from auto_listing.domain.video import UploadedVideoReference
 
 
 class DraftReaderRepository(Protocol):
@@ -318,6 +319,22 @@ class UploadRepository(Protocol):
 
     def load_validation(self, job_id: str) -> list[PayloadValidationIssue]:
         """读取参数校验结果。"""
+        ...
+
+    def save_video_reference(
+        self,
+        cache_scope: str,
+        reference: UploadedVideoReference,
+    ) -> None:
+        """保存店铺范围内按内容哈希索引的已就绪视频引用。"""
+        ...
+
+    def load_video_reference(
+        self,
+        cache_scope: str,
+        source_sha256: str,
+    ) -> UploadedVideoReference | None:
+        """读取店铺范围内与视频内容完全一致的已就绪引用。"""
         ...
 
 

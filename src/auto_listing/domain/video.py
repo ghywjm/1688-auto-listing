@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from pydantic import BaseModel, Field
 
 
@@ -18,3 +20,13 @@ class VideoCenterGetResult(BaseModel):
     def is_ready(self) -> bool:
         """转码地址非空即视为可供发布提交的就绪视频。"""
         return bool(self.address)
+
+
+class UploadedVideoReference(BaseModel):
+    """按视频内容哈希保存已验证可用的 1688 视频中心引用。"""
+
+    source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    video_id: int = Field(gt=0)
+    source_task_id: str = Field(min_length=1)
+    video_name: str = ""
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

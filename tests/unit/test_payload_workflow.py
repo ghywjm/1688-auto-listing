@@ -15,6 +15,7 @@ from auto_listing.domain.payload import (
     compute_payload_sha256,
 )
 from auto_listing.domain.task import TaskState
+from auto_listing.domain.video import UploadedVideoReference
 from auto_listing.orchestration.payload_workflow import PayloadWorkflow
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
@@ -652,3 +653,54 @@ def test_prepare_uploads_local_video_using_input_resolver(tmp_path: Path) -> Non
     assert client.upload_calls[0]["file_name"] == "main.mp4"
     assert client.upload_calls[0]["file_data"] == b"video-bytes"
     assert client.upload_calls[0]["file_url"] is None
+
+
+def test_prepare_reuses_ready_local_video_by_sha_across_tasks(tmp_path: Path) -> None:
+    """相同店铺和相同视频内容必须复用已验证 videoId，不能再次上传。"""
+    input_root = tmp_path / "inputs"
+    video_path = input_root / "JOB-1" / "videos" / "main.mp4"
+    video_path.parent.mkdir(parents=True)
+    video_path.write_bytes(b"same-video-bytes")
+
+    tasks = _draft_ready_repository(tmp_path)
+    artifacts = ArtifactStore(tmp_path)
+    _minimal_normalized_schema(artifacts, "JOB-1")
+    upload_store = UploadStore(tmp_path)
+    upload_store.save_video_reference(
+        "shop-scope",
+        UploadedVideoReference(
+            source_sha256="0b0cc1116db722a4e7af6a49752fa9a418de5e6fec333b20cbc9adf12d6c2919",
+            video_id=777,
+            source_task_id="JOB-OLD",
+            video_name="main.mp4",
+        ),
+    )
+    http_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, content=b"image", headers={"content-type": "image/jpeg"})
+        )
+    )
+    client = VideoAlbumClient(video_id=777)
+    workflow = PayloadWorkflow(
+        tasks,
+        VideoDraftReader(main_video_local_path="videos/main.mp4"),
+        artifacts,
+        upload_store,
+        UploadEventStore(tmp_path),
+        AlibabaListingMapper(),
+        lambda: TemporaryImageWorkspace(http_client, base_directory=tmp_path),
+        client,
+        http_client,
+        "自动上架",
+        input_root=input_root,
+        video_cache_scope="shop-scope",
+    )
+
+    payload = workflow.prepare("JOB-1")
+
+    assert client.upload_calls == []
+    assert client.get_calls == [777]
+    assert payload.data_body["formValues"]["primaryVideo"]["mainVideoId"] == "777"
+    cached = artifacts.read_json("JOB-1", "video/main_video_id.json")
+    assert cached["source_sha256"] == "0b0cc1116db722a4e7af6a49752fa9a418de5e6fec333b20cbc9adf12d6c2919"
+    assert cached["reused_from_task_id"] == "JOB-OLD"

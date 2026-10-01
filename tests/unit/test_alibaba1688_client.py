@@ -767,6 +767,34 @@ def test_upload_video_rejects_both_sources() -> None:
         client.upload_video("main.mp4", file_url="https://example.com/a.mp4", file_data=b"x")
 
 
+def test_upload_video_http_error_preserves_safe_response_detail() -> None:
+    """视频接口 5xx 必须保留安全响应正文，且错误中不能泄露 access_token。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            500,
+            text='{"errorCode":"VIDEO_BUSY","errorMsg":"transcoder busy"}',
+            headers={"x-log-id": "log-123"},
+        )
+
+    client = Alibaba1688Client(
+        "123456",
+        "secret",
+        "sensitive-token",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timestamp_ms=lambda: 1700000000000,
+    )
+
+    with pytest.raises(AlibabaApiError) as exc_info:
+        client.upload_video("main.mp4", file_data=b"video-bytes")
+
+    message = str(exc_info.value)
+    assert "VIDEO_BUSY" in message
+    assert "transcoder busy" in message
+    assert "log-123" in message
+    assert "sensitive-token" not in message
+
+
 def test_get_video_parses_transcoding_result() -> None:
     """视频查询必须解析地址、时长等字段，供就绪判断使用。"""
 

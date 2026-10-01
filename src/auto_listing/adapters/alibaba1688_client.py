@@ -77,6 +77,11 @@ class Alibaba1688Client:
         self._timestamp_ms = timestamp_ms
         self._timeout_seconds = timeout_seconds
 
+    @property
+    def video_cache_scope(self) -> str:
+        """返回不含凭证的应用级视频缓存范围；复用前仍会用当前账号查询验证。"""
+        return f"app:{self.app_key}"
+
     def search_categories(self, keyword: str) -> list[CategoryCandidate]:
         """按关键词查询并标准化类目候选。"""
         payload = self._call(
@@ -540,6 +545,24 @@ class Alibaba1688Client:
                 timeout=self._timeout_seconds,
             )
             response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            response = exc.response
+            detail = response.text[:1000]
+            for secret in (self._access_token, self._app_secret):
+                if secret:
+                    detail = detail.replace(secret, "***")
+            log_id = (
+                response.headers.get("x-log-id")
+                or response.headers.get("x-ca-request-id")
+                or response.headers.get("eagleeye-traceid")
+                or ""
+            )
+            suffix = f"; log_id={log_id}" if log_id else ""
+            if detail:
+                suffix += f"; response={detail}"
+            raise AlibabaApiError(
+                f"1688 HTTP 请求失败：HTTP {response.status_code}{suffix}"
+            ) from exc
         except httpx.HTTPError as exc:
             raise AlibabaApiError(f"1688 HTTP 请求失败：{exc}") from exc
         try:
