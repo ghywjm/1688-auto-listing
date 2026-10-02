@@ -373,14 +373,6 @@
               <span class="assistant-avatar">AI</span>
               <div class="assistant-copy"><div class="assistant-meta"><strong>Listing Agent</strong><time>now</time></div><p>你好，我会帮你准备这次商品发布。先填写商品名称、类目、SKU 颜色并上传必填素材。</p></div>
             </article>
-            <article class="assistant-message user">
-              <span class="assistant-avatar">你</span>
-              <div class="assistant-copy"><div class="assistant-meta"><strong>你的补充</strong><time>now</time></div><p>同行属性按清洗后的结果全部保留。</p></div>
-            </article>
-            <article class="assistant-message">
-              <span class="assistant-avatar">AI</span>
-              <div class="assistant-copy"><div class="assistant-meta"><strong>Listing Agent</strong><time>now</time></div><p>收到。风格等多选属性会去重后全部匹配实时 Schema，提交时使用平台要求的对象数组格式。</p></div>
-            </article>
           </div>
           <div class="assistant-suggestions" aria-label="快捷消息">
             <button type="button" data-assistant-prompt="标题突出秋冬百搭和画家帽风格">标题方向</button>
@@ -391,7 +383,7 @@
             <textarea id="assistant-input" rows="2" placeholder="补充要求，或问我当前任务状态…"></textarea>
             <button class="assistant-send" type="submit" aria-label="发送消息">↑</button>
           </form>
-          <p class="assistant-note">这是界面样本。正式版本会把消息保存到当前 Session，不改变左侧任务提交流程。</p>
+          <p class="assistant-note">消息、输入和已上传素材会保存到当前 Session，刷新页面后可以继续。</p>
           <div class="assistant-context">
             <div class="assistant-context-label"><span>当前上下文</span><span>4 items</span></div>
             <div class="assistant-context-row"><span>商品名称</span><b id="context-product-name">待填写</b></div>
@@ -422,9 +414,15 @@
       const publishPolicyInput = document.querySelector('#publish-policy');
       const albumNameInput = document.querySelector('#album-name');
       const files = { main: [], sku: [], detail_image: [], moban: [], main_video: [], intro_video: [] };
+      let remoteAssets = [];
       const LISTING_DRAFT_CACHE_KEY = 'listing_command_create_draft_v1';
       const LISTING_DRAFT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
       let toastTimer;
+      let draftSyncTimer;
+      let draftSyncQueue = Promise.resolve();
+      let draftSessionId = null;
+      let draftSessionRevision = 0;
+      const uploadedFileKeys = new Set();
       let draftCompleted = false;
       const nodeDetails = {
         input: { kicker: 'Selected / input', title: '商品输入', copy: '创建任务只确认商品事实和素材，系统会用这些输入启动后续工作流.', facts: [['商品名称', '贝雷帽女秋冬百搭'], ['目标类目', '成人帽'], ['主图 / SKU', '1 / 3 张已就绪'], ['可选素材', '详情图、模板、视频']] },
@@ -454,16 +452,44 @@
           return null;
         }
       }
+      function publishPolicyValue() {
+        const policy = publishPolicyInput.value || '发布前确认';
+        return policy === '自动发布' ? 'AUTO' : policy === '仅生成草稿' ? 'DRAFT_ONLY' : 'CONFIRM_BEFORE_PUBLISH';
+      }
+      function publishPolicyLabel(value) {
+        return value === 'AUTO' ? '自动发布' : value === 'DRAFT_ONLY' ? '仅生成草稿' : '发布前确认';
+      }
+      function draftPayload() {
+        return {
+          revision: draftSessionRevision,
+          product_name: productNameInput.value.trim() || null,
+          category_intent: categoryInput.value.trim(),
+          sku_colors: normalizeSkuColors(skuColorsInput.value),
+          pricing_intent: 'specification',
+          publish_policy: publishPolicyValue(),
+          album_name: albumNameInput.value.trim() || null,
+        };
+      }
+      function fileKey(slot, file) {
+        return [slot, file.name, file.size, file.lastModified].join(':');
+      }
+      function slotAssetCount(slot) {
+        const persisted = remoteAssets.filter(asset => asset.slot === slot).length;
+        const waiting = files[slot].filter(file => !uploadedFileKeys.has(fileKey(slot, file))).length;
+        return persisted + waiting;
+      }
       function refreshDraftState() {
         const productName = productNameInput.value.trim();
         const category = categoryInput.value.trim();
         const colors = normalizeSkuColors(skuColorsInput.value);
-        const assetsReady = files.main.length > 0 && files.sku.length > 0;
+        const mainCount = slotAssetCount('main');
+        const skuCount = slotAssetCount('sku');
+        const assetsReady = mainCount > 0 && skuCount > 0;
         const readyCount = Number(Boolean(productName)) + Number(Boolean(category)) + Number(colors.length > 0) + Number(assetsReady);
         document.querySelector('#context-product-name').textContent = productName || '待填写';
         document.querySelector('#context-category').textContent = category || '待填写';
         document.querySelector('#context-sku-colors').textContent = colors.join('、') || '待填写';
-        document.querySelector('#context-assets').textContent = files.main.length || files.sku.length ? files.main.length + ' / ' + files.sku.length + ' 已选择' : '待上传';
+        document.querySelector('#context-assets').textContent = mainCount || skuCount ? mainCount + ' / ' + skuCount + ' 已上传' : '待上传';
         document.querySelector('#completion-count').textContent = '输入完整度 ' + readyCount + ' / 4';
         document.querySelector('#completion-copy').textContent = readyCount === 4 ? ' · 必填输入均已就绪' : ' · 请补齐商品名称、类目、颜色和必填素材';
       }
@@ -478,6 +504,8 @@
             skuColors: skuColorsInput.value,
             publishPolicy: publishPolicyInput.value,
             albumName: albumNameInput.value,
+            sessionId: draftSessionId,
+            sessionRevision: draftSessionRevision,
           }));
           document.querySelector('#draft-state').textContent = '草稿已保存';
         } catch (error) {
@@ -485,14 +513,20 @@
         }
         refreshDraftState();
       }
+      function applyCachedDraft(cached) {
+        if (!cached) return;
+        productNameInput.value = cached.productName || '';
+        categoryInput.value = cached.categoryIntent || '';
+        skuColorsInput.value = cached.skuColors || '';
+        publishPolicyInput.value = cached.publishPolicy || '发布前确认';
+        albumNameInput.value = cached.albumName || '1688自动上架';
+        draftSessionId = cached.sessionId || null;
+        draftSessionRevision = Number(cached.sessionRevision || 0);
+      }
       function restoreDraft() {
         const cached = readDraft();
         if (cached) {
-          productNameInput.value = cached.productName || '';
-          categoryInput.value = cached.categoryIntent || '';
-          skuColorsInput.value = cached.skuColors || '';
-          publishPolicyInput.value = cached.publishPolicy || '发布前确认';
-          albumNameInput.value = cached.albumName || '1688自动上架';
+          applyCachedDraft(cached);
           document.querySelector('#draft-state').textContent = '草稿已恢复';
         }
         refreshDraftState();
@@ -502,20 +536,32 @@
         Object.keys(files).forEach(slot => {
           const meta = document.querySelector('#asset-' + slot + '-meta');
           const state = document.querySelector('#asset-' + slot + '-state');
-          if (meta) meta.textContent = files[slot].length + ' / ' + limits[slot] + (slot === 'main' || slot === 'sku' ? ' · 必填' : ' · 可选');
-          if (state) state.textContent = files[slot].length ? '已选择' : '待上传';
+          const count = slotAssetCount(slot);
+          if (meta) meta.textContent = count + ' / ' + limits[slot] + (slot === 'main' || slot === 'sku' ? ' · 必填' : ' · 可选');
+          if (state) state.textContent = count ? '已上传' : '待上传';
         });
         const preview = document.querySelector('.product-visual img');
         if (files.main[0]) preview.src = URL.createObjectURL(files.main[0]);
+        else {
+          const mainAsset = remoteAssets.find(asset => asset.slot === 'main');
+          if (mainAsset && draftSessionId) preview.src = '/api/v2/agent/sessions/' + encodeURIComponent(draftSessionId) + '/assets/' + encodeURIComponent(mainAsset.asset_id) + '/content';
+        }
         refreshDraftState();
       }
       function chooseSlot(slot) { document.querySelector('#file-' + slot).click(); }
       document.querySelectorAll('.asset-add').forEach(link => link.addEventListener('click', event => { event.preventDefault(); chooseSlot(link.dataset.slot); }));
-      document.querySelectorAll('input[type="file"][data-slot]').forEach(input => input.addEventListener('change', () => {
+      document.querySelectorAll('input[type="file"][data-slot]').forEach(input => input.addEventListener('change', async () => {
         const slot = input.dataset.slot;
         files[slot] = Array.from(input.files || []);
         if (slot === 'main' || slot === 'moban' || slot === 'main_video' || slot === 'intro_video') files[slot] = files[slot].slice(0, 1);
         refreshAssetMeta();
+        if (!files[slot].length) return;
+        try {
+          await ensureDraftSession();
+          await uploadSelectedAssets(slot);
+        } catch (error) {
+          showToast(SampleAPI.errorMessage(error), true);
+        }
       }));
       function normalizeSkuColors(value) {
         const seen = new Set();
@@ -526,62 +572,267 @@
           return true;
         });
       }
-      async function createTask() {
+      async function ensureDraftSession() {
+        if (draftSessionId) return draftSessionId;
+        const session = await SampleAPI.createSession({
+          action: 'CREATE_LISTING',
+          product_name: productNameInput.value.trim() || null,
+          category_intent: categoryInput.value.trim(),
+          sku_colors: normalizeSkuColors(skuColorsInput.value),
+          publish_policy: publishPolicyValue(),
+          pricing_intent: 'specification',
+        });
+        draftSessionId = session.session_id;
+        draftSessionRevision = 0;
+        persistDraft();
+        document.querySelector('#draft-state').textContent = 'Session 草稿已创建';
+        return draftSessionId;
+      }
+      async function syncDraftSession() {
+        const operation = draftSyncQueue.catch(() => undefined).then(async () => {
+          await ensureDraftSession();
+          const update = async () => {
+            const session = await SampleAPI.patchSessionDraft(draftSessionId, draftPayload());
+            draftSessionRevision = session.revision;
+            persistDraft();
+            document.querySelector('#draft-state').textContent = '草稿已同步';
+            return session;
+          };
+          try {
+            return await update();
+          } catch (error) {
+            if (error && error.status === 409) {
+              const latest = await SampleAPI.getSession(draftSessionId);
+              draftSessionRevision = latest.revision;
+              return update();
+            }
+            throw error;
+          }
+        });
+        draftSyncQueue = operation;
+        return operation;
+      }
+      function scheduleDraftSync() {
+        window.clearTimeout(draftSyncTimer);
+        draftSyncTimer = window.setTimeout(() => {
+          syncDraftSession().catch(error => {
+            document.querySelector('#draft-state').textContent = '本地草稿已保存';
+            console.warn('Session 草稿同步失败', error);
+          });
+        }, 500);
+      }
+      async function uploadSelectedAssets(slot) {
+        await ensureDraftSession();
+        for (const file of files[slot]) {
+          const key = fileKey(slot, file);
+          const exists = remoteAssets.some(asset => asset.slot === slot && asset.original_name === file.name && asset.size_bytes === file.size);
+          if (uploadedFileKeys.has(key) || exists) {
+            uploadedFileKeys.add(key);
+            continue;
+          }
+          const asset = await SampleAPI.uploadAsset(draftSessionId, slot, file);
+          remoteAssets.push(asset);
+          uploadedFileKeys.add(key);
+        }
+        refreshAssetMeta();
+        persistDraft();
+      }
+      async function uploadAllSelectedAssets() {
+        for (const slot of Object.keys(files)) {
+          if (files[slot].length) await uploadSelectedAssets(slot);
+        }
+      }
+      function applySessionDraft(session) {
+        const context = session.product_context || {};
+        const goal = session.goal || {};
+        productNameInput.value = context.product_name || '';
+        categoryInput.value = context.category_intent || '';
+        skuColorsInput.value = Array.isArray(context.sku_colors) ? context.sku_colors.join('、') : '';
+        publishPolicyInput.value = publishPolicyLabel(goal.publish_policy);
+        albumNameInput.value = session.album_name || '1688自动上架';
+        draftSessionRevision = session.revision;
+      }
+      function formatMessageTime(value) {
+        if (!value) return 'now';
+        const date = new Date(value);
+        return Number.isNaN(date.getTime()) ? 'now' : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+      }
+      function appendAssistantMessage(message, action) {
+        const isUser = message.role === 'user';
+        const article = document.createElement('article');
+        article.className = 'assistant-message' + (isUser ? ' user' : '');
+        const avatar = document.createElement('span');
+        avatar.className = 'assistant-avatar';
+        avatar.textContent = isUser ? '你' : 'AI';
+        const copy = document.createElement('div');
+        copy.className = 'assistant-copy';
+        const meta = document.createElement('div');
+        meta.className = 'assistant-meta';
+        const author = document.createElement('strong');
+        author.textContent = isUser ? '你的补充' : 'Listing Agent';
+        const time = document.createElement('time');
+        time.textContent = formatMessageTime(message.created_at);
+        const content = document.createElement('p');
+        content.textContent = message.content;
+        meta.append(author, time);
+        copy.append(meta, content);
+        if (action && action.status === 'PENDING') {
+          const controls = document.createElement('div');
+          controls.className = 'assistant-suggestions';
+          const confirm = document.createElement('button');
+          confirm.type = 'button';
+          confirm.textContent = '确认执行';
+          confirm.addEventListener('click', () => executeConfirmedAction(action));
+          const cancel = document.createElement('button');
+          cancel.type = 'button';
+          cancel.textContent = '取消';
+          cancel.addEventListener('click', () => cancelPendingAction(action));
+          controls.append(confirm, cancel);
+          copy.appendChild(controls);
+        }
+        article.append(avatar, copy);
+        assistantMessages.appendChild(article);
+      }
+      function renderAssistantMessages(messages, actions) {
+        assistantMessages.replaceChildren();
+        const actionMap = new Map((actions || []).map(action => [action.action_id, action]));
+        if (!messages.length) {
+          appendAssistantMessage({ role: 'assistant', content: '你好，我会帮你准备这次商品发布。先填写商品名称、类目、SKU 颜色并上传必填素材。' });
+        } else {
+          messages.forEach(message => appendAssistantMessage(message, actionMap.get(message.metadata && message.metadata.action_id)));
+        }
+        assistantMessages.scrollTop = assistantMessages.scrollHeight;
+      }
+      async function restoreAssistantSession() {
+        const cached = readDraft();
+        if (!draftSessionId && cached && cached.sessionId) draftSessionId = cached.sessionId;
+        if (!draftSessionId) {
+          renderAssistantMessages([], []);
+          return;
+        }
+        try {
+          const [session, assets, messages, actions] = await Promise.all([
+            SampleAPI.getSession(draftSessionId),
+            SampleAPI.getAssets(draftSessionId),
+            SampleAPI.getMessages(draftSessionId),
+            SampleAPI.getAssistantActions(draftSessionId),
+          ]);
+          const serverUpdatedAt = Date.parse(session.updated_at || '') || 0;
+          if (!cached || cached.timestamp <= serverUpdatedAt) applySessionDraft(session);
+          else draftSessionRevision = session.revision;
+          remoteAssets = assets;
+          renderAssistantMessages(messages, actions);
+          refreshAssetMeta();
+          persistDraft();
+          if (cached && cached.timestamp > serverUpdatedAt) scheduleDraftSync();
+        } catch (error) {
+          if (error && error.status === 404) {
+            draftSessionId = null;
+            draftSessionRevision = 0;
+            persistDraft();
+            renderAssistantMessages([], []);
+            return;
+          }
+          showToast(SampleAPI.errorMessage(error), true);
+        }
+      }
+      async function sendAssistantTurn(content) {
+        window.clearTimeout(draftSyncTimer);
+        await syncDraftSession();
+        const result = await SampleAPI.sendAssistantTurn(draftSessionId, content);
+        const [messages, actions] = await Promise.all([
+          SampleAPI.getMessages(draftSessionId),
+          SampleAPI.getAssistantActions(draftSessionId),
+        ]);
+        renderAssistantMessages(messages, actions);
+        return result;
+      }
+      async function createTask(assistantAction) {
+        window.clearTimeout(draftSyncTimer);
         const productName = productNameInput.value.trim();
         const category = categoryInput.value.trim();
         const skuColors = normalizeSkuColors(skuColorsInput.value);
-        if (!productName || !category || !skuColors.length || !files.main.length || !files.sku.length) {
+        if (!productName || !category || !skuColors.length || !slotAssetCount('main') || !slotAssetCount('sku')) {
           showToast('请填写商品名称、类目和 SKU 颜色，并上传主图和至少一张 SKU 图片', true); return;
         }
         startButton.disabled = true; flowStart.disabled = true;
         startButton.textContent = '正在创建…';
         try {
-          const policy = publishPolicyInput.value || '发布前确认';
-          const publishPolicy = policy === '自动发布' ? 'AUTO' : policy === '仅生成草稿' ? 'DRAFT_ONLY' : 'CONFIRM_BEFORE_PUBLISH';
+          await ensureDraftSession();
+          await uploadAllSelectedAssets();
           const albumName = albumNameInput.value.trim() || null;
-          const session = await SampleAPI.createSession({ action: 'CREATE_LISTING', product_name: productName, category_intent: category, sku_colors: skuColors, publish_policy: publishPolicy, pricing_intent: 'specification' });
-          const uploadSlots = Object.keys(files).filter(slot => files[slot].length);
-          for (const slot of uploadSlots) {
-            for (const file of files[slot]) await SampleAPI.uploadAsset(session.session_id, slot, file);
+          let taskId;
+          let runId;
+          if (assistantAction) {
+            const result = await SampleAPI.confirmAssistantAction(draftSessionId, assistantAction.action_id);
+            if (result.status === 'REJECTED' || result.status === 'EXPIRED' || result.status === 'CANCELLED') throw new Error(result.detail || '助手动作未执行');
+            taskId = result.task_id;
+            runId = result.run_id;
+          } else {
+            await syncDraftSession();
+            const committed = await SampleAPI.commitSession(draftSessionId, { album_name: albumName });
+            const run = await SampleAPI.startRun(draftSessionId, assistantInput.value.trim());
+            taskId = committed.task_id;
+            runId = run.run_id;
           }
-          const committed = await SampleAPI.commitSession(session.session_id, { album_name: albumName });
-          const run = await SampleAPI.startRun(session.session_id, document.querySelector('#assistant-input').value.trim());
-          const target = 'workbench-sample.html?task_id=' + encodeURIComponent(committed.task_id) + '&session=' + encodeURIComponent(session.session_id) + '&run=' + encodeURIComponent(run.run_id);
+          const target = 'workbench-sample.html?task_id=' + encodeURIComponent(taskId) + '&session=' + encodeURIComponent(draftSessionId) + '&run=' + encodeURIComponent(runId);
           draftCompleted = true;
           localStorage.removeItem(LISTING_DRAFT_CACHE_KEY);
-          if (window.SampleNavigation) window.SampleNavigation.goTask(committed.task_id, session.session_id, run.run_id);
+          if (window.SampleNavigation) window.SampleNavigation.goTask(taskId, draftSessionId, runId);
           else window.location.assign(target);
         } catch (error) {
           showToast(SampleAPI.errorMessage(error), true);
           startButton.disabled = false; flowStart.disabled = false; startButton.textContent = '开始创建任务 →';
         }
       }
+      async function executeConfirmedAction(action) {
+        if (action.intent === 'CREATE_TASK') return createTask(action);
+        try {
+          const result = await SampleAPI.confirmAssistantAction(draftSessionId, action.action_id);
+          if (result.status === 'REJECTED') throw new Error(result.detail || '动作已被拒绝');
+          const session = await SampleAPI.getSession(draftSessionId);
+          applySessionDraft(session);
+          const [messages, actions] = await Promise.all([SampleAPI.getMessages(draftSessionId), SampleAPI.getAssistantActions(draftSessionId)]);
+          renderAssistantMessages(messages, actions);
+          persistDraft();
+          refreshDraftState();
+          showToast(result.detail || '操作已执行');
+        } catch (error) {
+          showToast(SampleAPI.errorMessage(error), true);
+        }
+      }
+      async function cancelPendingAction(action) {
+        try {
+          await SampleAPI.cancelAssistantAction(draftSessionId, action.action_id);
+          const [messages, actions] = await Promise.all([SampleAPI.getMessages(draftSessionId), SampleAPI.getAssistantActions(draftSessionId)]);
+          renderAssistantMessages(messages, actions);
+          showToast('操作已取消');
+        } catch (error) {
+          showToast(SampleAPI.errorMessage(error), true);
+        }
+      }
       taskForm.addEventListener('submit', event => { event.preventDefault(); createTask(); });
       startButton.addEventListener('click', createTask);
       const assistantInput = document.querySelector('#assistant-input');
       const assistantMessages = document.querySelector('#assistant-messages');
-      [productNameInput, categoryInput, skuColorsInput, albumNameInput].forEach(input => input.addEventListener('input', persistDraft));
-      publishPolicyInput.addEventListener('change', persistDraft);
+      [productNameInput, categoryInput, skuColorsInput, albumNameInput].forEach(input => input.addEventListener('input', () => { persistDraft(); scheduleDraftSync(); }));
+      publishPolicyInput.addEventListener('change', () => { persistDraft(); scheduleDraftSync(); });
       window.addEventListener('pagehide', persistDraft);
       document.querySelectorAll('[data-assistant-prompt]').forEach(button => button.addEventListener('click', () => {
         assistantInput.value = button.dataset.assistantPrompt;
         assistantInput.focus();
       }));
-      document.querySelector('#assistant-form').addEventListener('submit', event => {
+      document.querySelector('#assistant-form').addEventListener('submit', async event => {
         event.preventDefault();
         const content = assistantInput.value.trim();
         if (!content) return;
-        const message = document.createElement('article');
-        message.className = 'assistant-message user';
-        message.innerHTML = `<span class="assistant-avatar">你</span><div class="assistant-copy"><div class="assistant-meta"><strong>你的补充</strong><time>now</time></div><p></p></div>`;
-        message.querySelector('p').textContent = content;
-        assistantMessages.appendChild(message);
         assistantInput.value = '';
-        const reply = document.createElement('article');
-        reply.className = 'assistant-message';
-        reply.innerHTML = '<span class="assistant-avatar">AI</span><div class="assistant-copy"><div class="assistant-meta"><strong>Listing Agent</strong><time>now</time></div><p>已记录这条要求。提交后会原样写入本次 Agent Run，并可在工作台恢复。</p></div>';
-        assistantMessages.appendChild(reply);
-        assistantMessages.scrollTop = assistantMessages.scrollHeight;
+        try {
+          await sendAssistantTurn(content);
+        } catch (error) {
+          assistantInput.value = content;
+          showToast(SampleAPI.errorMessage(error), true);
+        }
       });
       flowStart.addEventListener('click', createTask);
       document.querySelectorAll('.flow-node').forEach(node => node.addEventListener('click', () => {
@@ -595,6 +846,7 @@
         inspectorFacts.innerHTML = detail.facts.map(([label, value]) => `<div class="flow-fact"><span>${label}</span><strong>${value}</strong></div>`).join('');
       }));
       restoreDraft();
+      restoreAssistantSession();
     </script>
   </body>
 </html>

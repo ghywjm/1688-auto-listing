@@ -624,6 +624,20 @@ def assistant_turn(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.get(
+    "/sessions/{session_id}/assistant/actions",
+    response_model=list[AssistantAction],
+)
+def list_assistant_actions(
+    session_id: str,
+    request: Request,
+) -> list[AssistantAction]:
+    """读取 Session 的持久化助手动作，用于刷新后恢复确认状态。"""
+    repository = get_session_repository(request)
+    _load_session(repository, session_id)
+    return repository.list_assistant_actions(session_id)
+
+
 @router.post(
     "/sessions/{session_id}/assistant/actions/{action_id}/confirm",
     response_model=CommandResult,

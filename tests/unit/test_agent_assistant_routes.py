@@ -70,6 +70,25 @@ def test_assistant_turn_persists_user_and_assistant_messages(tmp_path: Path) -> 
     assert [message["role"] for message in messages] == ["user", "assistant"]
 
 
+def test_pending_assistant_actions_can_be_restored_after_refresh(tmp_path: Path) -> None:
+    client, _ = _client(tmp_path, CreateParser())
+    client.post("/api/v2/agent/sessions", json={"session_id": "SESSION-RESTORE"})
+    turn = client.post(
+        "/api/v2/agent/sessions/SESSION-RESTORE/assistant/turns",
+        json={"content": "创建一个任务"},
+    ).json()
+
+    response = client.get(
+        "/api/v2/agent/sessions/SESSION-RESTORE/assistant/actions"
+    )
+
+    assert response.status_code == 200
+    assert [item["action_id"] for item in response.json()] == [
+        turn["action"]["action_id"]
+    ]
+    assert response.json()[0]["status"] == "PENDING"
+
+
 def test_assistant_model_failure_falls_back_without_breaking_turn(tmp_path: Path) -> None:
     client, _ = _client(tmp_path, FailingParser())
     client.post("/api/v2/agent/sessions", json={"session_id": "SESSION-FALLBACK"})
