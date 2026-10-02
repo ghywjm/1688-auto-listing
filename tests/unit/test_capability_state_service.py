@@ -76,3 +76,36 @@ def test_available_actions_provider_comes_from_same_capability_result(tmp_path) 
             if item.name == capability
         )
         assert service.available_actions("SESSION-ACTIONS", capability) == set(expected)
+
+
+def test_failed_code_capability_exposes_checkpoint_resume(tmp_path) -> None:
+    """标题或属性失败后应允许从各自 checkpoint 单独恢复。"""
+    repository = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
+    repository.save(
+        AgentSession(session_id="SESSION-FAILED-TITLE", active_task_id="TASK-1")
+    )
+    repository.save_agent_run(
+        AgentRun(
+            run_id="RUN-FAILED-TITLE",
+            session_id="SESSION-FAILED-TITLE",
+            status=AgentRunStatus.WAITING_EXTERNAL,
+            started_at=datetime.now(UTC),
+            result={
+                "title_result": {
+                    "execution_status": "FAILED",
+                    "business_status": "FAILED",
+                    "publishable": False,
+                    "failure_reason": "模型供应端暂时不可用",
+                }
+            },
+        )
+    )
+    service = CapabilityStateService(session_repo=repository)
+
+    state = next(
+        item
+        for item in service.get("SESSION-FAILED-TITLE").capabilities
+        if item.name == "title"
+    )
+
+    assert state.available_actions == ["resume"]

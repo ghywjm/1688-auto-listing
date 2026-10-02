@@ -202,6 +202,8 @@ class CapabilityStateService:
             actions.append("refresh")
         if name == "images" and technical in {"FAILED", "INVALID"} and remaining > 0:
             actions.append("retry")
+        if name in {"title", "attributes"} and technical == "FAILED" and remaining > 0:
+            actions.append("resume")
         if technical in {"WAITING_USER", "WAITING_EXTERNAL"}:
             actions.append("resume")
         if normalized is not None or status_artifact is not None:
