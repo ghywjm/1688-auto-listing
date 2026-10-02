@@ -191,6 +191,14 @@ class Settings(BaseSettings):
         default=0.3,
         validation_alias=AliasChoices("IMAGE_KEYWORD_FILTER_TEMPERATURE"),
     )
+    assistant_model: str = Field(
+        default="qwen3.6-plus",
+        validation_alias=AliasChoices("ASSISTANT_MODEL"),
+    )
+    assistant_temperature: float = Field(
+        default=0.2,
+        validation_alias=AliasChoices("ASSISTANT_TEMPERATURE"),
+    )
     model_request_timeout_seconds: float = Field(
         default=360,
         gt=0,

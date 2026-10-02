@@ -101,3 +101,20 @@ def test_fallback_model_is_disabled_without_api_key(monkeypatch) -> None:
     fallback = get_model_fallback_config()
 
     assert fallback.enabled is False
+
+
+def test_settings_loads_and_applies_assistant_model_configuration(monkeypatch) -> None:
+    """助手模型必须进入与其他代码化模型相同的运行时配置。"""
+    monkeypatch.delenv("ASSISTANT_MODEL", raising=False)
+    monkeypatch.delenv("ASSISTANT_TEMPERATURE", raising=False)
+    app_module = importlib.import_module("auto_listing.app")
+    settings = Settings(
+        _env_file=None,
+        assistant_model="assistant-test-model",
+        assistant_temperature=0.15,
+    )
+
+    app_module.configure_model_runtime_environment(settings)
+
+    assert get_service_model("assistant") == "assistant-test-model"
+    assert get_model_config()["assistant"]["temperature"] == 0.15

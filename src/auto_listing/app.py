@@ -75,6 +75,8 @@ def configure_model_runtime_environment(settings: Settings) -> None:
         "TITLE_SLOT_REPAIR_TEMPERATURE": settings.title_slot_repair_temperature,
         "IMAGE_KEYWORD_FILTER_MODEL": settings.image_keyword_filter_model,
         "IMAGE_KEYWORD_FILTER_TEMPERATURE": settings.image_keyword_filter_temperature,
+        "ASSISTANT_MODEL": settings.assistant_model,
+        "ASSISTANT_TEMPERATURE": settings.assistant_temperature,
         "MODEL_REQUEST_TIMEOUT_SECONDS": settings.model_request_timeout_seconds,
         "MODEL_RETRY_MAX_ATTEMPTS": settings.model_retry_max_attempts,
         "MODEL_RETRY_INITIAL_DELAY_SECONDS": settings.model_retry_initial_delay_seconds,

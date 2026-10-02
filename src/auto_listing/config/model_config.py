@@ -67,6 +67,12 @@ def get_model_config() -> dict[str, dict[str, str | float]]:
             "model": os.getenv("IMAGE_KEYWORD_FILTER_MODEL", "qwen3.6-plus"),
             "temperature": float(os.getenv("IMAGE_KEYWORD_FILTER_TEMPERATURE", "0.3")),
         },
+
+        # 7. Session AI 助手意图解析
+        "assistant": {
+            "model": os.getenv("ASSISTANT_MODEL", "qwen3.6-plus"),
+            "temperature": float(os.getenv("ASSISTANT_TEMPERATURE", "0.2")),
+        },
     }
 
 
