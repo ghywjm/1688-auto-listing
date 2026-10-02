@@ -34,7 +34,7 @@ from auto_listing.domain.agent_session import (
     ProductContext,
     PublishPolicy,
 )
-from auto_listing.domain.errors import WorkflowInputError
+from auto_listing.domain.errors import InvalidStateTransitionError, WorkflowInputError
 from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
 from auto_listing.domain.session_asset import SessionAsset
 from auto_listing.domain.task_input import InputSlot
@@ -89,8 +89,24 @@ class GetSessionResponse(BaseModel):
     goal: dict[str, Any] | None
     product_context: dict[str, Any]
     active_task_id: str | None
+    album_name: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class UpdateSessionDraftRequest(BaseModel):
+    """使用 Session revision 更新创建页可编辑草稿。"""
+
+    revision: int = Field(ge=0)
+    product_name: str | None = None
+    product_code: str | None = None
+    category_intent: str | None = None
+    category_id: int | None = None
+    sku_colors: list[str] | None = None
+    pricing_intent: str | None = None
+    publish_policy: PublishPolicy | None = None
+    album_name: str | None = None
+    instruction: str | None = None
 
 
 class CommitSessionRequest(BaseModel):
@@ -213,6 +229,30 @@ def _load_session(repository: AgentSessionRepository, session_id: str) -> AgentS
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Session {session_id} not found",
         ) from exc
+
+
+def _session_response(session: AgentSession) -> GetSessionResponse:
+    """把 Session 转换为创建页与助手共用的公开响应。"""
+    album_name = session.metadata.get("album_name")
+    return GetSessionResponse(
+        session_id=session.session_id,
+        status=session.status,
+        revision=session.revision,
+        goal=session.goal.model_dump(mode="json") if session.goal else None,
+        product_context=session.product_context.model_dump(mode="json"),
+        active_task_id=session.active_task_id,
+        album_name=str(album_name) if album_name else None,
+        created_at=session.created_at,
+        updated_at=session.updated_at,
+    )
+
+
+def _clean_text(value: str | None) -> str | None:
+    """去除表单文本首尾空白，并把空字符串规范为 None。"""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
 
 
 def _capability_artifacts(request: Request, task_id: str) -> ArtifactStore | None:
@@ -399,16 +439,90 @@ def create_session(value: CreateSessionRequest, request: Request) -> CreateSessi
 def get_session(session_id: str, request: Request) -> GetSessionResponse:
     """执行 get_session 对应的处理逻辑。"""
     session = _load_session(get_session_repository(request), session_id)
-    return GetSessionResponse(
-        session_id=session.session_id,
-        status=session.status,
-        revision=session.revision,
-        goal=session.goal.model_dump(mode="json") if session.goal else None,
-        product_context=session.product_context.model_dump(mode="json"),
-        active_task_id=session.active_task_id,
-        created_at=session.created_at,
-        updated_at=session.updated_at,
+    return _session_response(session)
+
+
+@router.patch(
+    "/sessions/{session_id}/draft",
+    response_model=GetSessionResponse,
+)
+def update_session_draft(
+    session_id: str,
+    value: UpdateSessionDraftRequest,
+    request: Request,
+) -> GetSessionResponse:
+    """按 revision 更新尚未 Commit 的 Session 草稿。"""
+    repository = get_session_repository(request)
+    session = _load_session(repository, session_id)
+    if session.active_task_id:
+        raise HTTPException(status_code=409, detail="已提交 Session 不能修改草稿")
+    if session.status is AgentSessionStatus.CANCELLED:
+        raise HTTPException(status_code=409, detail="已取消 Session 不能修改草稿")
+    if session.revision != value.revision:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Session {session_id} revision mismatch: "
+                f"expected {value.revision}, got {session.revision}"
+            ),
+        )
+
+    supplied = value.model_fields_set
+    context_updates: dict[str, object] = {}
+    for field_name in (
+        "product_name",
+        "product_code",
+        "category_intent",
+        "category_id",
+        "sku_colors",
+        "pricing_intent",
+    ):
+        if field_name not in supplied:
+            continue
+        field_value = getattr(value, field_name)
+        if isinstance(field_value, str):
+            field_value = _clean_text(field_value)
+        context_updates[field_name] = field_value
+    context_updates["updated_at"] = datetime.now(UTC)
+    product_context = session.product_context.model_copy(update=context_updates)
+    product_context = ProductContext.model_validate(product_context.model_dump())
+
+    goal = session.goal or ListingGoal(action=ListingAction.CREATE_LISTING)
+    goal_updates: dict[str, object] = {}
+    if "publish_policy" in supplied and value.publish_policy is not None:
+        goal_updates["publish_policy"] = value.publish_policy
+    if "instruction" in supplied:
+        goal_updates["instruction"] = _clean_text(value.instruction) or ""
+    if goal_updates:
+        goal = goal.model_copy(update=goal_updates)
+
+    metadata = dict(session.metadata)
+    if "album_name" in supplied:
+        album_name = _clean_text(value.album_name)
+        if album_name is None:
+            metadata.pop("album_name", None)
+        else:
+            metadata["album_name"] = album_name
+
+    updated = session.model_copy(
+        update={
+            "goal": goal,
+            "product_context": product_context,
+            "metadata": metadata,
+            "updated_at": datetime.now(UTC),
+        }
     )
+    try:
+        repository.save(updated)
+    except InvalidStateTransitionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    saved = repository.load(session_id)
+    repository.append_event(
+        session_id,
+        "SESSION_DRAFT_UPDATED",
+        {"fields": sorted(supplied - {"revision"}), "revision": saved.revision},
+    )
+    return _session_response(saved)
 
 
 @router.post(
@@ -440,6 +554,17 @@ def send_message(
         message_id=message.message_id,
         status=session.status,
     )
+
+
+@router.get(
+    "/sessions/{session_id}/messages",
+    response_model=list[AgentMessage],
+)
+def list_messages(session_id: str, request: Request) -> list[AgentMessage]:
+    """稳定读取 Session 的持久化消息。"""
+    repository = get_session_repository(request)
+    _load_session(repository, session_id)
+    return repository.list_messages(session_id)
 
 
 @router.post(

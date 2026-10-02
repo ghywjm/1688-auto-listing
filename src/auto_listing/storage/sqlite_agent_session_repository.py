@@ -386,7 +386,7 @@ class SQLiteAgentSessionRepository:
                 SELECT message_id, session_id, role, content, created_at, metadata_json
                 FROM agent_messages
                 WHERE session_id = ?
-                ORDER BY created_at ASC
+                ORDER BY created_at ASC, message_id ASC
                 LIMIT ?
                 """,
                 (session_id, limit),

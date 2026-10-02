@@ -18,8 +18,8 @@ from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 from auto_listing.web.server import create_app
 from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
 from auto_listing.domain.agent_session import (
-    AgentSession, AgentSessionStatus, PendingInteraction,
-    PendingInteractionType, ProductContext,
+    AgentMessage, AgentSession, AgentSessionStatus, PendingInteraction,
+    PendingInteractionType, ProductContext, PublishPolicy,
 )
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -239,6 +239,121 @@ def _client(tmp_path: Path) -> TestClient:
             task_commit_service=commit_service,
         )
     )
+
+
+def test_patch_draft_uses_revision_normalizes_fields_and_records_event(
+    tmp_path: Path,
+) -> None:
+    client = _client(tmp_path)
+    client.post(
+        "/api/v2/agent/sessions",
+        json={"session_id": "SESSION-DRAFT"},
+    )
+    revision = client.get("/api/v2/agent/sessions/SESSION-DRAFT").json()["revision"]
+
+    patched = client.patch(
+        "/api/v2/agent/sessions/SESSION-DRAFT/draft",
+        json={
+            "revision": revision,
+            "product_name": " 贝雷帽 ",
+            "category_intent": " 成人帽 ",
+            "sku_colors": ["黑色", "米色", "黑色"],
+            "publish_policy": "DRAFT_ONLY",
+            "album_name": " 秋冬帽子 ",
+            "instruction": " 生成简洁标题 ",
+        },
+    )
+
+    assert patched.status_code == 200
+    body = patched.json()
+    assert body["revision"] == revision + 1
+    assert body["product_context"]["product_name"] == "贝雷帽"
+    assert body["product_context"]["category_intent"] == "成人帽"
+    assert body["product_context"]["sku_colors"] == ["黑色", "米色"]
+    assert body["goal"]["publish_policy"] == PublishPolicy.DRAFT_ONLY.value
+    assert body["goal"]["instruction"] == "生成简洁标题"
+    assert body["album_name"] == "秋冬帽子"
+    events = client.get("/api/v2/agent/sessions/SESSION-DRAFT/events").json()
+    assert events[-1]["event_type"] == "SESSION_DRAFT_UPDATED"
+
+
+def test_patch_draft_rejects_stale_revision_and_committed_session(
+    tmp_path: Path,
+) -> None:
+    client = _client(tmp_path)
+    client.post(
+        "/api/v2/agent/sessions",
+        json={
+            "session_id": "SESSION-DRAFT-LOCKED",
+            "product_name": "贝雷帽",
+            "product_code": "BERET-001",
+            "category_intent": "成人帽",
+        },
+    )
+
+    stale = client.patch(
+        "/api/v2/agent/sessions/SESSION-DRAFT-LOCKED/draft",
+        json={"revision": 9, "product_name": "新名称"},
+    )
+    assert stale.status_code == 409
+
+    for slot in ("main", "sku"):
+        client.post(
+            "/api/v2/agent/sessions/SESSION-DRAFT-LOCKED/assets",
+            data={"slot": slot},
+            files={"file": (f"{slot}.png", _png_bytes("blue"), "image/png")},
+        )
+    committed = client.post(
+        "/api/v2/agent/sessions/SESSION-DRAFT-LOCKED/commit",
+        json={"task_id": "TASK-DRAFT-LOCKED"},
+    )
+    assert committed.status_code == 201
+    current = client.get(
+        "/api/v2/agent/sessions/SESSION-DRAFT-LOCKED"
+    ).json()
+    locked = client.patch(
+        "/api/v2/agent/sessions/SESSION-DRAFT-LOCKED/draft",
+        json={"revision": current["revision"], "product_name": "新名称"},
+    )
+    assert locked.status_code == 409
+
+
+def test_get_messages_is_stable_and_missing_session_is_404(tmp_path: Path) -> None:
+    repository = SQLiteAgentSessionRepository(tmp_path / "sessions.db")
+    repository.save(AgentSession(session_id="SESSION-MESSAGES"))
+    created_at = datetime.now(UTC)
+    repository.save_message(
+        AgentMessage(
+            message_id="msg-b",
+            session_id="SESSION-MESSAGES",
+            role="assistant",
+            content="第二条",
+            created_at=created_at,
+        )
+    )
+    repository.save_message(
+        AgentMessage(
+            message_id="msg-a",
+            session_id="SESSION-MESSAGES",
+            role="user",
+            content="第一条",
+            created_at=created_at,
+        )
+    )
+    client = TestClient(
+        create_app(
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.db"),
+            agent_session_repository=repository,
+        )
+    )
+
+    response = client.get("/api/v2/agent/sessions/SESSION-MESSAGES/messages")
+
+    assert response.status_code == 200
+    assert [item["message_id"] for item in response.json()] == ["msg-a", "msg-b"]
+    assert client.get(
+        "/api/v2/agent/sessions/SESSION-NOT-FOUND/messages"
+    ).status_code == 404
 
 
 def test_session_message_assets_commit_and_events_survive_restart(
