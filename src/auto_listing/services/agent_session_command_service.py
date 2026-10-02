@@ -259,6 +259,9 @@ class AgentSessionCommandService:
             "resume_external": True,
             "resume_capability": capability,
         }
+        input_data.update(
+            self._successful_sibling_results(session_id, excluding=capability)
+        )
         if peer_task_id:
             input_data["peer_task_id"] = peer_task_id
         run_id = await self.agent_run_scheduler.schedule_resume_run(
@@ -274,6 +277,38 @@ class AgentSessionCommandService:
             detail="已从主 Agent checkpoint 排队恢复",
             data={"capability": capability, "action": "resume"},
         )
+
+    def _successful_sibling_results(
+        self,
+        session_id: str,
+        *,
+        excluding: CapabilityName,
+    ) -> dict[str, object]:
+        """恢复单能力时携带同一 Session 已成功的兄弟能力结果。"""
+        result_keys = {
+            "title": ("title_result", "recovered_title_result"),
+            "attributes": ("attribute_result", "recovered_attribute_result"),
+            "images": ("image_result", "recovered_image_result"),
+        }
+        recovered: dict[str, object] = {}
+        for run in self.session_repo.list_agent_runs(session_id):
+            if not run.result:
+                continue
+            for name, (result_key, recovered_key) in result_keys.items():
+                if name == excluding or recovered_key in recovered:
+                    continue
+                value = run.result.get(result_key)
+                if hasattr(value, "model_dump"):
+                    value = value.model_dump(mode="json")
+                if not isinstance(value, dict):
+                    continue
+                if (
+                    value.get("execution_status") == "COMPLETED"
+                    and value.get("business_status") == "SUCCESS"
+                    and value.get("publishable") is True
+                ):
+                    recovered[recovered_key] = value
+        return recovered
 
     def stop_task(
         self,

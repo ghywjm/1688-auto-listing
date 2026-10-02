@@ -857,6 +857,26 @@ async def run_listing_agent(
                 recovered_image = ImageGroups.model_validate(image_update["image_result"])
 
         if recovered_image is not None:
+            if recovered_title is not None:
+                await app.aupdate_state(
+                    runtime_config,
+                    {
+                        "title_result": recovered_title,
+                        "error": "",
+                        "draft_issues": [],
+                    },
+                    as_node="execute_title",
+                )
+            if recovered_attribute is not None:
+                await app.aupdate_state(
+                    runtime_config,
+                    {
+                        "attribute_result": recovered_attribute,
+                        "error": "",
+                        "draft_issues": [],
+                    },
+                    as_node="execute_attributes",
+                )
             await app.aupdate_state(
                 runtime_config,
                 {
@@ -914,6 +934,24 @@ async def run_listing_agent(
                         Command(resume=resume_values),
                         config=runtime_config,
                     )
+                    recovered_capability = False
+                    if recovered_title is not None:
+                        await app.aupdate_state(
+                            runtime_config,
+                            {
+                                "title_result": recovered_title,
+                                "error": "",
+                                "draft_issues": [],
+                                "messages": [
+                                    AIMessage(
+                                        content="标题能力状态："
+                                        + recovered_title.execution_status.value
+                                    )
+                                ],
+                            },
+                            as_node="execute_title",
+                        )
+                        recovered_capability = True
                     if recovered_attribute is not None:
                         # 先让其他并行 interrupt 落盘，再从已经具备图片结果的
                         # 汇合点替换失败属性，避免提前破坏并行屏障。
@@ -932,12 +970,18 @@ async def run_listing_agent(
                             },
                             as_node="execute_attributes",
                         )
+                        recovered_capability = True
+                    if recovered_capability:
                         final_state = await app.ainvoke(
                             None,
                             config=runtime_config,
                         )
                 else:
                     final_state = dict(snapshot.values)
+                    if recovered_title is not None:
+                        final_state["title_result"] = recovered_title
+                        final_state["error"] = None
+                        final_state["draft_issues"] = []
                     if recovered_attribute is not None:
                         final_state["attribute_result"] = recovered_attribute
                         final_state["error"] = None

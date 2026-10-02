@@ -93,7 +93,18 @@ class CapabilityStateService:
         )
         if run is not None and run.session_id != session_id:
             run = None
-        result_map = (run.result if run and isinstance(run.result, dict) else {}) or {}
+        result_map = dict(
+            (run.result if run and isinstance(run.result, dict) else {}) or {}
+        )
+        for historical_run in self.session_repo.list_agent_runs(session_id):
+            historical = (
+                historical_run.result
+                if isinstance(historical_run.result, dict)
+                else {}
+            )
+            for result_key in _RESULT_KEYS.values():
+                if result_map.get(result_key) is None and historical.get(result_key) is not None:
+                    result_map[result_key] = historical[result_key]
         states = [
             self._state(name, task_id=task_id, run=run, result_map=result_map)
             for name in _LABELS
@@ -205,6 +216,8 @@ class CapabilityStateService:
         if name in {"title", "attributes"} and technical == "FAILED" and remaining > 0:
             actions.append("resume")
         if technical in {"WAITING_USER", "WAITING_EXTERNAL"}:
+            actions.append("resume")
+        if name == "images" and normalized is not None and not isinstance(result, dict):
             actions.append("resume")
         if normalized is not None or status_artifact is not None:
             actions.append("view")

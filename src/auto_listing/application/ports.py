@@ -183,6 +183,10 @@ class AgentSessionRepository(Protocol):
         """读取 Session 最近一次 Agent run。"""
         ...
 
+    def list_agent_runs(self, session_id: str) -> list[AgentRun]:
+        """按时间倒序列出 Session 的全部 Agent run。"""
+        ...
+
     def delete_agent_run(self, run_id: str) -> None:
         """删除已结束运行记录。"""
         ...

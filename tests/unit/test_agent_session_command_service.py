@@ -204,6 +204,57 @@ async def test_resume_capability_preserves_peer_task_id(tmp_path: Path) -> None:
     assert scheduler.resume_calls[0][1]["resume_capability"] == "attributes"
 
 
+@pytest.mark.asyncio
+async def test_resume_capability_carries_successful_sibling_result_from_history(
+    tmp_path: Path,
+) -> None:
+    """恢复单能力时应保留同一 Session 已成功的兄弟能力结果。"""
+    service, repository, _, scheduler, _ = _command_service(tmp_path)
+    repository.save(
+        AgentSession(session_id="SESSION-SIBLING", active_task_id="TASK-SIBLING")
+    )
+    repository.save_agent_run(
+        AgentRun(
+            run_id="RUN-INITIAL",
+            session_id="SESSION-SIBLING",
+            status=AgentRunStatus.CANCELLED,
+            started_at=datetime.now(UTC) - timedelta(minutes=1),
+            result={
+                "attribute_result": {
+                    "execution_status": "COMPLETED",
+                    "business_status": "SUCCESS",
+                    "publishable": True,
+                    "selected_attributes": {"p-364": 29572},
+                    "all_candidates": [],
+                    "valid_count": 1,
+                    "final_schema_stable": True,
+                }
+            },
+        )
+    )
+    repository.save_agent_run(
+        AgentRun(
+            run_id="RUN-LATEST",
+            session_id="SESSION-SIBLING",
+            status=AgentRunStatus.WAITING_EXTERNAL,
+            started_at=datetime.now(UTC),
+            result={
+                "title_result": {
+                    "execution_status": "FAILED",
+                    "business_status": "FAILED",
+                    "publishable": False,
+                }
+            },
+        )
+    )
+
+    await service.resume_capability("SESSION-SIBLING", "title")
+
+    resume_input = scheduler.resume_calls[0][1]
+    assert resume_input["resume_capability"] == "title"
+    assert resume_input["recovered_attribute_result"]["publishable"] is True
+
+
 def test_stop_task_uses_expected_task_revision(tmp_path: Path) -> None:
     """验证停止任务使用动作中记录的任务 revision。"""
     service, repository, _, _, stop = _command_service(tmp_path)

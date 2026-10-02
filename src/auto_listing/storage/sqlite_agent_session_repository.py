@@ -701,6 +701,20 @@ class SQLiteAgentSessionRepository:
             ).fetchone()
         return self._row_to_agent_run(row) if row is not None else None
 
+    def list_agent_runs(self, session_id: str) -> list[AgentRun]:
+        """按时间倒序读取一个 Session 的全部 Agent run。"""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """
+                SELECT * FROM agent_runs
+                WHERE session_id = ?
+                ORDER BY started_at DESC, run_id DESC
+                """,
+                (session_id,),
+            ).fetchall()
+        return [self._row_to_agent_run(row) for row in rows]
+
     def list_runnable_agent_runs(self) -> list[AgentRun]:
         """读取进程中断后应续跑的 PENDING/RUNNING/外部等待 run。"""
         with sqlite3.connect(self.db_path) as conn:

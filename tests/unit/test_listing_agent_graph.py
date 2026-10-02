@@ -1398,6 +1398,100 @@ async def test_title_capability_retry_resumes_failed_model_node_without_recollec
 
 
 @pytest.mark.asyncio
+async def test_failed_title_capability_can_retry_while_image_keeps_waiting(tmp_path):
+    """单标题恢复应立即持久化，并在图片完成后参与汇合。"""
+    calls = {"title": 0, "attributes": 0, "images": 0}
+    image_ready = False
+
+    def title_reader(_state):
+        calls["title"] += 1
+        if calls["title"] == 1:
+            return TitleCapabilityResult(
+                execution_status=ExecutionStatus.FAILED,
+                business_status=BusinessStatus.FAILED,
+                publishable=False,
+                failure_reason="模型暂时不可用",
+            )
+        return TitleCapabilityResult(
+            execution_status=ExecutionStatus.COMPLETED,
+            business_status=BusinessStatus.SUCCESS,
+            publishable=True,
+            selected_title="贝雷帽恢复标题",
+            all_candidates=["贝雷帽恢复标题"],
+            valid_count=1,
+        )
+
+    def attribute_reader(_state):
+        calls["attributes"] += 1
+        return AttributeCapabilityResult(
+            execution_status=ExecutionStatus.COMPLETED,
+            business_status=BusinessStatus.SUCCESS,
+            publishable=True,
+            selected_attributes={"p-364": 29572},
+            all_candidates=[{"p-364": 29572}],
+            valid_count=1,
+            final_schema_stable=True,
+        )
+
+    def image_reader(_state):
+        calls["images"] += 1
+        if not image_ready:
+            raise AssetPendingError("图片结果等待外部完成", retry_after_seconds=10)
+        return ImageGroups(
+            image_urls=["https://img/main.jpg"],
+            image_urls_id=["主图1"],
+            main_images=["https://img/main.jpg"],
+            detail_images=[],
+            sku_images=[],
+        )
+
+    checkpoint = CheckpointConfig(tmp_path / "title-resume-image-wait.sqlite3")
+    session = AgentSession(
+        session_id="SESSION-TITLE-RESUME-IMAGE-WAIT",
+        active_task_id="TASK-TITLE-RESUME-IMAGE-WAIT",
+        goal=ListingGoal(
+            action=ListingAction.CREATE_LISTING,
+            publish_policy=PublishPolicy.DRAFT_ONLY,
+        ),
+    )
+    options = dict(
+        checkpoint_config=checkpoint,
+        image_urls=["/tmp/main.jpg"],
+        title_executor=title_reader,
+        attribute_executor=attribute_reader,
+        image_executor=image_reader,
+        draft_assembler=lambda state: {"job_id": state["task_id"]},
+        payload_preparer=lambda task_id: {"job_id": task_id},
+    )
+
+    waiting = await run_listing_agent(session, "执行", **options)
+    assert waiting["title_result"].execution_status is ExecutionStatus.FAILED
+
+    resumed = await run_listing_agent(
+        session,
+        "恢复标题",
+        resume_capability="title",
+        **options,
+    )
+    assert resumed["session_status"] == AgentSessionStatus.WAITING_EXTERNAL.value
+    assert resumed["title_result"].selected_title == "贝雷帽恢复标题"
+    assert calls["title"] == 2
+    assert calls["attributes"] == 1
+
+    image_ready = True
+    completed = await run_listing_agent(
+        session,
+        "继续",
+        recovered_title_result=resumed["title_result"],
+        **options,
+    )
+    assert completed["publish_decision"] == "DRAFT_ONLY"
+    assert completed["title_result"].selected_title == "贝雷帽恢复标题"
+    assert calls["title"] == 2
+    assert calls["attributes"] == 1
+
+
+@pytest.mark.asyncio
 async def test_failed_attribute_capability_can_retry_while_image_keeps_waiting(tmp_path):
     """单属性恢复只替换失败结果，不重跑标题或重新提交图片。"""
     calls = {"title": 0, "attributes": 0, "images": 0}
@@ -1517,13 +1611,10 @@ async def test_image_resume_rejoins_failed_checkpoint_without_rerunning_siblings
         """说明 attribute_reader 的职责。"""
         calls["attributes"] += 1
         return AttributeCapabilityResult(
-            execution_status=ExecutionStatus.COMPLETED,
-            business_status=BusinessStatus.SUCCESS,
-            publishable=True,
-            selected_attributes={"p-364": 29572},
-            all_candidates=[{"p-364": 29572}],
-            valid_count=1,
-            final_schema_stable=True,
+            execution_status=ExecutionStatus.FAILED,
+            business_status=BusinessStatus.FAILED,
+            publishable=False,
+            failure_reason="主 checkpoint 中的属性结果已丢失",
         )
 
     def image_reader(_state):
@@ -1562,10 +1653,20 @@ async def test_image_resume_rejoins_failed_checkpoint_without_rerunning_siblings
     assert calls == {"title": 1, "attributes": 1, "images": 1}
 
     image_ready = True
+    recovered_attribute = AttributeCapabilityResult(
+        execution_status=ExecutionStatus.COMPLETED,
+        business_status=BusinessStatus.SUCCESS,
+        publishable=True,
+        selected_attributes={"p-364": 29572},
+        all_candidates=[{"p-364": 29572}],
+        valid_count=1,
+        final_schema_stable=True,
+    )
     completed = await run_listing_agent(
         session,
         "恢复图片",
         resume_capability="images",
+        recovered_attribute_result=recovered_attribute,
         **options,
     )
     assert completed["session_status"] == AgentSessionStatus.REVIEW_REQUIRED.value, completed

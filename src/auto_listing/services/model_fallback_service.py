@@ -47,6 +47,7 @@ def build_fallback_model_call(
                     else model_request_timeout_seconds()
                 ),
                 max_retries=0,
+                streaming=True,
             )
         return invoke_model(fallback_model)
 

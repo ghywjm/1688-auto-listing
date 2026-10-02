@@ -109,3 +109,104 @@ def test_failed_code_capability_exposes_checkpoint_resume(tmp_path) -> None:
     )
 
     assert state.available_actions == ["resume"]
+
+
+def test_completed_image_exposes_resume_until_latest_run_absorbs_result(tmp_path) -> None:
+    """图片已有规范化产物但主 Run 尚未吸收时应允许恢复汇合。"""
+    repository = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
+    repository.save(
+        AgentSession(session_id="SESSION-IMAGE-READY", active_task_id="TASK-IMAGE")
+    )
+    repository.save_agent_run(
+        AgentRun(
+            run_id="RUN-IMAGE-MISSING",
+            session_id="SESSION-IMAGE-READY",
+            status=AgentRunStatus.FAILED,
+            started_at=datetime.now(UTC),
+            result={"image_result": None},
+        )
+    )
+    artifacts = ArtifactStore(tmp_path / "output")
+    artifacts.write_json(
+        "TASK-IMAGE",
+        "images/status.json",
+        {"status": "COMPLETED", "remote_id": "IMAGE-READY"},
+    )
+    artifacts.write_json(
+        "TASK-IMAGE",
+        "images/groups.json",
+        {
+            "image_urls": ["https://img.example/main.jpg"],
+            "image_urls_id": ["主图1"],
+            "main_images": ["https://img.example/main.jpg"],
+            "detail_images": [],
+            "sku_images": [],
+            "sku_image_bindings": {},
+        },
+    )
+    service = CapabilityStateService(
+        session_repo=repository,
+        artifact_store=artifacts,
+    )
+
+    state = next(
+        item
+        for item in service.get("SESSION-IMAGE-READY").capabilities
+        if item.name == "images"
+    )
+
+    assert state.technical_status == "COMPLETED"
+    assert state.business_status == "SUCCESS"
+    assert state.available_actions == ["resume", "view"]
+
+
+def test_capability_state_backfills_latest_nonempty_result_from_session_history(
+    tmp_path,
+) -> None:
+    """选择性恢复 Run 缺少兄弟结果时仍应展示该能力最近的真实终态。"""
+    repository = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
+    repository.save(
+        AgentSession(session_id="SESSION-HISTORY", active_task_id="TASK-HISTORY")
+    )
+    repository.save_agent_run(
+        AgentRun(
+            run_id="RUN-INITIAL",
+            session_id="SESSION-HISTORY",
+            status=AgentRunStatus.CANCELLED,
+            started_at=datetime(2026, 10, 2, 5, 0, tzinfo=UTC),
+            result={
+                "attribute_result": {
+                    "execution_status": "COMPLETED",
+                    "business_status": "SUCCESS",
+                    "publishable": True,
+                    "selected_attributes": {"p-364": 29572},
+                }
+            },
+        )
+    )
+    repository.save_agent_run(
+        AgentRun(
+            run_id="RUN-TITLE-RECOVERY",
+            session_id="SESSION-HISTORY",
+            status=AgentRunStatus.FAILED,
+            started_at=datetime(2026, 10, 2, 6, 0, tzinfo=UTC),
+            result={
+                "title_result": {
+                    "execution_status": "COMPLETED",
+                    "business_status": "SUCCESS",
+                    "publishable": True,
+                },
+                "attribute_result": None,
+            },
+        )
+    )
+    service = CapabilityStateService(session_repo=repository)
+
+    state = next(
+        item
+        for item in service.get("SESSION-HISTORY").capabilities
+        if item.name == "attributes"
+    )
+
+    assert state.technical_status == "COMPLETED"
+    assert state.business_status == "SUCCESS"
