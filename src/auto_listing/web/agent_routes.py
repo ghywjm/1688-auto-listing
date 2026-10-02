@@ -26,7 +26,6 @@ from auto_listing.domain.agent_session import (
     AgentSession,
     AgentSessionStatus,
     ListingAction,
-    ListingExecutionInput,
     ListingGoal,
     PendingInteraction,
     PendingInteractionStatus,
@@ -38,8 +37,12 @@ from auto_listing.domain.errors import InvalidStateTransitionError, WorkflowInpu
 from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
 from auto_listing.domain.session_asset import SessionAsset
 from auto_listing.domain.task_input import InputSlot
-from auto_listing.services.task_commit_service import TaskCommitError, TaskCommitService
+from auto_listing.services.task_commit_service import TaskCommitService
 from auto_listing.services.agent_run_scheduler import AgentRunAlreadyActiveError
+from auto_listing.services.agent_session_command_service import (
+    AgentSessionCommandError,
+    AgentSessionCommandService,
+)
 from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
 from auto_listing.storage.artifact_store import ArtifactStore
 
@@ -218,6 +221,11 @@ def get_task_commit_service(request: Request) -> TaskCommitService:
 def get_agent_run_scheduler(request: Request):
     """获取应用装配的 AgentRunScheduler。"""
     return _dependency(request, "agent_run_scheduler")
+
+
+def get_agent_session_command_service(request: Request) -> AgentSessionCommandService:
+    """获取页面按钮与助手共用的 Session 命令服务。"""
+    return _dependency(request, "agent_session_command_service")
 
 
 def _load_session(repository: AgentSessionRepository, session_id: str) -> AgentSession:
@@ -698,28 +706,21 @@ def refresh_capability(
     request: Request,
 ) -> CapabilityActionResponse:
     """只查询已有的外部执行，不创建新的提交。"""
-    session = _load_session(get_session_repository(request), session_id)
-    task_id = session.active_task_id
-    if not task_id:
-        raise HTTPException(status_code=409, detail="Session 尚未绑定 ListingTask")
-    if capability != "images":
-        raise HTTPException(
-            status_code=409,
-            detail=f"{capability} 为代码化能力，请从原 checkpoint 恢复",
-        )
-    workflow = getattr(request.app.state, "ai_workflow", None)
-    if workflow is None:
-        raise HTTPException(status_code=503, detail="图片工作流尚未配置")
-    refresher = workflow.refresh_images
     try:
-        result = refresher(task_id)
+        result = get_agent_session_command_service(request).refresh_capability(
+            session_id, capability
+        )
+    except AgentSessionCommandError as exc:
+        code = 503 if "尚未配置" in str(exc) else 409
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return CapabilityActionResponse(
         capability=capability,
         action="refresh",
-        status=result.status.value,
-        detail=result.error_message,
+        status=result.status,
+        run_id=result.run_id,
+        detail=result.detail,
     )
 
 
@@ -735,32 +736,20 @@ async def resume_capability(
     request: Request,
 ) -> CapabilityActionResponse:
     """从同一主 Agent checkpoint 恢复能力汇合，不重建 Session 或素材。"""
-    session = _load_session(get_session_repository(request), session_id)
-    if not session.active_task_id:
-        raise HTTPException(status_code=409, detail="Session 尚未绑定 ListingTask")
-    scheduler = get_agent_run_scheduler(request)
-    input_data: dict[str, object] = {
-        "session_id": session_id,
-        "user_instruction": "",
-        "resume_human": True,
-        "resume_external": True,
-        "resume_capability": capability,
-    }
-    if body.peer_task_id:
-        input_data["peer_task_id"] = body.peer_task_id
     try:
-        run_id = await scheduler.schedule_resume_run(
+        result = await get_agent_session_command_service(request).resume_capability(
             session_id,
-            input_data=input_data,
+            capability,
+            peer_task_id=body.peer_task_id,
         )
-    except AgentRunAlreadyActiveError as exc:
+    except (AgentRunAlreadyActiveError, AgentSessionCommandError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return CapabilityActionResponse(
         capability=capability,
         action="resume",
-        status=AgentRunStatus.PENDING.value,
-        run_id=run_id,
-        detail="已从主 Agent checkpoint 排队恢复；各能力在汇合点前保持幂等",
+        status=result.status,
+        run_id=result.run_id,
+        detail=result.detail,
     )
 
 
@@ -775,24 +764,21 @@ def retry_capability(
     request: Request,
 ) -> CapabilityActionResponse:
     """执行已接入的单能力重试；未接入的能力明确返回不可用。"""
-    session = _load_session(get_session_repository(request), session_id)
-    task_id = session.active_task_id
-    if not task_id:
-        raise HTTPException(status_code=409, detail="Session 尚未绑定 ListingTask")
-    if capability != "images":
-        raise HTTPException(status_code=409, detail=f"{capability} 尚未接入单能力重试")
-    workflow = getattr(request.app.state, "ai_workflow", None)
-    if workflow is None:
-        raise HTTPException(status_code=503, detail="AI 工作流尚未配置")
     try:
-        result = workflow.retry_images(task_id)
+        result = get_agent_session_command_service(request).retry_capability(
+            session_id, capability
+        )
+    except AgentSessionCommandError as exc:
+        code = 503 if "尚未配置" in str(exc) else 409
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return CapabilityActionResponse(
         capability=capability,
         action="retry",
-        status=result.status.value,
-        detail=result.error_message,
+        status=result.status,
+        run_id=result.run_id,
+        detail=result.detail,
     )
 
 
@@ -870,20 +856,17 @@ async def start_agent_run(
     request: Request,
 ) -> StartAgentRunResponse:
     """为已 commit 的 Session 调度可恢复主 Agent 图。"""
-    session = _load_session(get_session_repository(request), session_id)
-    if not session.active_task_id:
-        raise HTTPException(status_code=409, detail="Session 尚未 commit 为 ListingTask")
     try:
-        run_id = await get_agent_run_scheduler(request).schedule_run(
+        result = await get_agent_session_command_service(request).start_run(
             session_id,
-            input_data={
-                "session_id": session_id,
-                "user_instruction": value.user_instruction,
-            },
+            user_instruction=value.user_instruction,
         )
-    except AgentRunAlreadyActiveError as exc:
+    except (AgentRunAlreadyActiveError, AgentSessionCommandError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return StartAgentRunResponse(run_id=run_id, status=AgentRunStatus.PENDING)
+    return StartAgentRunResponse(
+        run_id=result.run_id or "",
+        status=AgentRunStatus(result.status),
+    )
 
 
 @router.get("/runs/{run_id}", response_model=AgentRun)
@@ -906,34 +889,19 @@ async def commit_session(
     request: Request,
 ) -> CommitSessionResponse:
     """执行 commit_session 对应的处理逻辑。"""
-    repository = get_session_repository(request)
-    session = _load_session(repository, session_id)
-    if session.status not in {
-        AgentSessionStatus.ACTIVE,
-        AgentSessionStatus.REVIEW_REQUIRED,
-        AgentSessionStatus.COMPLETED,
-    }:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Session {session_id} cannot be committed in {session.status.value}",
-        )
-    service = get_task_commit_service(request)
-    execution_input = _build_execution_input(session)
     try:
-        intent_id = await service.prepare_commit_intent(
-            session,
-            execution_input,
+        result = await get_agent_session_command_service(request).commit_task(
+            session_id,
             task_id=value.task_id,
             album_name=value.album_name,
         )
-        task = await service.commit_to_task(session, intent_id)
-    except (TaskCommitError, WorkflowInputError) as exc:
+    except (AgentSessionCommandError, WorkflowInputError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return CommitSessionResponse(
         session_id=session_id,
-        task_id=task.task_id,
-        intent_id=intent_id,
-        committed_at=task.updated_at,
+        task_id=result.task_id or "",
+        intent_id=str(result.data.get("intent_id") or ""),
+        committed_at=datetime.fromisoformat(str(result.data["committed_at"])),
     )
 
 
@@ -949,24 +917,3 @@ def cancel_session(session_id: str, request: Request) -> Response:
     )
     repository.append_event(session_id, "SESSION_CANCELLED")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-def _build_execution_input(session: AgentSession) -> ListingExecutionInput:
-    """执行 _build_execution_input 对应的处理逻辑。"""
-    context = session.product_context
-    goal = session.goal
-    return ListingExecutionInput(
-        product_name=context.product_name or "",
-        product_code=context.product_code or session.session_id,
-        sku_colors=context.sku_colors,
-        category_id=context.category_id,
-        category_intent=context.category_intent or "",
-        brand_name=context.brand_name,
-        current_title=context.current_title,
-        image_instruction=",".join(context.sku_colors),
-        pricing_intent=context.pricing_intent or "specification",
-        publish_policy=(
-            goal.publish_policy if goal else PublishPolicy.CONFIRM_BEFORE_PUBLISH
-        ),
-        preferences=context.listing_preferences,
-    )

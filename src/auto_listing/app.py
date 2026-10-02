@@ -572,6 +572,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             session_asset_store=session_asset_store,
             task_commit_service=task_commit_service,
             agent_run_scheduler=agent_run_scheduler,
+            ai_workflow=image_workflow,
         )
         uvicorn.run(app, host=host or settings.host, port=port or settings.port)
     finally:

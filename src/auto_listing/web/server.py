@@ -10,6 +10,9 @@ from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.services.task_commit_service import TaskCommitService
 from auto_listing.services.agent_run_scheduler import AgentRunScheduler
 from auto_listing.services.task_stop_service import TaskStopService
+from auto_listing.services.agent_session_command_service import (
+    AgentSessionCommandService,
+)
 from auto_listing.web.routes import create_api_router
 from auto_listing.web.security import ApiKeyMiddleware, SecurityHeadersMiddleware
 from auto_listing.web.task_v2_routes import (
@@ -64,6 +67,8 @@ def create_app(
     session_asset_store: SessionAssetStore | None = None,
     task_commit_service: TaskCommitService | None = None,
     agent_run_scheduler: AgentRunScheduler | None = None,
+    ai_workflow: object | None = None,
+    agent_session_command_service: AgentSessionCommandService | None = None,
 ) -> FastAPI:
     """创建只暴露 Agent 主链、任务读取和业务支撑接口的 API 服务。"""
 
@@ -93,7 +98,8 @@ def create_app(
     app.state.workflow_customization_service = workflow_customization_service
     app.state.task_repository = task_repository
     app.state.task_cleanup_service = task_cleanup_service
-    app.state.task_stop_service = TaskStopService(task_repository)
+    task_stop_service = TaskStopService(task_repository)
+    app.state.task_stop_service = task_stop_service
     app.state.draft_assembly_workflow = draft_assembly_workflow
     app.state.draft_video_workflow = draft_video_workflow
     app.state.intelligent_detail_workflow = intelligent_detail_workflow
@@ -104,6 +110,20 @@ def create_app(
     app.state.session_asset_store = session_asset_store
     app.state.task_commit_service = task_commit_service
     app.state.agent_run_scheduler = agent_run_scheduler
+    app.state.ai_workflow = ai_workflow
+    if (
+        agent_session_command_service is None
+        and agent_session_repository is not None
+        and task_commit_service is not None
+    ):
+        agent_session_command_service = AgentSessionCommandService(
+            session_repo=agent_session_repository,
+            task_commit_service=task_commit_service,
+            agent_run_scheduler=agent_run_scheduler,
+            task_stop_service=task_stop_service,
+            ai_workflow=ai_workflow,
+        )
+    app.state.agent_session_command_service = agent_session_command_service
     app.include_router(create_api_router())
     app.include_router(create_workflow_router())
     app.include_router(create_jushuitan_workflow_router())
