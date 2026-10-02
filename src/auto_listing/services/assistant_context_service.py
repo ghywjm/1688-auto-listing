@@ -6,6 +6,7 @@ from collections import Counter
 
 from auto_listing.application.ports import AgentSessionRepository, SessionAssetRepository
 from auto_listing.domain.assistant import AssistantContextSnapshot
+from auto_listing.services.capability_state_service import CapabilityStateService
 
 _ASSET_SLOTS = (
     "main",
@@ -30,9 +31,12 @@ class AssistantContextService:
         *,
         session_repo: AgentSessionRepository,
         asset_store: SessionAssetRepository,
+        capability_state_service: CapabilityStateService | None = None,
     ) -> None:
+        """保存 Session、素材和共享能力状态读取器。"""
         self.session_repo = session_repo
         self.asset_store = asset_store
+        self.capability_state_service = capability_state_service
 
     def build(self, session_id: str) -> AssistantContextSnapshot:
         """构造长度受控、可序列化的事实快照。"""
@@ -55,48 +59,68 @@ class AssistantContextService:
             missing_inputs.append("SKU 图")
 
         run = self.session_repo.latest_agent_run(session_id)
-        capabilities: list[dict[str, object]] = []
-        recent_errors = [item for item in (session.last_error, run.error if run else None) if item]
-        result = run.result if run and isinstance(run.result, dict) else {}
-        for name, result_key in _CAPABILITY_RESULT_KEYS.items():
-            raw = result.get(result_key)
-            item: dict[str, object] = {
-                "name": name,
-                "technical_status": "NOT_STARTED",
-                "business_status": "PENDING",
-                "last_error": None,
-                "available_actions": [],
-            }
-            if isinstance(raw, dict):
-                item["technical_status"] = str(
-                    raw.get("execution_status") or raw.get("status") or "UNKNOWN"
-                )
-                item["business_status"] = str(
-                    raw.get("business_status")
-                    or ("SUCCESS" if raw.get("publishable") is True else "UNKNOWN")
-                )
-                error = raw.get("failure_reason") or raw.get("error_message")
-                item["last_error"] = str(error) if error else None
-                if error:
-                    recent_errors.append(str(error))
-            elif run is not None and run.status.value in {
-                "PENDING",
-                "RUNNING",
-                "WAITING_USER",
-                "WAITING_EXTERNAL",
-            }:
-                item["technical_status"] = run.status.value
-            capabilities.append(item)
+        recent_errors = [
+            item for item in (session.last_error, run.error if run else None) if item
+        ]
+        if self.capability_state_service is not None:
+            shared_states = self.capability_state_service.get(session_id)
+            capabilities = [
+                item.model_dump(mode="json") for item in shared_states.capabilities
+            ]
+            recent_errors.extend(
+                item.last_error
+                for item in shared_states.capabilities
+                if item.last_error
+            )
+            available_actions = shared_states.available_actions
+        else:
+            capabilities = []
+            result = run.result if run and isinstance(run.result, dict) else {}
+            for name, result_key in _CAPABILITY_RESULT_KEYS.items():
+                raw = result.get(result_key)
+                item: dict[str, object] = {
+                    "name": name,
+                    "technical_status": "NOT_STARTED",
+                    "business_status": "PENDING",
+                    "last_error": None,
+                    "available_actions": [],
+                }
+                if isinstance(raw, dict):
+                    item["technical_status"] = str(
+                        raw.get("execution_status")
+                        or raw.get("status")
+                        or "UNKNOWN"
+                    )
+                    item["business_status"] = str(
+                        raw.get("business_status")
+                        or (
+                            "SUCCESS"
+                            if raw.get("publishable") is True
+                            else "UNKNOWN"
+                        )
+                    )
+                    error = raw.get("failure_reason") or raw.get("error_message")
+                    item["last_error"] = str(error) if error else None
+                    if error:
+                        recent_errors.append(str(error))
+                elif run is not None and run.status.value in {
+                    "PENDING",
+                    "RUNNING",
+                    "WAITING_USER",
+                    "WAITING_EXTERNAL",
+                }:
+                    item["technical_status"] = run.status.value
+                capabilities.append(item)
+            available_actions = sorted(
+                {
+                    str(action)
+                    for item in capabilities
+                    for action in item.get("available_actions", [])
+                }
+            )
 
         events = self.session_repo.list_events(session_id, limit=20)
         interactions = self.session_repo.get_pending_interactions(session_id)
-        available_actions = sorted(
-            {
-                str(action)
-                for item in capabilities
-                for action in item.get("available_actions", [])
-            }
-        )
         return AssistantContextSnapshot(
             session_id=session.session_id,
             session_status=session.status.value,

@@ -213,6 +213,7 @@ def test_link_session_task(repository: SQLiteAgentSessionRepository):
 def test_assistant_action_claim_is_atomic_and_idempotent(
     repository: SQLiteAgentSessionRepository,
 ):
+    """验证待确认动作只能原子抢占且重复抢占幂等。"""
     repository.save(AgentSession(session_id="SESSION-ACTION-001"))
     action = AssistantAction(
         action_id="ACTION-001",
@@ -235,6 +236,7 @@ def test_assistant_action_claim_is_atomic_and_idempotent(
 def test_expired_assistant_action_cannot_be_claimed(
     repository: SQLiteAgentSessionRepository,
 ):
+    """验证过期动作不能进入执行状态。"""
     repository.save(AgentSession(session_id="SESSION-ACTION-EXPIRED"))
     repository.save_assistant_action(
         AssistantAction(
@@ -257,6 +259,7 @@ def test_expired_assistant_action_cannot_be_claimed(
 def test_assistant_action_terminal_result_is_persisted_and_listed(
     repository: SQLiteAgentSessionRepository,
 ):
+    """验证动作终态结果可以持久化并稳定读取。"""
     repository.save(AgentSession(session_id="SESSION-ACTION-RESULT"))
     repository.save_assistant_action(
         AssistantAction(

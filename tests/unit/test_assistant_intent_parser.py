@@ -12,16 +12,19 @@ class FakeStructuredModel:
     """记录模型输入并返回指定结构化结果。"""
 
     def __init__(self, response=None, error: Exception | None = None) -> None:
+        """保存预设模型响应或异常。"""
         self.response = response
         self.error = error
         self.messages = None
         self.schema = None
 
     def with_structured_output(self, schema):
+        """记录结构化输出模型并返回自身。"""
         self.schema = schema
         return self
 
     def invoke(self, messages):
+        """记录消息后返回结果或抛出预设异常。"""
         self.messages = messages
         if self.error is not None:
             raise self.error
@@ -29,6 +32,7 @@ class FakeStructuredModel:
 
 
 def _snapshot() -> AssistantContextSnapshot:
+    """构造不含敏感信息的最小助手事实快照。"""
     return AssistantContextSnapshot(
         session_id="SESSION-1",
         session_status="ACTIVE",
@@ -38,6 +42,7 @@ def _snapshot() -> AssistantContextSnapshot:
 
 
 def test_parser_rejects_unknown_tool_and_falls_back_to_guidance() -> None:
+    """验证未知意图会收敛为通用指导。"""
     model = FakeStructuredModel({"intent": "RUN_SQL", "arguments": {"sql": "DROP"}})
     parser = AssistantIntentParser(
         model=model,
@@ -53,6 +58,7 @@ def test_parser_rejects_unknown_tool_and_falls_back_to_guidance() -> None:
 def test_parser_rejects_unknown_capability_and_does_not_leak_secrets(
     monkeypatch,
 ) -> None:
+    """验证未知能力被拒绝且提示词不泄漏密钥。"""
     monkeypatch.setenv("OPENAI_API_KEY", "primary-secret")
     monkeypatch.setenv("MODEL_FALLBACK_API_KEY", "fallback-secret")
     model = FakeStructuredModel(
@@ -72,6 +78,7 @@ def test_parser_rejects_unknown_capability_and_does_not_leak_secrets(
 
 
 def test_parser_switches_to_injected_fallback_after_primary_timeout() -> None:
+    """验证主模型超时后切换到注入的备用模型。"""
     primary = FakeStructuredModel(error=TimeoutError("request timed out"))
     fallback = FakeStructuredModel(
         {"intent": "QUERY_TASK_STATUS", "capability": None, "arguments": {}}

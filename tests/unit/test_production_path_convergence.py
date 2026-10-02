@@ -126,3 +126,19 @@ def test_current_workbench_can_resolve_publish_confirmation() -> None:
     assert "SampleAPI.getInteractions" in page
     assert "SampleAPI.resolveInteraction" in page
     assert "PUBLISH_CONFIRMATION" in page
+
+
+def test_current_create_page_only_uses_session_assistant_api() -> None:
+    """助手只能进入 Agent Session 主链，不能重新引入已删除的作业接口。"""
+    api = (ROOT / "frontend/public/sample-api.js").read_text(encoding="utf-8")
+    page = (ROOT / "frontend/public/sample.html").read_text(encoding="utf-8")
+
+    for endpoint in (
+        "/api/v2/agent/sessions",
+        "/assistant/turns",
+        "/assistant/actions/",
+    ):
+        assert endpoint in api
+    for obsolete in ("/api/jobs/", "full-pipeline", "submit-from-directory"):
+        assert obsolete not in api
+        assert obsolete not in page

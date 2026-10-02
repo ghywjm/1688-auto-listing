@@ -57,15 +57,35 @@ cp .env.example .env
 
 ## Web 主流程
 
+创建页左侧表单和右侧 AI 助手共用同一个草稿 Session。首次填写、上传素材或发送消息时按需
+创建 Session；文字草稿用 revision 做 CAS 更新，素材选择后立即上传，因此刷新页面可以恢复
+表单、素材、消息和待确认动作。
+
 创建页面依次执行：
 
 1. `POST /api/v2/agent/sessions` 创建 Session。
-2. `POST /api/v2/agent/sessions/{session_id}/assets` 分槽位上传主图、SKU 图、详情图、模板图和视频。
-3. `POST /api/v2/agent/sessions/{session_id}/commit` 固化输入并创建 v2 任务。
-4. `POST /api/v2/agent/sessions/{session_id}/runs` 启动 Agent Run。
-5. 工作台读取任务、Run、事件、三路能力和待处理交互。
-6. 单能力失败或等待人工处理时，只恢复对应能力，不重跑已完成分支。
-7. 发布前确认通过 interaction 解析接口恢复同一个 Run。
+2. `PATCH /api/v2/agent/sessions/{session_id}/draft` 同步商品事实和发布策略。
+3. `POST /api/v2/agent/sessions/{session_id}/assets` 分槽位上传主图、SKU 图、详情图、模板图和视频。
+4. `POST /api/v2/agent/sessions/{session_id}/commit` 固化输入并创建 v2 任务。
+5. `POST /api/v2/agent/sessions/{session_id}/runs` 启动 Agent Run。
+6. 工作台读取任务、Run、事件、三路能力和待处理交互。
+7. 单能力失败或等待人工处理时，只恢复对应能力，不重跑已完成分支。
+8. 发布前确认通过 interaction 解析接口恢复同一个 Run。
+
+AI 助手第一版可以检查输入缺口、查询任务进度和错误、修改草稿、创建任务，以及在服务端允许时
+恢复或重试单能力、停止任务。查询直接返回；修改、创建、恢复、重试和停止会先持久化为待确认
+动作，用户确认后才调用与页面按钮相同的命令服务。模型只解析白名单意图，不能直接执行业务；
+发布、删除任务和修改运营配置仍使用原页面操作。
+
+助手接口：
+
+```text
+GET  /api/v2/agent/sessions/{session_id}/messages
+GET  /api/v2/agent/sessions/{session_id}/assistant/actions
+POST /api/v2/agent/sessions/{session_id}/assistant/turns
+POST /api/v2/agent/sessions/{session_id}/assistant/actions/{action_id}/confirm
+POST /api/v2/agent/sessions/{session_id}/assistant/actions/{action_id}/cancel
+```
 
 创建 Session 的最小请求：
 

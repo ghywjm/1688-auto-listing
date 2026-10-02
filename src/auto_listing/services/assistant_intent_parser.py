@@ -47,6 +47,7 @@ class AssistantIntentParser:
         temperature: float | None = None,
         retry_config: ModelRetryConfig | None = None,
     ) -> None:
+        """配置主模型、备用模型和统一重试策略。"""
         self.model_name = model_name or get_service_model("assistant")
         self.temperature = (
             temperature
@@ -84,6 +85,7 @@ class AssistantIntentParser:
         structured_models: dict[int, Any] = {}
 
         def invoke(model: Any) -> _AssistantIntentCandidate:
+            """调用指定模型并校验结构化意图结果。"""
             structured = structured_models.get(id(model))
             if structured is None:
                 structured = model.with_structured_output(_AssistantIntentCandidate)
@@ -92,6 +94,7 @@ class AssistantIntentParser:
 
         if self.fallback_model is not None:
             def fallback_call() -> _AssistantIntentCandidate:
+                """使用注入的备用模型解析同一组消息。"""
                 return invoke(self.fallback_model)
         else:
             fallback_call = build_fallback_model_call(

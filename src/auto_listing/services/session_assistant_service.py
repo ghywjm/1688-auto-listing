@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+import hashlib
+import json
 from typing import Protocol
 from uuid import uuid4
 
@@ -33,7 +35,9 @@ class AssistantIntentParserPort(Protocol):
         self,
         content: str,
         snapshot: AssistantContextSnapshot,
-    ) -> AssistantTurnIntent: ...
+    ) -> AssistantTurnIntent:
+        """把用户消息和事实快照解析为受控意图。"""
+        ...
 
 
 class SessionAssistantService:
@@ -47,6 +51,7 @@ class SessionAssistantService:
         intent_parser: AssistantIntentParserPort,
         context_service: AssistantContextService | None = None,
     ) -> None:
+        """保存消息仓储、意图解析器和事实快照服务。"""
         self.session_repo = session_repo
         self.intent_parser = intent_parser
         self.context_service = context_service or AssistantContextService(
@@ -129,13 +134,23 @@ class SessionAssistantService:
         parsed: AssistantTurnIntent,
         snapshot: AssistantContextSnapshot,
     ) -> AssistantAction:
+        """按意图、参数和 revision 幂等创建待确认动作。"""
         capability = parsed.capability
+        argument_digest = hashlib.sha256(
+            json.dumps(
+                parsed.arguments,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
         idempotency_key = ":".join(
             (
                 session_id,
                 parsed.intent.value,
                 capability or "none",
                 str(snapshot.session_revision),
+                argument_digest,
             )
         )
         existing = self.session_repo.find_assistant_action_by_idempotency_key(

@@ -14,6 +14,7 @@ from auto_listing.services.agent_session_command_service import (
     AgentSessionCommandService,
 )
 from auto_listing.services.session_assistant_service import SessionAssistantService
+from auto_listing.services.capability_state_service import CapabilityStateService
 from auto_listing.web.routes import create_api_router
 from auto_listing.web.security import ApiKeyMiddleware, SecurityHeadersMiddleware
 from auto_listing.web.task_v2_routes import (
@@ -43,6 +44,7 @@ from auto_listing.web.oauth_routes import create_oauth_router
 from auto_listing.web.customization_routes import create_customization_router
 from auto_listing.web.agent_routes import router as agent_router
 from auto_listing.storage.session_asset_store import SessionAssetStore
+from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.application.ports import AgentSessionRepository
 
 
@@ -71,6 +73,7 @@ def create_app(
     ai_workflow: object | None = None,
     agent_session_command_service: AgentSessionCommandService | None = None,
     session_assistant_service: SessionAssistantService | None = None,
+    capability_state_service: CapabilityStateService | None = None,
 ) -> FastAPI:
     """创建只暴露 Agent 主链、任务读取和业务支撑接口的 API 服务。"""
 
@@ -113,6 +116,13 @@ def create_app(
     app.state.task_commit_service = task_commit_service
     app.state.agent_run_scheduler = agent_run_scheduler
     app.state.ai_workflow = ai_workflow
+    if capability_state_service is None and agent_session_repository is not None:
+        output_dir = getattr(settings, "resolved_output_dir", None)
+        capability_state_service = CapabilityStateService(
+            session_repo=agent_session_repository,
+            artifact_store=ArtifactStore(output_dir) if output_dir is not None else None,
+        )
+    app.state.capability_state_service = capability_state_service
     if (
         agent_session_command_service is None
         and agent_session_repository is not None
@@ -123,6 +133,11 @@ def create_app(
             agent_run_scheduler=agent_run_scheduler,
             task_stop_service=task_stop_service,
             ai_workflow=ai_workflow,
+            available_actions_provider=(
+                capability_state_service.available_actions
+                if capability_state_service is not None
+                else None
+            ),
         )
     app.state.agent_session_command_service = agent_session_command_service
     app.state.session_assistant_service = session_assistant_service

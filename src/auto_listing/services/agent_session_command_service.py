@@ -59,6 +59,7 @@ class AgentSessionCommandService:
             Callable[[str, CapabilityName], set[str]] | None
         ) = None,
     ) -> None:
+        """保存命令执行所需的仓储、调度器和能力权限来源。"""
         self.session_repo = session_repo
         self.task_commit_service = task_commit_service
         self.agent_run_scheduler = agent_run_scheduler
@@ -354,6 +355,7 @@ class AgentSessionCommandService:
         return self._finish_action(action, AssistantActionStatus.CANCELLED, result)
 
     async def _execute_action(self, action: AssistantAction) -> CommandResult:
+        """把已确认动作分派到受控命令，拒绝未开放意图。"""
         if action.intent is AssistantIntent.CREATE_TASK:
             return await self.create_task(
                 action.session_id,
@@ -446,6 +448,7 @@ class AgentSessionCommandService:
         capability: CapabilityName,
         action: str,
     ) -> None:
+        """校验指定能力当前是否允许执行目标操作。"""
         if self.available_actions_provider is not None:
             available = self.available_actions_provider(session_id, capability)
             if action not in available:
@@ -468,6 +471,7 @@ class AgentSessionCommandService:
                 )
 
     def _require_committed_session(self, session_id: str) -> AgentSession:
+        """读取已绑定任务的 Session，否则拒绝后续任务命令。"""
         session = self.session_repo.load(session_id)
         if not session.active_task_id:
             raise AgentSessionCommandError("Session 尚未绑定 ListingTask")
@@ -475,6 +479,7 @@ class AgentSessionCommandService:
 
     @staticmethod
     def _require_session_revision(session: AgentSession, expected: int) -> None:
+        """校验动作基于的 Session revision 尚未变化。"""
         if session.revision != expected:
             raise AgentSessionCommandError(
                 f"Session revision 已变化：期望 {expected}，实际 {session.revision}"
@@ -486,6 +491,7 @@ class AgentSessionCommandService:
         status: AssistantActionStatus,
         result: CommandResult,
     ) -> CommandResult:
+        """持久化动作终态、执行结果和审计事件。"""
         finished = action.model_copy(
             update={
                 "status": status,
@@ -507,6 +513,7 @@ class AgentSessionCommandService:
 
     @staticmethod
     def _stored_action_result(action: AssistantAction) -> CommandResult:
+        """返回动作首次执行结果或当前持久化状态。"""
         if action.result is not None:
             return CommandResult.model_validate(action.result)
         return CommandResult(
@@ -519,17 +526,20 @@ class AgentSessionCommandService:
 
     @staticmethod
     def _capability(action: AssistantAction) -> CapabilityName:
+        """提取并校验动作携带的能力名称。"""
         if action.capability not in {"title", "attributes", "images"}:
             raise AgentSessionCommandError("动作缺少有效能力名称")
         return action.capability
 
     @staticmethod
     def _string_argument(action: AssistantAction, key: str) -> str | None:
+        """读取动作字符串参数并规范化空白值。"""
         value = action.arguments.get(key)
         return str(value).strip() if value is not None and str(value).strip() else None
 
     @staticmethod
     def _build_execution_input(session: AgentSession) -> ListingExecutionInput:
+        """从已确认 Session 事实构造不可变任务执行输入。"""
         context = session.product_context
         goal = session.goal
         return ListingExecutionInput(

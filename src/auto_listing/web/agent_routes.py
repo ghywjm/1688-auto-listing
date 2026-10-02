@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import (
@@ -46,8 +45,11 @@ from auto_listing.services.agent_session_command_service import (
 )
 from auto_listing.services.session_assistant_service import SessionAssistantService
 from auto_listing.domain.assistant import AssistantAction, AssistantTurnResult
-from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
-from auto_listing.storage.artifact_store import ArtifactStore
+from auto_listing.services.capability_state_service import (
+    CapabilityName,
+    CapabilityStateService,
+    CapabilityStates,
+)
 
 router = APIRouter(prefix="/api/v2/agent", tags=["agent"])
 
@@ -148,36 +150,6 @@ class StartAgentRunResponse(BaseModel):
     status: AgentRunStatus
 
 
-CapabilityName = Literal["title", "attributes", "images"]
-
-
-class CapabilityStateResponse(BaseModel):
-    """返回单个能力的技术状态、业务状态和可执行动作。"""
-
-    name: CapabilityName
-    label: str
-    technical_status: str
-    business_status: str
-    remote_id: str | None = None
-    attempts_used: int = 0
-    max_attempts: int = 3
-    remaining_attempts: int = 3
-    last_error: str | None = None
-    detail: str | None = None
-    available_actions: list[Literal["refresh", "retry", "resume", "view"]] = Field(
-        default_factory=list
-    )
-
-
-class CapabilityStatesResponse(BaseModel):
-    """工作台和对话流共用的能力状态聚合。"""
-
-    session_id: str
-    task_id: str | None
-    capabilities: list[CapabilityStateResponse]
-    source_run_id: str | None = None
-
-
 class CapabilityActionResponse(BaseModel):
     """能力级操作返回的下一步 Agent Run。"""
 
@@ -242,6 +214,11 @@ def get_session_assistant_service(request: Request) -> SessionAssistantService:
     return _dependency(request, "session_assistant_service")
 
 
+def get_capability_state_service(request: Request) -> CapabilityStateService:
+    """获取工作台、助手和命令共用的能力事实服务。"""
+    return _dependency(request, "capability_state_service")
+
+
 def _load_session_action(
     repository: AgentSessionRepository,
     session_id: str,
@@ -290,143 +267,6 @@ def _clean_text(value: str | None) -> str | None:
         return None
     cleaned = value.strip()
     return cleaned or None
-
-
-def _capability_artifacts(request: Request, task_id: str) -> ArtifactStore | None:
-    """返回能力状态读取所需的产物仓储；未装配输出目录时保持降级。"""
-    settings = getattr(request.app.state, "settings", None)
-    output_dir = getattr(settings, "resolved_output_dir", None)
-    if output_dir is None:
-        return None
-    return ArtifactStore(Path(output_dir))
-
-
-def _read_artifact(store: ArtifactStore | None, task_id: str, path: str) -> object | None:
-    """只读读取可选产物，损坏产物由能力状态明确暴露。"""
-    if store is None or not store.exists(task_id, path):
-        return None
-    try:
-        return store.read_json(task_id, path)
-    except (OSError, ValueError, TypeError):
-        return None
-
-
-def _capability_states(
-    request: Request,
-    session: AgentSession,
-    run_id: str | None = None,
-) -> CapabilityStatesResponse:
-    """从任务账本、能力产物和 Agent Run 聚合单一能力事实。"""
-    task_id = session.active_task_id
-    store = _capability_artifacts(request, task_id) if task_id else None
-    budget = WorkflowExecutionBudget(store) if store is not None else None
-    run = None
-    if run_id:
-        run = get_agent_run_scheduler(request).session_repo.load_agent_run(run_id)
-
-    labels: dict[CapabilityName, str] = {
-        "title": "标题生成",
-        "attributes": "同行属性",
-        "images": "图片处理",
-    }
-    states: list[CapabilityStateResponse] = []
-    result_map = (run.result if run and isinstance(run.result, dict) else {}) or {}
-    for name, label in labels.items():
-        ledger = budget.load(task_id, name) if budget is not None and task_id else None
-        latest = ledger.attempts[-1] if ledger and ledger.attempts else None
-        technical = latest.status if latest else "NOT_STARTED"
-        business = "PENDING" if technical in {"NOT_STARTED", "SUBMISSION_STARTED", "QUEUED", "RUNNING", "WAITING_USER"} else "UNKNOWN"
-        remote_id = latest.remote_id if latest else None
-        last_error = latest.error_message if latest else None
-        detail = None
-
-        result_key = {"title": "title_result", "attributes": "attribute_result", "images": "image_result"}[name]
-        result = result_map.get(result_key)
-        # 标题和属性是主 Agent 内部的代码化能力，没有旧远端执行账本。
-        # 主 Run 尚未写入分支结果时，至少把运行态反映到工作台，避免显示为未开始。
-        if (
-            name in {"title", "attributes"}
-            and latest is None
-            and not isinstance(result, dict)
-            and run is not None
-            and run.status in {
-                AgentRunStatus.PENDING,
-                AgentRunStatus.RUNNING,
-                AgentRunStatus.WAITING_EXTERNAL,
-                AgentRunStatus.WAITING_USER,
-            }
-        ):
-            technical = (
-                "WAITING_EXTERNAL"
-                if run.status is AgentRunStatus.WAITING_EXTERNAL
-                else "WAITING_USER"
-                if run.status is AgentRunStatus.WAITING_USER
-                else "RUNNING"
-            )
-        if isinstance(result, dict):
-            execution = str(result.get("execution_status") or "")
-            if execution:
-                technical = execution
-            last_error = result.get("failure_reason") or result.get("error_message") or last_error
-            if result.get("publishable") is True:
-                business = "SUCCESS"
-            elif execution in {"FAILED", "WAITING_EXTERNAL", "WAITING_USER"}:
-                business = "FAILED" if execution == "FAILED" else "PENDING"
-
-        status_path = f"{name}/status.json"
-        status_artifact = _read_artifact(store, task_id, status_path) if task_id else None
-        normalized_path = {
-            "title": "title/normalized.json",
-            "attributes": "attributes/normalized.v2.json",
-            "images": "images/groups.json",
-        }[name]
-        normalized = _read_artifact(store, task_id, normalized_path) if task_id else None
-        if isinstance(status_artifact, dict):
-            technical = str(status_artifact.get("status") or technical)
-            remote_id = status_artifact.get("remote_id") or remote_id
-            last_error = status_artifact.get("error_message") or last_error
-        if (
-            technical == "COMPLETED"
-            and normalized is None
-            and not (isinstance(result, dict) and result.get("publishable") is True)
-        ):
-            business = "INVALID"
-            detail = "远端执行完成，但没有可用的规范化结果"
-            last_error = last_error or detail
-        elif normalized is not None:
-            business = "SUCCESS"
-
-        remaining = ledger.remaining_attempts if ledger else 3
-        actions: list[str] = []
-        if name == "images" and technical in {
-            "SUBMISSION_STARTED", "QUEUED", "RUNNING", "WAITING_EXTERNAL"
-        }:
-            actions.append("refresh")
-        if name == "images" and technical in {"FAILED", "INVALID"} and remaining > 0:
-            actions.append("retry")
-        if technical in {"WAITING_USER", "WAITING_EXTERNAL"}:
-            actions.append("resume")
-        if normalized is not None or status_artifact is not None:
-            actions.append("view")
-        states.append(CapabilityStateResponse(
-            name=name,
-            label=label,
-            technical_status=technical,
-            business_status=business,
-            remote_id=remote_id,
-            attempts_used=ledger.attempts_used if ledger else 0,
-            max_attempts=ledger.max_attempts if ledger else 3,
-            remaining_attempts=remaining,
-            last_error=last_error,
-            detail=detail,
-            available_actions=actions,
-        ))
-    return CapabilityStatesResponse(
-        session_id=session.session_id,
-        task_id=task_id,
-        capabilities=states,
-        source_run_id=run_id,
-    )
 
 
 @router.post(
@@ -781,15 +621,15 @@ def list_pending_interactions(session_id: str, request: Request) -> list[Pending
     return repository.get_pending_interactions(session_id)
 
 
-@router.get("/sessions/{session_id}/capabilities", response_model=CapabilityStatesResponse)
+@router.get("/sessions/{session_id}/capabilities", response_model=CapabilityStates)
 def list_capabilities(
     session_id: str,
     request: Request,
     run_id: str | None = None,
-) -> CapabilityStatesResponse:
+) -> CapabilityStates:
     """返回工作台和对话流共用的能力状态聚合。"""
-    session = _load_session(get_session_repository(request), session_id)
-    return _capability_states(request, session, run_id=run_id)
+    _load_session(get_session_repository(request), session_id)
+    return get_capability_state_service(request).get(session_id, run_id=run_id)
 
 
 @router.post(

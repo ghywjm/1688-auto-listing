@@ -53,7 +53,8 @@ GET /api/v2/agent/sessions/{session_id}/capabilities
 ```
 
 每个能力返回技术状态、业务状态、远端 ID、已用次数、剩余次数、最近错误和可用操作。可用操作
-由服务端决定，前端不复制恢复规则。
+由统一 `CapabilityStateService` 从 Agent Run、执行账本和规范化产物生成。工作台、AI 助手事实
+快照和命令权限读取同一结果，前端不复制恢复规则。
 
 ```text
 POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/refresh
@@ -63,3 +64,16 @@ POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/retry
 
 验证码、登录态或人工确认通过 pending interaction 暴露。用户完成外部操作后，工作台提交
 `interaction_id` 和服务端给出的选项，再从原 checkpoint 继续。
+
+## AI 助手
+
+创建页右侧助手复用当前 Agent Session，不建立独立任务链。每轮对话先保存用户消息，再读取
+Session、素材、最新 Run、能力状态、事件和 pending interaction，最后生成事实回复或待确认动作。
+
+无需模型的高频查询会确定性处理，包括输入缺口、任务进度和失败原因。其余消息由主模型按统一
+重试策略解析为白名单意图；主模型超时、无额度或返回无效结构时切换备用模型，再失败则降级为
+通用指导，不能阻断创建页。
+
+副作用动作包含修改草稿、创建任务、重试能力、恢复能力和停止任务。动作携带 Session revision、
+任务 revision、参数摘要和十分钟有效期；相同参数的重复确认幂等，不同参数不会误复用旧动作。
+发布、删除任务和运营配置不在第一版助手权限内。

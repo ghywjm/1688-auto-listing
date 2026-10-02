@@ -41,6 +41,8 @@ from auto_listing.services.intelligent_detail_service import IntelligentDetailPa
 from auto_listing.services.shop_credential_manager import ShopCredentialManager
 from auto_listing.services.agent_run_scheduler import AgentRunScheduler
 from auto_listing.services.assistant_intent_parser import AssistantIntentParser
+from auto_listing.services.assistant_context_service import AssistantContextService
+from auto_listing.services.capability_state_service import CapabilityStateService
 from auto_listing.services.session_assistant_service import SessionAssistantService
 from auto_listing.services.input_upload_service import InputUploadService
 from auto_listing.services.task_cleanup_service import TaskCleanupService
@@ -541,10 +543,19 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             settings, task_repository, http_client, alibaba_client
         )
         publish_workflow = build_publish_workflow(settings, task_repository, alibaba_client)
+        capability_state_service = CapabilityStateService(
+            session_repo=session_repository,
+            artifact_store=ArtifactStore(settings.resolved_output_dir),
+        )
         session_assistant_service = SessionAssistantService(
             session_repo=session_repository,
             asset_store=session_asset_store,
             intent_parser=AssistantIntentParser(),
+            context_service=AssistantContextService(
+                session_repo=session_repository,
+                asset_store=session_asset_store,
+                capability_state_service=capability_state_service,
+            ),
         )
         app = create_app(
             task_repository=task_repository,
@@ -581,6 +592,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             agent_run_scheduler=agent_run_scheduler,
             ai_workflow=image_workflow,
             session_assistant_service=session_assistant_service,
+            capability_state_service=capability_state_service,
         )
         uvicorn.run(app, host=host or settings.host, port=port or settings.port)
     finally:

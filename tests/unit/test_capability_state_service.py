@@ -1,0 +1,78 @@
+"""工作台、助手和命令共用能力事实的契约测试。"""
+
+from datetime import UTC, datetime
+
+from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
+from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
+from auto_listing.domain.agent_session import AgentSession
+from auto_listing.services.assistant_context_service import AssistantContextService
+from auto_listing.services.capability_state_service import CapabilityStateService
+from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
+from auto_listing.storage.artifact_store import ArtifactStore
+from auto_listing.storage.session_asset_store import SessionAssetStore
+from auto_listing.storage.sqlite_agent_session_repository import (
+    SQLiteAgentSessionRepository,
+)
+
+
+def test_assistant_snapshot_reuses_workbench_capability_facts(tmp_path) -> None:
+    """验证助手快照逐项复用工作台能力事实。"""
+    repository = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
+    repository.save(
+        AgentSession(session_id="SESSION-CAPABILITY", active_task_id="TASK-CAPABILITY")
+    )
+    repository.save_agent_run(
+        AgentRun(
+            run_id="RUN-CAPABILITY",
+            session_id="SESSION-CAPABILITY",
+            status=AgentRunStatus.WAITING_EXTERNAL,
+            started_at=datetime.now(UTC),
+        )
+    )
+    artifacts = ArtifactStore(tmp_path / "output")
+    budget = WorkflowExecutionBudget(artifacts)
+    budget.reserve("TASK-CAPABILITY", "images")
+    budget.mark_result(
+        "TASK-CAPABILITY",
+        "images",
+        RemoteRunResult(
+            remote_id="IMAGE-FAILED",
+            status=RemoteRunStatus.FAILED,
+            raw_response={},
+            error_message="图片服务失败",
+        ),
+    )
+    capability_service = CapabilityStateService(
+        session_repo=repository,
+        artifact_store=artifacts,
+    )
+    context_service = AssistantContextService(
+        session_repo=repository,
+        asset_store=SessionAssetStore(tmp_path / "assets"),
+        capability_state_service=capability_service,
+    )
+
+    workbench = capability_service.get("SESSION-CAPABILITY")
+    snapshot = context_service.build("SESSION-CAPABILITY")
+
+    assert snapshot.capabilities == [
+        item.model_dump(mode="json") for item in workbench.capabilities
+    ]
+    assert snapshot.available_actions == workbench.available_actions
+
+
+def test_available_actions_provider_comes_from_same_capability_result(tmp_path) -> None:
+    """验证命令权限来源与能力状态返回一致。"""
+    repository = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
+    repository.save(AgentSession(session_id="SESSION-ACTIONS"))
+    service = CapabilityStateService(session_repo=repository)
+
+    states = service.get("SESSION-ACTIONS")
+
+    for capability in ("title", "attributes", "images"):
+        expected = next(
+            item.available_actions
+            for item in states.capabilities
+            if item.name == capability
+        )
+        assert service.available_actions("SESSION-ACTIONS", capability) == set(expected)

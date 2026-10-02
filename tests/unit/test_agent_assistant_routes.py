@@ -15,17 +15,26 @@ from auto_listing.web.server import create_app
 
 
 class FailingParser:
+    """模拟始终超时的助手意图解析器。"""
+
     def parse(self, content, snapshot):
+        """抛出超时以验证确定性降级。"""
         raise TimeoutError("assistant model timeout")
 
 
 class CreateParser:
+    """模拟返回创建任务意图的解析器。"""
+
     def parse(self, content, snapshot):
+        """返回固定的创建任务意图。"""
         return AssistantTurnIntent(intent=AssistantIntent.CREATE_TASK)
 
 
 class UpdateParser:
+    """模拟返回草稿字段修改的解析器。"""
+
     def parse(self, content, snapshot):
+        """返回包含商品事实的草稿修改意图。"""
         return AssistantTurnIntent(
             intent=AssistantIntent.UPDATE_DRAFT,
             arguments={
@@ -37,6 +46,7 @@ class UpdateParser:
 
 
 def _client(tmp_path: Path, parser) -> tuple[TestClient, SQLiteAgentSessionRepository]:
+    """组装使用临时 SQLite 与真实助手路由的测试客户端。"""
     repository = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
     assets = SessionAssetStore(tmp_path / "assets")
     assistant = SessionAssistantService(
@@ -56,6 +66,7 @@ def _client(tmp_path: Path, parser) -> tuple[TestClient, SQLiteAgentSessionRepos
 
 
 def test_assistant_turn_persists_user_and_assistant_messages(tmp_path: Path) -> None:
+    """验证一轮对话会持久化用户与助手两条消息。"""
     client, _ = _client(tmp_path, FailingParser())
     client.post("/api/v2/agent/sessions", json={"session_id": "SESSION-1"})
 
@@ -71,6 +82,7 @@ def test_assistant_turn_persists_user_and_assistant_messages(tmp_path: Path) -> 
 
 
 def test_pending_assistant_actions_can_be_restored_after_refresh(tmp_path: Path) -> None:
+    """验证刷新后可以读取仍待确认的助手动作。"""
     client, _ = _client(tmp_path, CreateParser())
     client.post("/api/v2/agent/sessions", json={"session_id": "SESSION-RESTORE"})
     turn = client.post(
@@ -90,6 +102,7 @@ def test_pending_assistant_actions_can_be_restored_after_refresh(tmp_path: Path)
 
 
 def test_assistant_model_failure_falls_back_without_breaking_turn(tmp_path: Path) -> None:
+    """验证模型超时会降级而不会中断对话接口。"""
     client, _ = _client(tmp_path, FailingParser())
     client.post("/api/v2/agent/sessions", json={"session_id": "SESSION-FALLBACK"})
 
@@ -104,6 +117,7 @@ def test_assistant_model_failure_falls_back_without_breaking_turn(tmp_path: Path
 
 
 def test_assistant_routes_report_missing_service(tmp_path: Path) -> None:
+    """验证未装配助手服务时接口明确返回不可用。"""
     repository = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
     client = TestClient(
         create_app(
@@ -122,6 +136,7 @@ def test_assistant_routes_report_missing_service(tmp_path: Path) -> None:
 
 
 def test_cancel_assistant_action_checks_session_ownership(tmp_path: Path) -> None:
+    """验证取消动作时隐藏其他 Session 的动作。"""
     client, _ = _client(tmp_path, CreateParser())
     for session_id in ("SESSION-A", "SESSION-B"):
         client.post("/api/v2/agent/sessions", json={"session_id": session_id})
@@ -144,6 +159,7 @@ def test_cancel_assistant_action_checks_session_ownership(tmp_path: Path) -> Non
 
 
 def test_confirm_assistant_action_executes_shared_draft_command(tmp_path: Path) -> None:
+    """验证确认动作会调用共享命令更新 Session 草稿。"""
     client, _ = _client(tmp_path, UpdateParser())
     client.post("/api/v2/agent/sessions", json={"session_id": "SESSION-UPDATE"})
     turn = client.post(

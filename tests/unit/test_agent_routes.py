@@ -28,6 +28,7 @@ from auto_listing.domain.ai_workflows import RemoteRunStatus
 
 
 def test_human_interaction_requires_matching_peer_task_and_resumes_agent(tmp_path: Path):
+    """验证人工交互只能用匹配的同行任务恢复主图。"""
     session_repo = SQLiteAgentSessionRepository(tmp_path / "sessions.db")
     session_repo.save(AgentSession(session_id="SESSION-HUMAN",
         status=AgentSessionStatus.WAITING_FOR_USER, active_task_id="TASK-HUMAN",
@@ -38,9 +39,12 @@ def test_human_interaction_requires_matching_peer_task_and_resumes_agent(tmp_pat
         message="请完成登录", options=[{"peer_task_id": "browser-task-1"}]))
 
     class Scheduler:
+        """记录人工交互触发的主图调度。"""
+
         calls = []
 
         async def schedule_run(self, session_id, input_data):
+            """记录恢复输入并返回固定 Run ID。"""
             self.calls.append((session_id, input_data))
             return "run-human-1"
 
@@ -143,6 +147,8 @@ def test_capabilities_mark_code_capabilities_success_when_agent_result_is_publis
     session_repo.save_agent_run(run)
 
     class Scheduler:
+        """向能力状态接口提供指定 Run 仓储。"""
+
         def __init__(self, repository):
             """说明 __init__ 的职责。"""
             self.session_repo = repository
@@ -189,6 +195,7 @@ def test_confirmation_interaction_requires_yes_and_resumes_publish(tmp_path: Pat
         calls = []
 
         async def schedule_run(self, session_id, input_data):
+            """记录发布确认恢复参数并返回固定 Run ID。"""
             self.calls.append((session_id, input_data))
             return "run-confirm-1"
 
@@ -244,6 +251,7 @@ def _client(tmp_path: Path) -> TestClient:
 def test_patch_draft_uses_revision_normalizes_fields_and_records_event(
     tmp_path: Path,
 ) -> None:
+    """验证草稿 PATCH 使用 revision、规范化字段并记录事件。"""
     client = _client(tmp_path)
     client.post(
         "/api/v2/agent/sessions",
@@ -280,6 +288,7 @@ def test_patch_draft_uses_revision_normalizes_fields_and_records_event(
 def test_patch_draft_rejects_stale_revision_and_committed_session(
     tmp_path: Path,
 ) -> None:
+    """验证草稿 PATCH 拒绝过期 revision 和已提交 Session。"""
     client = _client(tmp_path)
     client.post(
         "/api/v2/agent/sessions",
@@ -319,6 +328,7 @@ def test_patch_draft_rejects_stale_revision_and_committed_session(
 
 
 def test_get_messages_is_stable_and_missing_session_is_404(tmp_path: Path) -> None:
+    """验证消息顺序稳定且缺失 Session 返回 404。"""
     repository = SQLiteAgentSessionRepository(tmp_path / "sessions.db")
     repository.save(AgentSession(session_id="SESSION-MESSAGES"))
     created_at = datetime.now(UTC)

@@ -26,16 +26,21 @@ from auto_listing.storage.sqlite_agent_session_repository import (
 
 
 class CommitService:
+    """记录 Commit 调用并模拟任务落库。"""
+
     def __init__(self, repository) -> None:
+        """保存 Session 仓储和调用计数。"""
         self.repository = repository
         self.prepare_calls = 0
         self.commit_calls = 0
 
     async def prepare_commit_intent(self, session, execution_input, **kwargs):
+        """记录准备提交并返回固定意图 ID。"""
         self.prepare_calls += 1
         return "intent-1"
 
     async def commit_to_task(self, session, intent_id):
+        """记录提交并把固定任务关联到 Session。"""
         self.commit_calls += 1
         self.repository.save(
             session.model_copy(
@@ -49,12 +54,16 @@ class CommitService:
 
 
 class Scheduler:
+    """记录主 Run 启动与恢复请求。"""
+
     def __init__(self, repository) -> None:
+        """保存仓储和两类调度调用。"""
         self.repository = repository
         self.schedule_calls = []
         self.resume_calls = []
 
     async def schedule_run(self, session_id, input_data):
+        """创建固定待运行记录并返回 Run ID。"""
         self.schedule_calls.append((session_id, input_data))
         run = AgentRun(
             run_id="RUN-1",
@@ -67,15 +76,20 @@ class Scheduler:
         return run.run_id
 
     async def schedule_resume_run(self, session_id, input_data):
+        """记录恢复参数并返回固定 Run ID。"""
         self.resume_calls.append((session_id, input_data))
         return "RUN-RESUME"
 
 
 class StopService:
+    """记录停止任务时使用的 revision。"""
+
     def __init__(self) -> None:
+        """初始化停止调用列表。"""
         self.calls = []
 
     def stop(self, task_id, *, expected_revision):
+        """记录停止请求并返回递增后的任务状态。"""
         self.calls.append((task_id, expected_revision))
         return SimpleNamespace(
             task_id=task_id,
@@ -85,6 +99,7 @@ class StopService:
 
 
 def _command_service(tmp_path: Path):
+    """组装命令服务及其可观察测试依赖。"""
     repository = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
     commit = CommitService(repository)
     scheduler = Scheduler(repository)
@@ -100,6 +115,7 @@ def _command_service(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_confirm_create_is_idempotent(tmp_path: Path) -> None:
+    """验证重复确认创建动作只提交和调度一次。"""
     service, repository, commit, scheduler, _ = _command_service(tmp_path)
     repository.save(
         AgentSession(
@@ -138,6 +154,7 @@ async def test_confirm_create_is_idempotent(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_confirm_rejects_session_revision_drift(tmp_path: Path) -> None:
+    """验证 Session revision 漂移时拒绝确认动作。"""
     service, repository, commit, _, _ = _command_service(tmp_path)
     session = AgentSession(session_id="SESSION-DRIFT")
     repository.save(session)
@@ -162,6 +179,7 @@ async def test_confirm_rejects_session_revision_drift(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_resume_capability_preserves_peer_task_id(tmp_path: Path) -> None:
+    """验证恢复能力时保留同行外部任务 ID。"""
     service, repository, _, scheduler, _ = _command_service(tmp_path)
     repository.save(
         AgentSession(session_id="SESSION-RESUME", active_task_id="TASK-RESUME")
@@ -187,6 +205,7 @@ async def test_resume_capability_preserves_peer_task_id(tmp_path: Path) -> None:
 
 
 def test_stop_task_uses_expected_task_revision(tmp_path: Path) -> None:
+    """验证停止任务使用动作中记录的任务 revision。"""
     service, repository, _, _, stop = _command_service(tmp_path)
     repository.save(
         AgentSession(session_id="SESSION-STOP", active_task_id="TASK-STOP")
