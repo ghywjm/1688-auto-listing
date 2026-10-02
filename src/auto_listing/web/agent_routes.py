@@ -42,7 +42,10 @@ from auto_listing.services.agent_run_scheduler import AgentRunAlreadyActiveError
 from auto_listing.services.agent_session_command_service import (
     AgentSessionCommandError,
     AgentSessionCommandService,
+    CommandResult,
 )
+from auto_listing.services.session_assistant_service import SessionAssistantService
+from auto_listing.domain.assistant import AssistantAction, AssistantTurnResult
 from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
 from auto_listing.storage.artifact_store import ArtifactStore
 
@@ -82,6 +85,12 @@ class SendMessageResponse(BaseModel):
     session_id: str
     message_id: str
     status: AgentSessionStatus
+
+
+class AssistantTurnRequest(BaseModel):
+    """创建页助手的一轮用户消息。"""
+
+    content: str = Field(min_length=1, max_length=4000)
 
 
 class GetSessionResponse(BaseModel):
@@ -226,6 +235,26 @@ def get_agent_run_scheduler(request: Request):
 def get_agent_session_command_service(request: Request) -> AgentSessionCommandService:
     """获取页面按钮与助手共用的 Session 命令服务。"""
     return _dependency(request, "agent_session_command_service")
+
+
+def get_session_assistant_service(request: Request) -> SessionAssistantService:
+    """获取正式装配的 Session AI 助手。"""
+    return _dependency(request, "session_assistant_service")
+
+
+def _load_session_action(
+    repository: AgentSessionRepository,
+    session_id: str,
+    action_id: str,
+) -> AssistantAction:
+    """读取动作并隐藏其他 Session 的动作存在性。"""
+    try:
+        action = repository.load_assistant_action(action_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="助手动作不存在") from exc
+    if action.session_id != session_id:
+        raise HTTPException(status_code=404, detail="助手动作不存在")
+    return action
 
 
 def _load_session(repository: AgentSessionRepository, session_id: str) -> AgentSession:
@@ -573,6 +602,60 @@ def list_messages(session_id: str, request: Request) -> list[AgentMessage]:
     repository = get_session_repository(request)
     _load_session(repository, session_id)
     return repository.list_messages(session_id)
+
+
+@router.post(
+    "/sessions/{session_id}/assistant/turns",
+    response_model=AssistantTurnResult,
+)
+def assistant_turn(
+    session_id: str,
+    value: AssistantTurnRequest,
+    request: Request,
+) -> AssistantTurnResult:
+    """保存一轮真实助手消息并返回事实摘要或待确认动作。"""
+    repository = get_session_repository(request)
+    _load_session(repository, session_id)
+    try:
+        return get_session_assistant_service(request).handle_turn(
+            session_id, value.content
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post(
+    "/sessions/{session_id}/assistant/actions/{action_id}/confirm",
+    response_model=CommandResult,
+)
+async def confirm_assistant_action(
+    session_id: str,
+    action_id: str,
+    request: Request,
+) -> CommandResult:
+    """确认并幂等执行属于当前 Session 的助手动作。"""
+    repository = get_session_repository(request)
+    _load_session(repository, session_id)
+    _load_session_action(repository, session_id, action_id)
+    return await get_agent_session_command_service(request).confirm_assistant_action(
+        action_id
+    )
+
+
+@router.post(
+    "/sessions/{session_id}/assistant/actions/{action_id}/cancel",
+    response_model=CommandResult,
+)
+def cancel_assistant_action(
+    session_id: str,
+    action_id: str,
+    request: Request,
+) -> CommandResult:
+    """取消属于当前 Session 且尚未执行的助手动作。"""
+    repository = get_session_repository(request)
+    _load_session(repository, session_id)
+    _load_session_action(repository, session_id, action_id)
+    return get_agent_session_command_service(request).cancel_assistant_action(action_id)
 
 
 @router.post(

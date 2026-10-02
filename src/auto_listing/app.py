@@ -40,6 +40,8 @@ from auto_listing.services.category_service import CategoryService
 from auto_listing.services.intelligent_detail_service import IntelligentDetailPageService
 from auto_listing.services.shop_credential_manager import ShopCredentialManager
 from auto_listing.services.agent_run_scheduler import AgentRunScheduler
+from auto_listing.services.assistant_intent_parser import AssistantIntentParser
+from auto_listing.services.session_assistant_service import SessionAssistantService
 from auto_listing.services.input_upload_service import InputUploadService
 from auto_listing.services.task_cleanup_service import TaskCleanupService
 from auto_listing.services.task_commit_service import TaskCommitService
@@ -539,6 +541,11 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             settings, task_repository, http_client, alibaba_client
         )
         publish_workflow = build_publish_workflow(settings, task_repository, alibaba_client)
+        session_assistant_service = SessionAssistantService(
+            session_repo=session_repository,
+            asset_store=session_asset_store,
+            intent_parser=AssistantIntentParser(),
+        )
         app = create_app(
             task_repository=task_repository,
             draft_assembly_workflow=draft_assembly_workflow,
@@ -573,6 +580,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             task_commit_service=task_commit_service,
             agent_run_scheduler=agent_run_scheduler,
             ai_workflow=image_workflow,
+            session_assistant_service=session_assistant_service,
         )
         uvicorn.run(app, host=host or settings.host, port=port or settings.port)
     finally:

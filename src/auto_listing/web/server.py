@@ -13,6 +13,7 @@ from auto_listing.services.task_stop_service import TaskStopService
 from auto_listing.services.agent_session_command_service import (
     AgentSessionCommandService,
 )
+from auto_listing.services.session_assistant_service import SessionAssistantService
 from auto_listing.web.routes import create_api_router
 from auto_listing.web.security import ApiKeyMiddleware, SecurityHeadersMiddleware
 from auto_listing.web.task_v2_routes import (
@@ -69,6 +70,7 @@ def create_app(
     agent_run_scheduler: AgentRunScheduler | None = None,
     ai_workflow: object | None = None,
     agent_session_command_service: AgentSessionCommandService | None = None,
+    session_assistant_service: SessionAssistantService | None = None,
 ) -> FastAPI:
     """创建只暴露 Agent 主链、任务读取和业务支撑接口的 API 服务。"""
 
@@ -114,7 +116,6 @@ def create_app(
     if (
         agent_session_command_service is None
         and agent_session_repository is not None
-        and task_commit_service is not None
     ):
         agent_session_command_service = AgentSessionCommandService(
             session_repo=agent_session_repository,
@@ -124,6 +125,7 @@ def create_app(
             ai_workflow=ai_workflow,
         )
     app.state.agent_session_command_service = agent_session_command_service
+    app.state.session_assistant_service = session_assistant_service
     app.include_router(create_api_router())
     app.include_router(create_workflow_router())
     app.include_router(create_jushuitan_workflow_router())
