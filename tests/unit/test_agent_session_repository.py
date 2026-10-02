@@ -1,10 +1,16 @@
 """Agent Session Repository 测试。"""
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
+from auto_listing.domain.assistant import (
+    AssistantAction,
+    AssistantActionStatus,
+    AssistantIntent,
+)
 from auto_listing.domain.agent_session import (
     AgentMessage,
     AgentSession,
@@ -202,3 +208,79 @@ def test_link_session_task(repository: SQLiteAgentSessionRepository):
     repository.link_session_task("TEST-LINK-001", "TASK-001")
 
     # TODO: 添加查询关联的方法和测试
+
+
+def test_assistant_action_claim_is_atomic_and_idempotent(
+    repository: SQLiteAgentSessionRepository,
+):
+    repository.save(AgentSession(session_id="SESSION-ACTION-001"))
+    action = AssistantAction(
+        action_id="ACTION-001",
+        session_id="SESSION-ACTION-001",
+        intent=AssistantIntent.CREATE_TASK,
+        idempotency_key="SESSION-ACTION-001:create:0",
+        session_revision=0,
+        expires_at=datetime.now(UTC) + timedelta(minutes=10),
+    )
+    repository.save_assistant_action(action)
+
+    first = repository.claim_assistant_action("ACTION-001")
+    second = repository.claim_assistant_action("ACTION-001")
+
+    assert first.status is AssistantActionStatus.EXECUTING
+    assert second.status is AssistantActionStatus.EXECUTING
+    assert repository.load_assistant_action("ACTION-001") == second
+
+
+def test_expired_assistant_action_cannot_be_claimed(
+    repository: SQLiteAgentSessionRepository,
+):
+    repository.save(AgentSession(session_id="SESSION-ACTION-EXPIRED"))
+    repository.save_assistant_action(
+        AssistantAction(
+            action_id="ACTION-EXPIRED",
+            session_id="SESSION-ACTION-EXPIRED",
+            intent=AssistantIntent.RETRY_CAPABILITY,
+            capability="attributes",
+            idempotency_key="SESSION-ACTION-EXPIRED:retry:attributes:0",
+            session_revision=0,
+            expires_at=datetime.now(UTC) - timedelta(seconds=1),
+        )
+    )
+
+    claimed = repository.claim_assistant_action("ACTION-EXPIRED")
+
+    assert claimed.status is AssistantActionStatus.EXPIRED
+    assert claimed.resolved_at is not None
+
+
+def test_assistant_action_terminal_result_is_persisted_and_listed(
+    repository: SQLiteAgentSessionRepository,
+):
+    repository.save(AgentSession(session_id="SESSION-ACTION-RESULT"))
+    repository.save_assistant_action(
+        AssistantAction(
+            action_id="ACTION-RESULT",
+            session_id="SESSION-ACTION-RESULT",
+            task_id="TASK-001",
+            intent=AssistantIntent.STOP_TASK,
+            task_revision=3,
+            idempotency_key="SESSION-ACTION-RESULT:stop:TASK-001:3",
+            session_revision=0,
+            expires_at=datetime.now(UTC) + timedelta(minutes=10),
+        )
+    )
+    claimed = repository.claim_assistant_action("ACTION-RESULT")
+    completed = claimed.model_copy(
+        update={
+            "status": AssistantActionStatus.EXECUTED,
+            "resolved_at": datetime.now(UTC),
+            "result": {"task_id": "TASK-001", "state": "STOPPED"},
+        }
+    )
+
+    repository.update_assistant_action(completed)
+
+    listed = repository.list_assistant_actions("SESSION-ACTION-RESULT")
+    assert listed == [completed]
+    assert repository.claim_assistant_action("ACTION-RESULT") == completed

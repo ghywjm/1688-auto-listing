@@ -10,6 +10,11 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from pydantic_core import to_jsonable_python
+from auto_listing.domain.assistant import (
+    AssistantAction,
+    AssistantActionStatus,
+    AssistantIntent,
+)
 from auto_listing.domain.agent_session import (
     AgentEvent,
     AgentMessage,
@@ -128,6 +133,30 @@ CREATE TABLE IF NOT EXISTS agent_runs (
 
 CREATE INDEX IF NOT EXISTS idx_agent_runs_status ON agent_runs(status);
 CREATE INDEX IF NOT EXISTS idx_agent_runs_session ON agent_runs(session_id, started_at);
+
+CREATE TABLE IF NOT EXISTS agent_assistant_actions (
+    action_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    task_id TEXT,
+    intent TEXT NOT NULL,
+    capability TEXT,
+    arguments_json TEXT NOT NULL,
+    session_revision INTEGER NOT NULL,
+    task_revision INTEGER,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    result_json TEXT,
+    FOREIGN KEY (session_id) REFERENCES agent_sessions(session_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_assistant_actions_session
+ON agent_assistant_actions(session_id, created_at, action_id);
+
+CREATE INDEX IF NOT EXISTS idx_agent_assistant_actions_status
+ON agent_assistant_actions(status, expires_at);
 """
 
 
@@ -691,6 +720,155 @@ class SQLiteAgentSessionRepository:
             conn.execute("DELETE FROM agent_runs WHERE run_id = ?", (run_id,))
             conn.commit()
 
+    def save_assistant_action(self, action: AssistantAction) -> None:
+        """按动作 ID 和幂等键幂等保存助手动作。"""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO agent_assistant_actions (
+                    action_id, session_id, task_id, intent, capability,
+                    arguments_json, session_revision, task_revision,
+                    idempotency_key, status, expires_at, created_at,
+                    resolved_at, result_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    action.action_id,
+                    action.session_id,
+                    action.task_id,
+                    action.intent.value,
+                    action.capability,
+                    json.dumps(action.arguments, ensure_ascii=False),
+                    action.session_revision,
+                    action.task_revision,
+                    action.idempotency_key,
+                    action.status.value,
+                    action.expires_at.isoformat(),
+                    action.created_at.isoformat(),
+                    action.resolved_at.isoformat() if action.resolved_at else None,
+                    (
+                        json.dumps(action.result, ensure_ascii=False)
+                        if action.result is not None
+                        else None
+                    ),
+                ),
+            )
+            conn.commit()
+
+    def load_assistant_action(self, action_id: str) -> AssistantAction:
+        """按 ID 读取助手动作。"""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM agent_assistant_actions WHERE action_id = ?",
+                (action_id,),
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"AssistantAction {action_id} not found")
+        return self._row_to_assistant_action(row)
+
+    def find_assistant_action_by_idempotency_key(
+        self, idempotency_key: str
+    ) -> AssistantAction | None:
+        """按幂等键读取助手动作。"""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM agent_assistant_actions WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+        return self._row_to_assistant_action(row) if row is not None else None
+
+    def list_assistant_actions(self, session_id: str) -> list[AssistantAction]:
+        """按创建顺序稳定列出 Session 的助手动作。"""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """
+                SELECT * FROM agent_assistant_actions
+                WHERE session_id = ?
+                ORDER BY created_at, action_id
+                """,
+                (session_id,),
+            ).fetchall()
+        return [self._row_to_assistant_action(row) for row in rows]
+
+    def claim_assistant_action(self, action_id: str) -> AssistantAction:
+        """事务内把未过期 PENDING 动作原子转换为 EXECUTING。"""
+        now = datetime.now(UTC)
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM agent_assistant_actions WHERE action_id = ?",
+                (action_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"AssistantAction {action_id} not found")
+
+            if row["status"] == AssistantActionStatus.PENDING.value:
+                expires_at = datetime.fromisoformat(row["expires_at"])
+                if expires_at <= now:
+                    conn.execute(
+                        """
+                        UPDATE agent_assistant_actions
+                        SET status = ?, resolved_at = ?
+                        WHERE action_id = ? AND status = ?
+                        """,
+                        (
+                            AssistantActionStatus.EXPIRED.value,
+                            now.isoformat(),
+                            action_id,
+                            AssistantActionStatus.PENDING.value,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE agent_assistant_actions
+                        SET status = ?
+                        WHERE action_id = ? AND status = ? AND expires_at > ?
+                        """,
+                        (
+                            AssistantActionStatus.EXECUTING.value,
+                            action_id,
+                            AssistantActionStatus.PENDING.value,
+                            now.isoformat(),
+                        ),
+                    )
+            claimed = conn.execute(
+                "SELECT * FROM agent_assistant_actions WHERE action_id = ?",
+                (action_id,),
+            ).fetchone()
+            conn.commit()
+        return self._row_to_assistant_action(claimed)
+
+    def update_assistant_action(self, action: AssistantAction) -> None:
+        """只更新动作状态、完成时间和执行结果。"""
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute(
+                """
+                UPDATE agent_assistant_actions
+                SET status = ?, resolved_at = ?, result_json = ?
+                WHERE action_id = ? AND session_id = ? AND idempotency_key = ?
+                """,
+                (
+                    action.status.value,
+                    action.resolved_at.isoformat() if action.resolved_at else None,
+                    (
+                        json.dumps(action.result, ensure_ascii=False)
+                        if action.result is not None
+                        else None
+                    ),
+                    action.action_id,
+                    action.session_id,
+                    action.idempotency_key,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError(f"AssistantAction {action.action_id} not found")
+            conn.commit()
+
     @staticmethod
     def _row_to_agent_run(row: sqlite3.Row) -> AgentRun:
         """执行 _row_to_agent_run 对应的处理逻辑。"""
@@ -730,4 +908,30 @@ class SQLiteAgentSessionRepository:
                 else None
             ),
             last_error=row["last_error"],
+        )
+
+    @staticmethod
+    def _row_to_assistant_action(row: sqlite3.Row) -> AssistantAction:
+        """将数据库行转换为助手动作。"""
+        return AssistantAction(
+            action_id=row["action_id"],
+            session_id=row["session_id"],
+            task_id=row["task_id"],
+            intent=AssistantIntent(row["intent"]),
+            capability=row["capability"],
+            arguments=json.loads(row["arguments_json"]),
+            session_revision=int(row["session_revision"]),
+            task_revision=(
+                int(row["task_revision"]) if row["task_revision"] is not None else None
+            ),
+            idempotency_key=row["idempotency_key"],
+            status=AssistantActionStatus(row["status"]),
+            expires_at=datetime.fromisoformat(row["expires_at"]),
+            created_at=datetime.fromisoformat(row["created_at"]),
+            resolved_at=(
+                datetime.fromisoformat(row["resolved_at"])
+                if row["resolved_at"]
+                else None
+            ),
+            result=json.loads(row["result_json"]) if row["result_json"] else None,
         )

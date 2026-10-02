@@ -13,6 +13,7 @@ from auto_listing.application.contracts import (
     AttributeWorkflowOutputV1,
 )
 from auto_listing.domain.agent_run import AgentRun
+from auto_listing.domain.assistant import AssistantAction
 from auto_listing.domain.attribute_facts import JushuitanProductFacts
 from auto_listing.domain.agent_session import (
     AgentEvent,
@@ -180,6 +181,32 @@ class AgentSessionRepository(Protocol):
 
     def delete_agent_run(self, run_id: str) -> None:
         """删除已结束运行记录。"""
+        ...
+
+    def save_assistant_action(self, action: AssistantAction) -> None:
+        """幂等保存助手动作。"""
+        ...
+
+    def load_assistant_action(self, action_id: str) -> AssistantAction:
+        """按 ID 读取助手动作。"""
+        ...
+
+    def find_assistant_action_by_idempotency_key(
+        self, idempotency_key: str
+    ) -> AssistantAction | None:
+        """按幂等键读取助手动作。"""
+        ...
+
+    def list_assistant_actions(self, session_id: str) -> list[AssistantAction]:
+        """稳定列出 Session 的助手动作。"""
+        ...
+
+    def claim_assistant_action(self, action_id: str) -> AssistantAction:
+        """原子抢占待执行助手动作。"""
+        ...
+
+    def update_assistant_action(self, action: AssistantAction) -> None:
+        """保存助手动作执行终态和结果。"""
         ...
 
 
