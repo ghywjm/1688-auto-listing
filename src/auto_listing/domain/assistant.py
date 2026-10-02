@@ -68,6 +68,40 @@ class AssistantTurnIntent(BaseModel):
     arguments: dict[str, JsonValue] = Field(default_factory=dict)
 
 
+class AssistantContextSnapshot(BaseModel):
+    """提供给确定性回复和模型解析的裁剪后业务事实。"""
+
+    session_id: str
+    session_status: str
+    session_revision: int = Field(ge=0)
+    active_task_id: str | None = None
+    input_fields: dict[str, JsonValue] = Field(default_factory=dict)
+    missing_inputs: list[str] = Field(default_factory=list)
+    asset_counts: dict[str, int] = Field(default_factory=dict)
+    run_id: str | None = None
+    run_status: str | None = None
+    run_error: str | None = None
+    capabilities: list[dict[str, JsonValue]] = Field(default_factory=list)
+    recent_errors: list[str] = Field(default_factory=list)
+    recent_events: list[dict[str, JsonValue]] = Field(default_factory=list)
+    pending_interactions: list[dict[str, JsonValue]] = Field(default_factory=list)
+    available_actions: list[str] = Field(default_factory=list)
+
+    def public_facts(self) -> dict[str, JsonValue]:
+        """返回适合 API 响应的简要事实，不包含长日志和消息原文。"""
+        return {
+            "session_status": self.session_status,
+            "session_revision": self.session_revision,
+            "active_task_id": self.active_task_id,
+            "missing_inputs": self.missing_inputs,
+            "asset_counts": self.asset_counts,
+            "run_id": self.run_id,
+            "run_status": self.run_status,
+            "recent_errors": self.recent_errors,
+            "available_actions": self.available_actions,
+        }
+
+
 class AssistantTurnResult(BaseModel):
     """单轮助手处理的持久化输出。"""
 
@@ -75,4 +109,3 @@ class AssistantTurnResult(BaseModel):
     assistant_message: AgentMessage
     action: AssistantAction | None = None
     facts: dict[str, JsonValue] = Field(default_factory=dict)
-

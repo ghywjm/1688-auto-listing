@@ -179,6 +179,10 @@ class AgentSessionRepository(Protocol):
         """列出可恢复运行记录。"""
         ...
 
+    def latest_agent_run(self, session_id: str) -> AgentRun | None:
+        """读取 Session 最近一次 Agent run。"""
+        ...
+
     def delete_agent_run(self, run_id: str) -> None:
         """删除已结束运行记录。"""
         ...
