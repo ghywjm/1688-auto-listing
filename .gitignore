@@ -22,11 +22,9 @@ frontend/dist/
 logs/
 data/checkpoints/
 data/audits/
-data/output/.state/agent_sessions.sqlite3*
-data/output/.state/*-shm
-data/output/.state/*-wal
-data/tasks.db-shm
-data/tasks.db-wal
-inputs/SESS_*/
+data/output/
+data/*.db*
+inputs/*
+!inputs/.gitkeep
 output/*
 !output/.gitkeep
