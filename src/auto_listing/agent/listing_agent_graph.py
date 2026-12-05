@@ -14,6 +14,7 @@ from typing import Annotated, NotRequired, TypedDict, cast
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+from langgraph.errors import GraphInterrupt
 from langgraph.types import Command, interrupt
 
 from auto_listing.domain.agent_session import (
@@ -96,6 +97,8 @@ class ListingGraphState(TypedDict):
     manual_review_required: NotRequired[bool]
     started_at: NotRequired[float]
     deadline_at: NotRequired[float]
+    image_review: NotRequired[dict | None]
+    recovered_capabilities: NotRequired[dict]
 
 
 def create_listing_agent_graph(
@@ -204,22 +207,10 @@ def create_listing_agent_graph(
         return result
     graph.add_node("execute_attributes", attributes)
     async def images(state):
-        """执行图片分支并兼容同步或异步图片适配器。"""
-        try:
-            if expired(state):
-                return await persist(state, {"error": "图片链路等待已超时，请人工补图"})
-            result = await asyncio.wait_for(asyncio.to_thread(execute_images_node, state, image_executor), capability_timeout_seconds)
-            if inspect.isawaitable(result):
-                result = await asyncio.wait_for(result, capability_timeout_seconds)
-        except AssetPendingError as exc:
-            interrupt({"type": "WAITING_EXTERNAL", "message": str(exc)})
-            if expired(state):
-                return await persist(state, {"error": "图片链路等待已超时，请人工补图"})
-            result = await asyncio.to_thread(execute_images_node, state, image_executor)
-            if inspect.isawaitable(result):
-                result = await result
-        except TimeoutError:
-            result = {"error": "图片链路执行超时，请人工补图"}
+        """生图子图继承父图配置，终审 interrupt 原样传播。"""
+        result = execute_images_node(state, image_executor)
+        if inspect.isawaitable(result):
+            result = await result
         return await persist(state, result)
     graph.add_node("execute_images", images)
     graph.add_node("join_capabilities", join_capabilities_node)
@@ -493,11 +484,15 @@ def execute_images_node(state: ListingGraphState, executor: Callable | None = No
                 """等待异步图片执行器并转换为图状态更新。"""
                 try:
                     return {"image_result": await result, "messages": [AIMessage(content="图片能力完成")]}
+                except GraphInterrupt:
+                    raise
                 except AssetPendingError:
                     raise
                 except Exception as exc:
                     return {"error": f"图片能力执行失败: {exc}"}
             return resolve_async()
+    except GraphInterrupt:
+        raise
     except AssetPendingError:
         raise
     except Exception as exc:
@@ -512,8 +507,9 @@ def join_capabilities_node(state: ListingGraphState) -> dict:
 
     检查所有能力是否完成，是否有等待状态。
     """
-    title_result = state.get("title_result")
-    attribute_result = state.get("attribute_result")
+    recovered = state.get("recovered_capabilities", {})
+    title_result = recovered.get("title_result", state.get("title_result"))
+    attribute_result = recovered.get("attribute_result", state.get("attribute_result"))
 
     # 检查是否有等待
     waiting_for = None
@@ -526,6 +522,8 @@ def join_capabilities_node(state: ListingGraphState) -> dict:
     messages.append(AIMessage(content="能力结果汇总完成"))
 
     return {
+        **recovered,
+        "recovered_capabilities": {},
         "waiting_for": waiting_for,
         "messages": messages,
     }
@@ -549,6 +547,8 @@ def check_publishable_node(state: ListingGraphState) -> dict:
         draft_issues.append("属性不可发布")
     if not state.get("image_result"):
         draft_issues.append("图片结果尚未完成")
+    elif not state["image_result"].complete or not state["image_result"].main_images:
+        draft_issues.append("图片交付存在缺项，请人工补全")
 
     if state.get("error"):
         draft_issues.append(state["error"])
@@ -734,7 +734,6 @@ async def _ready_external_interrupts(
     attribute_dependencies,
     checkpoint_config,
     attribute_executor: Callable | None,
-    image_executor: Callable | None,
     capability_timeout_seconds: float = 1800,
 ) -> dict[str, bool]:
     """只读刷新外部能力，仅返回已经可以恢复的 interrupt。"""
@@ -760,11 +759,6 @@ async def _ready_external_interrupts(
                         executor=attribute_executor,
                     )
                     capability = result.get("attribute_result")
-                elif task.name == "execute_images":
-                    result = await asyncio.to_thread(execute_images_node, state, image_executor)
-                    if inspect.isawaitable(result):
-                        await result
-                    return True
                 else:
                     return True
                 return not capability or capability.execution_status not in {
@@ -804,7 +798,7 @@ async def run_listing_agent(
     resume_capability: str | None = None,
     recovered_title_result: TitleCapabilityResult | dict | None = None,
     recovered_attribute_result: AttributeCapabilityResult | dict | None = None,
-    recovered_image_result: ImageGroups | dict | None = None,
+    image_review_response: dict | None = None,
     confirm_publish: bool = False,
     review_handler: Callable | None = None,
     capability_timeout_seconds: float = 1800,
@@ -894,13 +888,8 @@ async def run_listing_agent(
             if recovered_attribute_result is not None
             else None
         )
-        recovered_image = (
-            ImageGroups.model_validate(recovered_image_result)
-            if recovered_image_result is not None
-            else None
-        )
         if resume_capability is not None:
-            if resume_capability not in {"title", "attributes", "images"}:
+            if resume_capability not in {"title", "attributes"}:
                 raise ValueError(f"{resume_capability} 尚未接入代码化能力断点恢复")
             if resume_capability == "title":
                 current_title = snapshot.values.get("title_result") if snapshot.values else None
@@ -934,47 +923,6 @@ async def run_listing_agent(
                 recovered_attribute = AttributeCapabilityResult.model_validate(
                     retry_update["attribute_result"]
                 )
-            else:
-                image_update = execute_images_node(snapshot.values, image_executor)
-                if inspect.isawaitable(image_update):
-                    image_update = await image_update
-                if not isinstance(image_update, dict) or image_update.get("image_result") is None:
-                    raise ValueError(
-                        "图片能力当前没有可恢复的结果，请先刷新图片外部任务"
-                    )
-                recovered_image = ImageGroups.model_validate(image_update["image_result"])
-
-        if recovered_image is not None:
-            if recovered_title is not None:
-                await app.aupdate_state(
-                    runtime_config,
-                    {
-                        "title_result": recovered_title,
-                        "error": "",
-                        "draft_issues": [],
-                    },
-                    as_node="execute_title",
-                )
-            if recovered_attribute is not None:
-                await app.aupdate_state(
-                    runtime_config,
-                    {
-                        "attribute_result": recovered_attribute,
-                        "error": "",
-                        "draft_issues": [],
-                    },
-                    as_node="execute_attributes",
-                )
-            await app.aupdate_state(
-                runtime_config,
-                {
-                    "image_result": recovered_image,
-                    "error": "",
-                    "draft_issues": [],
-                },
-                as_node="execute_images",
-            )
-            snapshot = await app.aget_state(runtime_config)
         if snapshot.next:
             pending_interrupts = [
                 item
@@ -991,7 +939,10 @@ async def run_listing_agent(
                 item.value.get("type") == "WAITING_EXTERNAL"
                 for item in pending_interrupts
             )
+            image_interrupt = next((item for item in pending_interrupts if "pending_image_keys" in item.value), None)
             blocked = (
+                (image_interrupt is not None and image_review_response is None and not (pending_external and resume_external) and recovered_title is None and recovered_attribute is None)
+                or
                 (pending_human and not resume_human and not (review_handler and pending_external and resume_external))
                 or (pending_confirmation and not confirm_publish)
                 # 能力分支的外部任务必须由刷新/恢复动作明确推进；Payload
@@ -1004,6 +955,19 @@ async def run_listing_agent(
             )
             if blocked:
                 final_state = snapshot.values
+            elif image_interrupt is not None and image_review_response is None and (recovered_title is not None or recovered_attribute is not None):
+                update = {}
+                if recovered_title is not None:
+                    update["title_result"] = recovered_title
+                if recovered_attribute is not None:
+                    update["attribute_result"] = recovered_attribute
+                recovered = {**snapshot.values.get("recovered_capabilities", {}), **update}
+                final_state = await app.ainvoke(Command(update={"recovered_capabilities": recovered}), config=runtime_config)
+            elif image_interrupt is not None and image_review_response is not None:
+                if image_review_response["interrupt_id"] != image_interrupt.id:
+                    raise ValueError("图片审核轮次已变化，请刷新后重新提交")
+                decision = image_review_response["decision"]
+                final_state = await app.ainvoke(Command(resume={image_interrupt.id: (decision["value"], decision["updates"])}), config=runtime_config)
             elif (
                 pending_external
                 and resume_external
@@ -1015,7 +979,6 @@ async def run_listing_agent(
                     attribute_dependencies=attribute_dependencies,
                     checkpoint_config=checkpoint_config,
                     attribute_executor=attribute_executor,
-                    image_executor=image_executor,
                     capability_timeout_seconds=capability_timeout_seconds,
                 )
                 if resume_values:
@@ -1127,6 +1090,7 @@ async def run_listing_agent(
         snapshot = await app.aget_state(runtime_config)
         pending_interrupts = [item.value for task in snapshot.tasks for item in task.interrupts]
         if pending_interrupts:
+            image_interrupt = next((item for task in snapshot.tasks for item in task.interrupts if "pending_image_keys" in item.value), None)
             human = next((item for item in pending_interrupts
                           if item.get("type") == "WAITING_FOR_HUMAN"), None)
             confirmation = next(
@@ -1135,13 +1099,15 @@ async def run_listing_agent(
             )
             final_state = dict(final_state)
             has_external = any(item.get("type") == "WAITING_EXTERNAL" for item in pending_interrupts)
-            waits_for_user = (human is not None or confirmation is not None) and not (review_handler and has_external)
+            waits_for_user = (image_interrupt is not None and not has_external) or ((human is not None or confirmation is not None) and not (review_handler and has_external))
             final_state["waiting_for"] = "USER" if waits_for_user else "EXTERNAL"
             final_state["session_status"] = (
                 AgentSessionStatus.WAITING_FOR_USER.value
                 if waits_for_user
                 else AgentSessionStatus.WAITING_EXTERNAL.value
             )
+            if image_interrupt is not None:
+                final_state["image_review"] = {"interrupt_id": image_interrupt.id, **image_interrupt.value}
             if human:
                 final_state["pending_interaction"] = {
                     "type": "HUMAN_ACTION",
@@ -1154,4 +1120,6 @@ async def run_listing_agent(
                     "type": "CONFIRMATION",
                     "message": str(confirmation.get("message") or "确认发布当前商品？"),
                 }
+    if final_state.get("recovered_capabilities"):
+        final_state = {**final_state, **final_state["recovered_capabilities"]}
     return cast(ListingGraphState, final_state)

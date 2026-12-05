@@ -241,23 +241,8 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("MODEL_FALLBACK_MODEL"),
     )
     operations_workbook: Path = Path("config/operations.xlsx")
-    coze_access_token: SecretStr | None = Field(
-        default=None,
-        validation_alias=AliasChoices(
-            "COZE_ACCESS_TOKEN",
-            "AUTO_LISTING_COZE_ACCESS_TOKEN",
-        ),
-    )
-    coze_workflow_id: SecretStr | None = Field(
-        default=None,
-        validation_alias=AliasChoices(
-            "COZE_WORKFLOW_ID",
-            "AUTO_LISTING_COZE_WORKFLOW_ID",
-        ),
-    )
-    coze_base_url: str = "https://api.coze.cn"
-    coze_bot_id: str = ""
-    coze_app_id: str = ""
+    image_agent_source_dir: Path | None = None
+    image_agent_config: Path | None = None
 
     alibaba_app_key: SecretStr | None = Field(
         default=None,

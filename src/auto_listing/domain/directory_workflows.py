@@ -66,15 +66,6 @@ class DirectoryTitleWorkflowParameters(BaseModel):
     brand_name: str = ""
 
 
-class DirectoryImageWorkflowParameters(BaseModel):
-    """表示 workflow.json 中的 Coze 图片非图片参数。"""
-
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
-
-    parameters: str = ""
-    platform: str = "1688"
-    product_name: str = Field(alias="Product_Name", min_length=1)
-    filename: str = ""
 
 
 class DirectoryAttributeWorkflowParameters(BaseModel):
@@ -95,23 +86,9 @@ class DirectoryAttributeWorkflowInput(BaseModel):
     product_code: str = Field(min_length=1)
 
 
-class DirectoryWorkflowParameters(BaseModel):
-    """表示商品目录内 workflow.json 的固定三段结构。"""
-
-    model_config = ConfigDict(extra="ignore")
-
-    title: DirectoryTitleWorkflowParameters
-    images: DirectoryImageWorkflowParameters
-    shuxing: DirectoryAttributeWorkflowParameters
 
 
 class DirectoryTitleWorkflowInput(DirectoryTitleWorkflowParameters):
     """表示解析参数文件后保存的百炼标题目录输入快照。"""
-
-    input_ref: str
-
-
-class DirectoryImageWorkflowInput(DirectoryImageWorkflowParameters):
-    """表示解析参数文件后保存的 Coze 图片目录输入快照。"""
 
     input_ref: str

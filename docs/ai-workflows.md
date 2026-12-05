@@ -6,7 +6,7 @@ Agent Run 同时启动三路能力：
 
 - `title`：本地代码化标题图，调用图搜、生意参谋、搜索建议和模型节点。
 - `attributes`：本地代码化属性图，调用同行属性服务、聚水潭、1688 类目和 Schema。
-- `images`：Coze 图片工作流，由内部适配器提交、查询并验证输出。
+- `images`：独立 image-agent 构建的同进程原生子图，父图管理 checkpoint。
 
 三路能力独立保存执行账本和 checkpoint。任一能力等待外部服务或人工处理时，其他能力可以继续；
 恢复操作不得再次提交已经获得远端 ID 的任务。
@@ -67,43 +67,24 @@ HTTP 客户端在节点退出时关闭。该改动不涉及图搜或搜索下拉
 
 ## 图片能力
 
-图片输入按 Session 素材槽位上传：`main`、`sku`、`detail_image`、`moban`、`main_video` 和
-`intro_video`。Coze 内部执行器上传所需文件并提交工作流，完成后必须返回有效图片分组；平台
-状态为成功但图片字段为空仍按本地失败处理。
+源码通过 `AUTO_LISTING_IMAGE_AGENT_SOURCE_DIR` 引用，不复制到上架仓库、不调用独立 HTTP 生成服务。该目录必须包含 src、提示词、brand_skills 等完整资源，并以只读方式部署。`AUTO_LISTING_IMAGE_AGENT_CONFIG` 指向其配置文件，未指定则读取源码根目录 config.yaml。模型及 PostgreSQL 配置沿用生图模块配置，不在上架项目复制生成规则。
 
-图片能力支持单独刷新、恢复和重试。标题或属性完成后无需等待图片才能展示结果；最终草稿汇合
-仍要求三个分支都达到可用状态。
+Session 素材支持 `main`（1–6 张商品原图）、`sku`、`detail_image`、`main_video` 和 `intro_video`。视频只用于发布。创建页为每种 SKU 颜色明确指定原图，关联写入不可变执行输入；相同内容的 SKU 图引用已上传的商品原图，不重复充当不同角色。
+
+嵌入使用 `build_graph(runtime).compile()`，不使用独立 TaskRunner。子图不配置独立 checkpointer，继承上架父图的线程和持久断点。生图模块继续保存原始图片及图位、质检和审核记录。成品按交付顺序保存到上架任务 `image_agent/media/`，SKU 按图位规格索引映射颜色，再绑定官方销售属性；不按返回图片顺序猜配。
+
+图片终审接口：
+
+```text
+GET  /api/v2/tasks/{task_id}/image-agent
+GET  /api/v2/tasks/{task_id}/image-agent/images/{image_id}
+POST /api/v2/tasks/{task_id}/image-agent/review
+```
+
+审核请求包含当前 `interrupt_id` 和 `decision.items`。逐图选择 approve、reject（reason 和 target）、use_attempt（attempt_id）或 drop，覆盖全部待审交付图。生图模块负责审核规则校验，上架父图按该 interrupt ID 恢复。结果未决时禁止审核推进。放弃的图记录为缺项，汇合表单仍可手动补全，不伪造完整交付。
 
 ## 状态与操作
 
-前端读取：
+`GET /api/v2/agent/sessions/{session_id}/capabilities` 汇总三路状态。标题和属性保留 resume；图片使用上述逐图终审入口。图片没有通用 refresh、retry 或远程结果注入入口。
 
-```text
-GET /api/v2/agent/sessions/{session_id}/capabilities
-```
-
-每个能力返回技术状态、业务状态、远端 ID、已用次数、剩余次数、最近错误和可用操作。可用操作
-由统一 `CapabilityStateService` 从 Agent Run、执行账本和规范化产物生成。工作台、AI 助手事实
-快照和命令权限读取同一结果，前端不复制恢复规则。
-
-```text
-POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/refresh
-POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/resume
-POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/retry
-```
-
-验证码、登录态或人工确认通过 pending interaction 暴露。用户完成外部操作后，工作台提交
-`interaction_id` 和服务端给出的选项，再从原 checkpoint 继续。
-
-## AI 助手
-
-创建页右侧助手复用当前 Agent Session，不建立独立任务链。每轮对话先保存用户消息，再读取
-Session、素材、最新 Run、能力状态、事件和 pending interaction，最后生成事实回复或待确认动作。
-
-无需模型的高频查询会确定性处理，包括输入缺口、任务进度和失败原因。其余消息由主模型按统一
-重试策略解析为白名单意图；主模型超时、无额度或返回无效结构时切换备用模型，再失败则降级为
-通用指导，不能阻断创建页。
-
-副作用动作包含修改草稿、创建任务、重试能力、恢复能力和停止任务。动作携带 Session revision、
-任务 revision、参数摘要和十分钟有效期；相同参数的重复确认幂等，不同参数不会误复用旧动作。
-发布、删除任务和运营配置不在第一版助手权限内。
+父图中的图片终审不会自动收到 `True`。标题和属性仍在外部等待时继续轮询；成功兄弟节点不重新生成。三路结束后进入统一商品表单，补全或修改产物，再准备发布。

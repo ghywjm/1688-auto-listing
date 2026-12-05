@@ -220,16 +220,6 @@ export const api = {
         (runId ? "?run_id=" + encode(runId) : ""),
     );
   },
-  refreshCapability: function (sessionId, capability) {
-    return request(
-      "POST",
-      "/api/v2/agent/sessions/" +
-        encode(sessionId) +
-        "/capabilities/" +
-        encode(capability) +
-        "/refresh",
-    );
-  },
   resumeCapability: function (sessionId, capability) {
     return request(
       "POST",
@@ -239,16 +229,6 @@ export const api = {
         encode(capability) +
         "/resume",
       { body: {} },
-    );
-  },
-  retryCapability: function (sessionId, capability) {
-    return request(
-      "POST",
-      "/api/v2/agent/sessions/" +
-        encode(sessionId) +
-        "/capabilities/" +
-        encode(capability) +
-        "/retry",
     );
   },
   listTasks: function (options) {

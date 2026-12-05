@@ -10,7 +10,43 @@ from auto_listing.adapters.http_attribute_workflow_gateway import (
 )
 from auto_listing.application.contracts import AttributeWorkflowOutputV1
 from auto_listing.domain.errors import ExternalWorkflowError
-from tests.unit.test_attribute_pipeline_service import _workflow_input
+from auto_listing.application.contracts import AttributeWorkflowInputV1, CategoryContextV1, ImageResultV1, ProductContextV1
+from auto_listing.domain.marketplace import NormalizedSchema, SchemaOption, SchemaProperty
+
+def _workflow_input(task_id: str = "TASK-1") -> AttributeWorkflowInputV1:
+    """构造可由属性工作流完整解析的最小输入。"""
+    schema = NormalizedSchema(
+        category_id=1829,
+        scene="popular",
+        context_path="/popular",
+        active_component_ids=[],
+        components=[],
+        item_properties=[
+            SchemaProperty(
+                name="p-1",
+                property_id=1,
+                label="功能",
+                ui_type="select",
+                field_type="enum",
+                prop_type="normal",
+                required=True,
+                options=[SchemaOption(value=10, text="遮阳")],
+            )
+        ],
+        sale_properties=[],
+        schema_hash="A" * 64,
+    )
+    return AttributeWorkflowInputV1(
+        job_id=task_id,
+        category=CategoryContextV1(category_id=1829, name="成人帽", scene="popular"),
+        schema_hash="A" * 64,
+        schema=schema,
+        product_context=ProductContextV1(product_name="遮阳帽"),
+        image_result=ImageResultV1(
+            image_urls=["https://example.com/main.png"],
+            image_labels=["主图1"],
+        ),
+    )
 
 
 def test_http_attribute_gateway_posts_versioned_contract() -> None:

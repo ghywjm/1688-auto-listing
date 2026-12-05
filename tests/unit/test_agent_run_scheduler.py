@@ -214,57 +214,6 @@ async def test_attribute_resume_result_is_persisted_across_external_poll_ticks(
     assert persisted.input_data["recovered_attribute_result"]["publishable"] is True
 
 
-@pytest.mark.asyncio
-async def test_image_resume_result_is_persisted_across_external_poll_ticks(
-    session_repo,
-    test_session,
-):
-    """图片恢复完成后，后续外部等待 tick 不得再次执行图片能力。"""
-    calls = []
-
-    async def executor(input_data):
-        calls.append(dict(input_data))
-        if len(calls) == 1:
-            return {
-                "session_status": "WAITING_EXTERNAL",
-                "waiting_for": "EXTERNAL",
-                "image_result": {
-                    "image_urls": ["https://img/main.jpg"],
-                    "image_urls_id": ["主图1"],
-                    "main_images": ["https://img/main.jpg"],
-                    "detail_images": [],
-                    "sku_images": [],
-                    "sku_image_bindings": {},
-                },
-            }
-        assert "resume_capability" not in input_data
-        assert input_data["recovered_image_result"]["main_images"] == [
-            "https://img/main.jpg"
-        ]
-        return {"session_status": "REVIEW_REQUIRED", "draft_ready": True}
-
-    scheduler = AgentRunScheduler(
-        session_repo,
-        default_graph_executor=executor,
-        external_poll_interval_seconds=0.01,
-    )
-    run_id = await scheduler.schedule_run(
-        "test-session",
-        input_data={
-            "session_id": "test-session",
-            "resume_external": True,
-            "resume_capability": "images",
-        },
-    )
-    completed = await scheduler.wait_for_run(run_id, timeout=1)
-
-    assert completed.status is AgentRunStatus.COMPLETED
-    assert len(calls) == 2
-    persisted = session_repo.load_agent_run(run_id)
-    assert "resume_capability" not in persisted.input_data
-    assert persisted.input_data["recovered_image_result"]["main_images"] == [
-        "https://img/main.jpg"
-    ]
 
 
 @pytest.mark.asyncio

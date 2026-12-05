@@ -906,11 +906,8 @@ async def test_main_graph_resumes_three_pending_branches_from_checkpoint(tmp_pat
 
     def image_reader(_state):
         branch_calls["images"] += 1
-        if not ready["images"]:
-            raise AssetPendingError(
-                "图片结果等待外部完成",
-                retry_after_seconds=10,
-            )
+        from langgraph.types import interrupt
+        interrupt({"pending_image_keys": ["main_1"], "task_id": "image-1"})
         return ImageGroups(
             image_urls=["https://img/main.jpg"],
             image_urls_id=["主图1"],
@@ -958,9 +955,11 @@ async def test_main_graph_resumes_three_pending_branches_from_checkpoint(tmp_pat
     assert partial["session_status"] == AgentSessionStatus.WAITING_EXTERNAL.value
     assert partial["attribute_result"].execution_status is ExecutionStatus.COMPLETED
     ready.update(title=True, images=True)
+    image_response = {"interrupt_id": partial["image_review"]["interrupt_id"], "decision": {"value": {}, "updates": []}}
     completed = await run_listing_agent(
         session,
         "创建贝雷帽商品",
+        image_review_response=image_response,
         checkpoint_config=checkpoint,
         image_urls=["/tmp/main.jpg"],
         title_executor=title_reader,
@@ -972,7 +971,7 @@ async def test_main_graph_resumes_three_pending_branches_from_checkpoint(tmp_pat
 
     assert completed["publish_decision"] == "CONFIRM", (completed, branch_calls)
     assert interpret_calls == 1
-    assert branch_calls == {"title": 5, "attributes": 4, "images": 5}
+    assert branch_calls == {"title": 4, "attributes": 3, "images": 3}
 
 
 @pytest.mark.asyncio
@@ -1435,8 +1434,8 @@ async def test_failed_title_capability_can_retry_while_image_keeps_waiting(tmp_p
 
     def image_reader(_state):
         calls["images"] += 1
-        if not image_ready:
-            raise AssetPendingError("图片结果等待外部完成", retry_after_seconds=10)
+        from langgraph.types import interrupt
+        interrupt({"pending_image_keys": ["main_1"], "task_id": "image-1"})
         return ImageGroups(
             image_urls=["https://img/main.jpg"],
             image_urls_id=["主图1"],
@@ -1473,15 +1472,17 @@ async def test_failed_title_capability_can_retry_while_image_keeps_waiting(tmp_p
         resume_capability="title",
         **options,
     )
-    assert resumed["session_status"] == AgentSessionStatus.WAITING_EXTERNAL.value
+    assert resumed["session_status"] == AgentSessionStatus.WAITING_FOR_USER.value
     assert resumed["title_result"].selected_title == "贝雷帽恢复标题"
     assert calls["title"] == 2
     assert calls["attributes"] == 1
 
     image_ready = True
+    image_response = {"interrupt_id": resumed["image_review"]["interrupt_id"], "decision": {"value": {}, "updates": []}}
     completed = await run_listing_agent(
         session,
         "继续",
+        image_review_response=image_response,
         recovered_title_result=resumed["title_result"],
         **options,
     )
@@ -1533,8 +1534,8 @@ async def test_failed_attribute_capability_can_retry_while_image_keeps_waiting(t
     def image_reader(_state):
         """说明 image_reader 的职责。"""
         calls["images"] += 1
-        if not image_ready:
-            raise AssetPendingError("图片结果等待外部完成", retry_after_seconds=10)
+        from langgraph.types import interrupt
+        interrupt({"pending_image_keys": ["main_1"], "task_id": "image-1"})
         return ImageGroups(
             image_urls=["https://img/main.jpg"],
             image_urls_id=["主图1"],
@@ -1571,15 +1572,17 @@ async def test_failed_attribute_capability_can_retry_while_image_keeps_waiting(t
         resume_capability="attributes",
         **options,
     )
-    assert resumed["session_status"] == AgentSessionStatus.WAITING_EXTERNAL.value, resumed
+    assert resumed["session_status"] == AgentSessionStatus.WAITING_FOR_USER.value, resumed
     assert resumed["attribute_result"].publishable is True
     assert calls["title"] == 1
     assert calls["attributes"] == 2
 
     image_ready = True
+    image_response = {"interrupt_id": resumed["image_review"]["interrupt_id"], "decision": {"value": {}, "updates": []}}
     completed = await run_listing_agent(
         session,
         "继续",
+        image_review_response=image_response,
         recovered_attribute_result=resumed["attribute_result"],
         **options,
     )
@@ -1589,91 +1592,6 @@ async def test_failed_attribute_capability_can_retry_while_image_keeps_waiting(t
     assert calls["attributes"] == 2
 
 
-@pytest.mark.asyncio
-async def test_image_resume_rejoins_failed_checkpoint_without_rerunning_siblings(tmp_path):
-    """图片完成后恢复同一 checkpoint，并只继续图片后的汇合节点。"""
-    image_ready = False
-    calls = {"title": 0, "attributes": 0, "images": 0}
-
-    def title_reader(_state):
-        """说明 title_reader 的职责。"""
-        calls["title"] += 1
-        return TitleCapabilityResult(
-            execution_status=ExecutionStatus.COMPLETED,
-            business_status=BusinessStatus.SUCCESS,
-            publishable=True,
-            selected_title="测试标题",
-            all_candidates=["测试标题"],
-            valid_count=1,
-        )
-
-    def attribute_reader(_state):
-        """说明 attribute_reader 的职责。"""
-        calls["attributes"] += 1
-        return AttributeCapabilityResult(
-            execution_status=ExecutionStatus.FAILED,
-            business_status=BusinessStatus.FAILED,
-            publishable=False,
-            failure_reason="主 checkpoint 中的属性结果已丢失",
-        )
-
-    def image_reader(_state):
-        """说明 image_reader 的职责。"""
-        calls["images"] += 1
-        if not image_ready:
-            raise ValueError("图片输出暂时无效")
-        return ImageGroups(
-            image_urls=["https://img/main.jpg"],
-            image_urls_id=["主图1"],
-            main_images=["https://img/main.jpg"],
-            detail_images=[],
-            sku_images=[],
-        )
-
-    session = AgentSession(
-        session_id="SESSION-IMAGE-RESUME",
-        active_task_id="TASK-IMAGE-RESUME",
-        goal=ListingGoal(
-            action=ListingAction.CREATE_LISTING,
-            publish_policy=PublishPolicy.DRAFT_ONLY,
-        ),
-    )
-    options = dict(
-        checkpoint_config=CheckpointConfig(tmp_path / "image-resume.sqlite3"),
-        image_urls=["/tmp/main.jpg"],
-        title_executor=title_reader,
-        attribute_executor=attribute_reader,
-        image_executor=image_reader,
-        draft_assembler=lambda state: {"job_id": state["task_id"]},
-        payload_preparer=lambda task_id: {"job_id": task_id},
-    )
-
-    waiting = await run_listing_agent(session, "执行", **options)
-    assert waiting["session_status"] == AgentSessionStatus.ERROR.value
-    assert calls == {"title": 1, "attributes": 1, "images": 1}
-
-    image_ready = True
-    recovered_attribute = AttributeCapabilityResult(
-        execution_status=ExecutionStatus.COMPLETED,
-        business_status=BusinessStatus.SUCCESS,
-        publishable=True,
-        selected_attributes={"p-364": 29572},
-        all_candidates=[{"p-364": 29572}],
-        valid_count=1,
-        final_schema_stable=True,
-    )
-    completed = await run_listing_agent(
-        session,
-        "恢复图片",
-        resume_capability="images",
-        recovered_attribute_result=recovered_attribute,
-        **options,
-    )
-    assert completed["session_status"] == AgentSessionStatus.REVIEW_REQUIRED.value, completed
-    assert completed["draft_ready"] is True
-    assert calls["title"] == 1
-    assert calls["attributes"] == 1
-    assert calls["images"] == 2
 
 
 @pytest.mark.asyncio

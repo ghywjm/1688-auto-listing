@@ -54,7 +54,6 @@ class AgentSessionCommandService:
         task_commit_service: Any,
         agent_run_scheduler: Any,
         task_stop_service: Any,
-        ai_workflow: Any | None = None,
         available_actions_provider: (
             Callable[[str, CapabilityName], set[str]] | None
         ) = None,
@@ -64,7 +63,6 @@ class AgentSessionCommandService:
         self.task_commit_service = task_commit_service
         self.agent_run_scheduler = agent_run_scheduler
         self.task_stop_service = task_stop_service
-        self.ai_workflow = ai_workflow
         self.available_actions_provider = available_actions_provider
 
     async def create_task(
@@ -196,51 +194,7 @@ class AgentSessionCommandService:
             run_id=run_id,
         )
 
-    def refresh_capability(
-        self,
-        session_id: str,
-        capability: CapabilityName,
-    ) -> CommandResult:
-        """只刷新已有图片远端任务，不创建新提交。"""
-        session = self._require_committed_session(session_id)
-        self._require_capability_action(session_id, capability, "refresh")
-        if capability != "images":
-            raise AgentSessionCommandError(
-                f"{capability} 为代码化能力，请从原 checkpoint 恢复"
-            )
-        if self.ai_workflow is None:
-            raise AgentSessionCommandError("图片工作流尚未配置")
-        result = self.ai_workflow.refresh_images(session.active_task_id)
-        return CommandResult(
-            command="refresh_capability",
-            session_id=session_id,
-            status=result.status.value,
-            task_id=session.active_task_id,
-            detail=result.error_message,
-            data={"capability": capability, "action": "refresh"},
-        )
 
-    def retry_capability(
-        self,
-        session_id: str,
-        capability: CapabilityName,
-    ) -> CommandResult:
-        """执行服务端允许的单能力重试。"""
-        session = self._require_committed_session(session_id)
-        self._require_capability_action(session_id, capability, "retry")
-        if capability != "images":
-            raise AgentSessionCommandError(f"{capability} 尚未接入单能力重试")
-        if self.ai_workflow is None:
-            raise AgentSessionCommandError("AI 工作流尚未配置")
-        result = self.ai_workflow.retry_images(session.active_task_id)
-        return CommandResult(
-            command="retry_capability",
-            session_id=session_id,
-            status=result.status.value,
-            task_id=session.active_task_id,
-            detail=result.error_message,
-            data={"capability": capability, "action": "retry"},
-        )
 
     async def resume_capability(
         self,
@@ -288,7 +242,6 @@ class AgentSessionCommandService:
         result_keys = {
             "title": ("title_result", "recovered_title_result"),
             "attributes": ("attribute_result", "recovered_attribute_result"),
-            "images": ("image_result", "recovered_image_result"),
         }
         recovered: dict[str, object] = {}
         for run in self.session_repo.list_agent_runs(session_id):
@@ -401,7 +354,7 @@ class AgentSessionCommandService:
         if action.intent is AssistantIntent.UPDATE_DRAFT:
             return self._update_draft(action)
         if action.intent is AssistantIntent.RETRY_CAPABILITY:
-            return self.retry_capability(action.session_id, self._capability(action))
+            return await self.resume_capability(action.session_id, self._capability(action))
         if action.intent is AssistantIntent.RESUME_CAPABILITY:
             return await self.resume_capability(
                 action.session_id,
@@ -581,6 +534,7 @@ class AgentSessionCommandService:
             product_name=context.product_name or "",
             product_code=context.product_code or session.session_id,
             sku_colors=context.sku_colors,
+            sku_image_bindings=context.sku_image_bindings,
             category_id=context.category_id,
             category_intent=context.category_intent or "",
             brand_name=context.brand_name,

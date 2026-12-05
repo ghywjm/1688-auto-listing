@@ -22,7 +22,7 @@ from auto_listing.domain.agent_session import (
     PendingInteraction,
     TaskCommitIntent,
 )
-from auto_listing.domain.ai_workflows import ImageGroups, RemoteRunResult, TitleResult
+from auto_listing.domain.ai_workflows import RemoteRunResult
 from auto_listing.domain.buyer_protection import PtsTagQueryResult
 from auto_listing.domain.draft import DraftImages, ProductDraft
 from auto_listing.domain.marketplace import NormalizedSchema
@@ -546,57 +546,8 @@ class BailianGateway(Protocol):
         ...
 
 
-class CozeGateway(Protocol):
-    """声明 Coze 图片上传与异步工作流端口。"""
-
-    def upload_parameters(
-        self,
-        parameters: dict[str, object],
-    ) -> dict[str, object]:
-        """上传本地图片并返回工作流参数。"""
-        ...
-
-    def submit(
-        self,
-        workflow_id: str,
-        parameters: dict[str, object],
-    ) -> RemoteRunResult:
-        """提交图片工作流。"""
-        ...
-
-    def retrieve(self, workflow_id: str, execute_id: str) -> RemoteRunResult:
-        """查询一次图片工作流。"""
-        ...
 
 
-class AiWorkflowResultReader(Protocol):
-    """声明属性流水线读取已完成标题和图片结果所需的最小端口。"""
-
-    @property
-    def title_enabled(self) -> bool:
-        """百炼标题分支是否已配置。"""
-        ...
-
-    @property
-    def images_enabled(self) -> bool:
-        """Coze 图片分支是否已配置。"""
-        ...
-
-    def has_title_result(self, job_id: str) -> bool:
-        """标题候选是否已经规范化完成。"""
-        ...
-
-    def has_image_groups(self, job_id: str) -> bool:
-        """图片分组是否已经规范化完成。"""
-        ...
-
-    def load_title_result(self, job_id: str) -> TitleResult:
-        """读取标题候选。"""
-        ...
-
-    def load_image_groups(self, job_id: str) -> ImageGroups:
-        """读取图片分组。"""
-        ...
 
 
 class ExpiredTaskRepository(Protocol):

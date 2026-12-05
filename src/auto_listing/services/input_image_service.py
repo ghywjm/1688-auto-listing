@@ -1,4 +1,4 @@
-"""发现并校验 Coze 与百炼工作流使用的本地图片目录。"""
+"""安全读取标题识图与发布上传所需的本地素材。"""
 
 from __future__ import annotations
 
@@ -6,10 +6,9 @@ import base64
 import hashlib
 import os
 import stat
-from dataclasses import dataclass, field as dataclass_field
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path, PureWindowsPath
-from tempfile import TemporaryDirectory
 
 from PIL import Image, UnidentifiedImageError
 
@@ -39,17 +38,6 @@ class PreparedBailianMainImages:
     files: list[DirectoryInputFile]
 
 
-@dataclass(frozen=True, slots=True)
-class PreparedCozeInputImages:
-    """绑定 Coze 本地上传参数与其对应的文件证据。"""
-
-    parameters: dict[str, object]
-    files: list[DirectoryInputFile]
-    _workspace: TemporaryDirectory[str] = dataclass_field(repr=False)
-
-    def cleanup(self) -> None:
-        """释放只在本次 Coze 上传期间存在的私有图片副本。"""
-        self._workspace.cleanup()
 
 
 class InputDirectoryResolver:
@@ -141,37 +129,6 @@ def read_local_video(path: Path) -> tuple[bytes, str]:
     return content, mime_type
 
 
-def discover_coze_input_images(root: Path) -> dict[str, object]:
-    """按稳定目录映射发现图片，并返回 Coze 正式输入字段。"""
-    root = Path(root).resolve()
-    if not root.is_dir():
-        raise WorkflowInputError(f"Coze 图片输入目录不存在：{root}")
-
-    result: dict[str, object] = {}
-
-    # main_image: 仅使用 SKU 图
-    sku_paths = _discover_images(root / "sku", trusted_root=root)
-    if not sku_paths:
-        raise WorkflowInputError(
-            f"Coze 图片字段 main_image 至少需要一张图片：{root / 'sku'}"
-        )
-    result["main_image"] = [str(path) for path in sku_paths]
-
-    # moban: 模板图
-    templates = _discover_images(root / "moban", trusted_root=root)
-    if len(templates) != 1:
-        raise WorkflowInputError(
-            f"Coze 图片字段 moban 必须恰好包含一张非空图片，当前为 "
-            f"{len(templates)} 张：{root / 'moban'}"
-        )
-    result["moban"] = str(templates[0])
-
-    # detail_image: 详情图
-    detail_paths = _discover_images(root / "detail_image", trusted_root=root)
-    if detail_paths:
-        result["detail_image"] = [str(path) for path in detail_paths]
-
-    return result
 
 
 def discover_bailian_main_images(root: Path) -> list[Path]:
@@ -207,53 +164,6 @@ def prepare_bailian_main_images(root: Path) -> PreparedBailianMainImages:
     return PreparedBailianMainImages(image_urls=encoded_images, files=files)
 
 
-def prepare_coze_input_images(root: Path) -> PreparedCozeInputImages:
-    """发现 Coze 上传参数并为实际上传文件生成内容清单。"""
-    root = Path(root).resolve()
-    parameters = discover_coze_input_images(root)
-    workspace = TemporaryDirectory(prefix="auto-listing-coze-")
-    workspace_root = Path(workspace.name)
-    copied_parameters = dict(parameters)
-    files: list[DirectoryInputFile] = []
-    try:
-        value = parameters["main_image"]
-        if not isinstance(value, list):
-            raise WorkflowInputError("Coze 图片字段 main_image 必须是文件路径数组")
-        copied_paths: list[str] = []
-        for index, item in enumerate(value):
-            source = Path(str(item))
-            copied_path, evidence = _copy_validated_image(
-                root,
-                source,
-                workspace_root,
-                "main_image",
-                index,
-            )
-            copied_paths.append(str(copied_path))
-            files.append(evidence)
-        copied_parameters["main_image"] = copied_paths
-
-        template = parameters["moban"]
-        if not isinstance(template, str):
-            raise WorkflowInputError("Coze 图片字段 moban 必须是单个文件路径")
-        copied_template, evidence = _copy_validated_image(
-            root,
-            Path(template),
-            workspace_root,
-            "moban",
-            0,
-        )
-        copied_parameters["moban"] = str(copied_template)
-        files.append(evidence)
-    except Exception:
-        workspace.cleanup()
-        raise
-
-    return PreparedCozeInputImages(
-        parameters=copied_parameters,
-        files=files,
-        _workspace=workspace,
-    )
 
 
 def _discover_images(directory: Path, *, trusted_root: Path) -> list[Path]:
@@ -352,20 +262,3 @@ def _build_input_file(
         media_type=mime_type,
         sha256=hashlib.sha256(content).hexdigest(),
     )
-
-
-def _copy_validated_image(
-    root: Path,
-    source: Path,
-    workspace_root: Path,
-    field_name: str,
-    index: int,
-) -> tuple[Path, DirectoryInputFile]:
-    """把一次受控读取的字节同时用于清单和私有上传副本。"""
-    content, mime_type = _read_validated_image(source, label="Coze 图片")
-    suffix = source.suffix.lower()
-    target = workspace_root / field_name / f"{index:04d}{suffix}"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(content)
-    target.chmod(0o400)
-    return target, _build_input_file(root, source, content, mime_type)

@@ -79,7 +79,7 @@ function retry() {
           /><strong>{{ label }}</strong
           ><span :id="'asset-' + slot + '-meta'"
             >{{ model.count(slot) }} / {{ limit }} ·
-            {{ ["main", "sku"].includes(slot) ? "必填" : "可选" }}</span
+            {{ slot === "main" ? "必填" : "可选" }}</span
           >
         </button>
         <button

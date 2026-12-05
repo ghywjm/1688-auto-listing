@@ -206,12 +206,16 @@ def _workflow(
         repository,
         DraftStore(tmp_path),
         artifacts,
-        attribute_reader or FakeAttributeReader(),
-        ai_reader or FakeAiReader(),
         schema,
         tmp_path / "operations.xlsx",
         operations_resolver=resolver,
     )
+    from functools import partial
+    ai = ai_reader or FakeAiReader()
+    attr = attribute_reader or FakeAttributeReader()
+    title = TitleCapabilityResult(execution_status="COMPLETED", business_status="SUCCESS", publishable=True, selected_title=VALID_TITLE, all_candidates=[VALID_TITLE], valid_count=1) if ai.title_complete else None
+    attribute = AttributeCapabilityResult(execution_status="COMPLETED", business_status="SUCCESS", publishable=True, output=attr.load_result("TASK-1"), final_schema_stable=True)
+    workflow.assemble = partial(workflow.assemble, title_capability=title, attribute_capability=attribute, image_groups=_images() if ai.images_complete else None)
     return workflow, repository, artifacts, schema, resolver
 
 
@@ -284,8 +288,6 @@ def test_assemble_accepts_canonical_capability_results_without_legacy_readers(
         repository,
         DraftStore(tmp_path),
         ArtifactStore(tmp_path),
-        None,
-        None,
         schema,
         tmp_path / "operations.xlsx",
         operations_resolver=resolver,

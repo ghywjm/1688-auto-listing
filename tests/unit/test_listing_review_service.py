@@ -220,7 +220,6 @@ async def test_external_probe_has_deadline_and_old_checkpoint_never_restarts_tim
         attribute_dependencies=None,
         checkpoint_config=None,
         attribute_executor=None,
-        image_executor=None,
     )
     assert await asyncio.wait_for(_ready_external_interrupts(snapshot, **args), 1) == {
         "external": True

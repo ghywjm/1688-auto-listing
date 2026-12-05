@@ -513,7 +513,14 @@ def _bind_sku_images(
             raise DraftValidationError(["存在未携带精确绑定键的 SKU 图片"])
         identities: dict[str, list[int]] = {}
         for index, sku in enumerate(skus):
-            for identity in {sku.sku_code, sku.image_binding_key} - {""}:
+            colors = {
+                v.text
+                for name, value in sku.sale_values.items()
+                for prop in [sale_properties[name]]
+                if "颜色" in prop.label or "color" in prop.label.casefold()
+                for v in prop.values if v.value == value
+            }
+            for identity in {sku.sku_code, sku.image_binding_key, *colors} - {""}:
                 identities.setdefault(identity, []).append(index)
         image_by_index = {}
         for binding_key, image_url in bindings.items():

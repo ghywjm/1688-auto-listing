@@ -14,10 +14,9 @@ import { notify } from "./useToast.js";
 import { rememberTask, taskLocation } from "../utils/taskLocation.js";
 
 export const assetSlots = {
-  main: ["主图", 1],
+  main: ["商品原图", 6],
   sku: ["SKU 图片", 30],
   detail_image: ["详情图", 30],
-  moban: ["模板图", 1],
   main_video: ["主图视频", 1],
   intro_video: ["介绍视频", 1],
 };
@@ -69,6 +68,7 @@ export function useCreateDraft() {
     productName: cached?.productName || "",
     categoryIntent: cached?.categoryIntent || "",
     skuColors: cached?.skuColors || "",
+    skuBindings: cached?.skuBindings || {},
     publishPolicy: policy(cached?.publishPolicy),
     albumName: cached?.albumName ?? "1688自动上架",
   });
@@ -111,7 +111,7 @@ export function useCreateDraft() {
       Number(Boolean(normalizeSkuColors(form.skuColors).length)) +
       Number(
         assets.value.some((a) => a.slot === "main") &&
-          assets.value.some((a) => a.slot === "sku"),
+          normalizeSkuColors(form.skuColors).every(color => assets.value.some(a => a.asset_id === form.skuBindings[color])),
       ),
   );
   function count(slot) {
@@ -175,6 +175,7 @@ export function useCreateDraft() {
       product_name: values.productName.trim() || null,
       category_intent: values.categoryIntent.trim(),
       sku_colors: normalizeSkuColors(values.skuColors),
+      sku_image_bindings: Object.fromEntries(normalizeSkuColors(values.skuColors).filter(color => values.skuBindings?.[color]).map(color => [color, values.skuBindings[color]])),
       pricing_intent: "specification",
       publish_policy: values.publishPolicy,
       album_name: values.albumName.trim() || null,
@@ -260,6 +261,7 @@ export function useCreateDraft() {
       productName: context.product_name || "",
       categoryIntent: context.category_intent || "",
       skuColors: (context.sku_colors || []).join("、"),
+      skuBindings: context.sku_image_bindings || {},
       publishPolicy: policy(session.goal?.publish_policy),
       albumName: session.album_name ?? "1688自动上架",
     };
@@ -411,11 +413,10 @@ export function useCreateDraft() {
       !form.productName.trim() ||
       !form.categoryIntent.trim() ||
       !normalizeSkuColors(form.skuColors).length ||
-      !count("main") ||
-      !count("sku")
+      !count("main")
     )
       return notify(
-        "请填写商品名称、类目和 SKU 颜色，并上传主图和至少一张 SKU 图片",
+        "请填写商品名称、类目和 SKU 颜色，并上传商品原图",
         true,
       );
     creating.value = true;
@@ -426,6 +427,9 @@ export function useCreateDraft() {
       else await sync();
       for (const slot of Object.keys(assetSlots))
         if (files[slot].length) await upload(slot);
+      if (normalizeSkuColors(form.skuColors).some(color => !assets.value.some(asset => asset.asset_id === form.skuBindings[color])))
+        throw new Error("请为每个 SKU 颜色选择对应原图");
+      await sync();
       let taskId, runId;
       if (action) {
         const result = await api.confirmAssistantAction(
@@ -529,6 +533,7 @@ export function useCreateDraft() {
       productName: "",
       categoryIntent: "",
       skuColors: "",
+      skuBindings: {},
       publishPolicy: "CONFIRM_BEFORE_PUBLISH",
       albumName: "1688自动上架",
     });

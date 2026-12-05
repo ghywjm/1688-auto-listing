@@ -26,7 +26,7 @@ _RESULT_KEYS: dict[CapabilityName, str] = {
 _NORMALIZED_PATHS: dict[CapabilityName, str] = {
     "title": "title/normalized.json",
     "attributes": "attributes/normalized.v2.json",
-    "images": "images/groups.json",
+    "images": "image_agent/delivery.json",
 }
 
 
@@ -135,6 +135,19 @@ class CapabilityStateService:
         result_map: dict[str, object],
     ) -> CapabilityState:
         """合并单能力的运行结果、账本和规范化产物。"""
+        if name == "images":
+            result = result_map.get("image_result") or self._read(task_id, "image_agent/delivery.json")
+            pending = result_map.get("image_review")
+            if result:
+                complete = result.get("complete", True) and bool(result.get("main_images"))
+                technical, business = "COMPLETED", "SUCCESS" if complete else "INVALID"
+            else:
+                technical = "WAITING_USER" if pending else "RUNNING" if run and run.status.value in {"PENDING", "RUNNING"} else "FAILED" if run and run.status.value in {"FAILED", "COMPLETED"} else "NOT_STARTED"
+                business = "PENDING" if technical != "FAILED" else "FAILED"
+            return CapabilityState(name=name, label=_LABELS[name], technical_status=technical,
+                business_status=business, max_attempts=0, remaining_attempts=0,
+                detail="请完成图片终审" if pending else None,
+                available_actions=["view"] if result or pending else [])
         ledger = (
             self.execution_budget.load(task_id, name)
             if self.execution_budget is not None and task_id
@@ -204,20 +217,9 @@ class CapabilityStateService:
 
         remaining = ledger.remaining_attempts if ledger else 3
         actions: list[CapabilityAction] = []
-        if name == "images" and technical in {
-            "SUBMISSION_STARTED",
-            "QUEUED",
-            "RUNNING",
-            "WAITING_EXTERNAL",
-        }:
-            actions.append("refresh")
-        if name == "images" and technical in {"FAILED", "INVALID"} and remaining > 0:
-            actions.append("retry")
         if name in {"title", "attributes"} and technical == "FAILED" and remaining > 0:
             actions.append("resume")
         if technical in {"WAITING_USER", "WAITING_EXTERNAL"}:
-            actions.append("resume")
-        if name == "images" and normalized is not None and not isinstance(result, dict):
             actions.append("resume")
         if normalized is not None or status_artifact is not None:
             actions.append("view")

@@ -6,6 +6,7 @@ import StatusBadge from "../components/StatusBadge.vue";
 import ExecutionStream from "../components/ExecutionStream.vue";
 import WorkflowProgress from "../components/WorkflowProgress.vue";
 import ListingReview from "../components/ListingReview.vue";
+import ImageAgentReview from "../components/ImageAgentReview.vue";
 import { compactHistory } from "../utils/workflowProgress.js";
 import { friendly, safeUrl } from "../utils/format.js";
 import "../assets/styles/workflow.css";
@@ -170,6 +171,7 @@ const taskError = computed(() =>
           :settled="settled"
           @action="capabilityAction"
         />
+        <ImageAgentReview v-if="run?.result?.image_review && !settled" :task-id="taskId" :pending="run.result.image_review" @changed="refresh" />
         <ListingReview
           v-if="taskId"
           :key="taskId"

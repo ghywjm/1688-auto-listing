@@ -116,6 +116,7 @@ class ProductContext(BaseModel):
     product_name: str | None = None
     product_code: str | None = None
     sku_colors: list[str] = Field(default_factory=list)
+    sku_image_bindings: dict[str, str] = Field(default_factory=dict)
 
     _normalize_sku_colors = field_validator("sku_colors", mode="before")(
         normalize_sku_colors
@@ -243,6 +244,7 @@ class ListingExecutionInput(BaseModel):
     product_name: str
     product_code: str
     sku_colors: list[str] = Field(default_factory=list)
+    sku_image_bindings: dict[str, str] = Field(default_factory=dict)
 
     _normalize_sku_colors = field_validator("sku_colors", mode="before")(
         normalize_sku_colors
