@@ -6,7 +6,7 @@ SOURCE = (ROOT / 'composables/useWorkbench.js').read_text()
 
 def test_each_capability_exposes_refresh_resume_retry():
     api = (ROOT / 'api/client.js').read_text()
-    for method in ['resumeCapability']:
+    for method in ['refreshCapability', 'resumeCapability', 'retryCapability']:
         assert method + ':' in api
         assert 'api.' + method in SOURCE
 

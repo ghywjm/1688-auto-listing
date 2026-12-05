@@ -14,7 +14,9 @@ from pydantic import SecretStr
 
 from auto_listing.adapters.alibaba1688_client import Alibaba1688Client
 from auto_listing.adapters.alibaba_listing_mapper import AlibabaListingMapper
+from auto_listing.adapters.coze_client import CozeAsyncClient
 from auto_listing.adapters.jushuitan_client import JushuitanClient
+from auto_listing.application.ports import CozeGateway
 from auto_listing.agent.checkpoint_config import CheckpointConfig
 from auto_listing.agent.listing_agent_graph import run_listing_agent
 from auto_listing.config import Settings
@@ -26,9 +28,12 @@ from auto_listing.domain.errors import (
 from auto_listing.domain.agent_session import PublishPolicy
 from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.domain.task import TaskState
+from auto_listing.orchestration.ai_workflow import AiWorkflow
+from auto_listing.orchestration.directory_ai_workflow import ImageDirectoryCapability
 from auto_listing.orchestration.draft_assembly_workflow import DraftAssemblyWorkflow
 from auto_listing.orchestration.draft_video_workflow import DraftVideoWorkflow
 from auto_listing.orchestration.intelligent_detail_workflow import IntelligentDetailWorkflow
+from auto_listing.orchestration.image_optimization_workflow import ImageOptimizationWorkflow
 from auto_listing.orchestration.payload_workflow import PayloadWorkflow
 from auto_listing.orchestration.publish_workflow import PublishWorkflow
 from auto_listing.services.category_service import CategoryService
@@ -171,6 +176,37 @@ def build_jushuitan_client(
     )
 
 
+def build_image_workflow(
+    settings: Settings,
+    task_repository: SQLiteTaskRepository,
+    http_client: httpx.Client,
+) -> AiWorkflow | None:
+    """仅按 Coze 配置装配生产图片分支。"""
+    coze_token = _secret_value(settings.coze_access_token)
+    coze_workflow_id = _secret_value(settings.coze_workflow_id)
+    coze_context_configured = any(
+        (coze_token, coze_workflow_id, settings.coze_bot_id, settings.coze_app_id)
+    )
+    if coze_context_configured and not coze_token:
+        raise ExternalConfigurationError("启用 Coze 图片工作流需要配置 Access Token")
+    if coze_context_configured and not coze_workflow_id:
+        raise ExternalConfigurationError("启用 Coze 图片工作流需要配置 Workflow ID")
+
+    if not coze_token:
+        return None
+    coze_client = CozeAsyncClient(
+        coze_token,
+        base_url=settings.coze_base_url,
+        bot_id=settings.coze_bot_id,
+        app_id=settings.coze_app_id,
+    )
+    return AiWorkflow(
+        task_repository,
+        ArtifactStore(settings.resolved_output_dir),
+        coze_client=coze_client,
+        coze_workflow_id=coze_workflow_id,
+        http_client=http_client,
+    )
 
 
 def build_attribute_dependencies(settings, http_client, alibaba_client=None):
@@ -209,6 +245,8 @@ def build_draft_assembly_workflow(
         task_repository,
         DraftStore(settings.resolved_output_dir),
         ArtifactStore(settings.resolved_output_dir),
+        None,
+        None,
         alibaba_client,
         settings.resolved_operations_workbook,
     )
@@ -266,6 +304,25 @@ def build_intelligent_detail_workflow(
     )
 
 
+def build_image_optimization_workflow(
+    settings: Settings,
+    task_repository: SQLiteTaskRepository,
+    coze_client: CozeGateway | None = None,
+) -> ImageOptimizationWorkflow:
+    """装配图片审核优化工作流。"""
+    from auto_listing.services.image_optimization_service import ImageOptimizationService
+    from pathlib import Path
+
+    return ImageOptimizationWorkflow(
+        task_repository,
+        DraftStore(settings.resolved_output_dir),
+        ImageOptimizationService(),
+        coze_client=coze_client,
+        coze_workflow_id=_secret_value(settings.coze_workflow_id) if coze_client else "",
+        output_dir=Path(settings.resolved_output_dir),
+        poll_interval=15,  # 每15秒轮询一次
+        max_poll_time=600,  # 最多等待10分钟（4-5分钟的优化时间 + 缓冲）
+    )
 
 
 def build_publish_workflow(
@@ -364,6 +421,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     )
     checkpoint_config = CheckpointConfig(settings.resolved_checkpoint_database)
     attribute_dependencies = None
+    image_workflow = None
     image_capability = None
     draft_assembly_workflow = None
     payload_workflow = None
@@ -386,6 +444,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         resume_capability = str(input_data.get("resume_capability") or "").strip() or None
         recovered_title_result = input_data.get("recovered_title_result")
         recovered_attribute_result = input_data.get("recovered_attribute_result")
+        recovered_image_result = input_data.get("recovered_image_result")
         confirm_publish = bool(input_data.get("confirm_publish", False))
         publish_policy = (
             session.goal.publish_policy
@@ -435,7 +494,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             resume_capability=resume_capability,
             recovered_title_result=recovered_title_result,
             recovered_attribute_result=recovered_attribute_result,
-            image_review_response=input_data.get("image_review_response"),
+            recovered_image_result=recovered_image_result,
             confirm_publish=confirm_publish,
             review_handler=listing_review_service.capture if listing_review_service else None,
         )
@@ -453,22 +512,23 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         external_poll_interval_seconds=settings.workflow_poll_interval_seconds,
     )
     http_client = httpx.Client(timeout=30.0)
-    from contextlib import ExitStack
-    image_runtime_stack = ExitStack()
     token_refresh_service = None
     try:
         alibaba_client = build_alibaba_client(settings, http_client)
         attribute_dependencies = build_attribute_dependencies(settings, http_client, alibaba_client)
-        if settings.image_agent_source_dir:
-            sys.dont_write_bytecode = True
-            sys.path.insert(0, str(settings.image_agent_source_dir / "src"))
-            from image_agent.config import load_config
-            from image_agent.flow.runtime import open_runtime
-            from auto_listing.services.image_agent_integration import ImageAgentIntegration
-            config_path = settings.image_agent_config or settings.image_agent_source_dir / "config.yaml"
-            image_runtime = image_runtime_stack.enter_context(open_runtime(load_config(config_path)))
-            image_capability = ImageAgentIntegration(image_runtime, session_repository, session_asset_store,
-                ArtifactStore(settings.resolved_output_dir))
+        image_workflow = build_image_workflow(settings, task_repository, http_client)
+        image_capability = (
+            ImageDirectoryCapability(
+                image_workflow,
+                settings.resolved_input_dir,
+                retry_after_seconds=settings.workflow_poll_interval_seconds,
+            )
+            if image_workflow is not None and image_workflow.images_enabled
+            else None
+        )
+
+        # 提取 Coze 客户端用于图片优化工作流
+        coze_client = image_workflow.coze_client if image_workflow else None
 
         # 构建店铺凭证管理器
         data_dir = settings.resolved_output_dir / ".state"
@@ -522,6 +582,11 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
                 task_repository,
                 alibaba_client,
             ),
+            image_optimization_workflow=build_image_optimization_workflow(
+                settings,
+                task_repository,
+                coze_client,
+            ),
             payload_workflow=payload_workflow,
             publish_workflow=publish_workflow,
             workflow_category_service=category_service,
@@ -541,14 +606,13 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             session_asset_store=session_asset_store,
             task_commit_service=task_commit_service,
             agent_run_scheduler=agent_run_scheduler,
-            image_agent_integration=image_capability,
+            ai_workflow=image_workflow,
             session_assistant_service=session_assistant_service,
             capability_state_service=capability_state_service,
             listing_review_service=listing_review_service,
         )
         uvicorn.run(app, host=host or settings.host, port=port or settings.port)
     finally:
-        image_runtime_stack.close()
         if token_refresh_service is not None:
             token_refresh_service.stop()
         http_client.close()

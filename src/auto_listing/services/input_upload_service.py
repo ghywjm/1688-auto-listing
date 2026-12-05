@@ -27,7 +27,7 @@ _MIME_SUFFIXES = {
     "image/png": ".png",
     "image/webp": ".webp",
 }
-_SLOT_DIRECTORIES = ("sku", "detail_image", "main")
+_SLOT_DIRECTORIES = ("sku", "moban", "detail_image", "main")
 _VIDEO_SLOTS = ("main_video", "intro_video")
 _VIDEO_SUFFIXES = {
     ".mp4": "video/mp4",
@@ -103,8 +103,14 @@ class InputUploadService:
         }
         for slot, _, _, _, _ in validated:
             counts[slot] += 1
+        if counts["sku"] < 1:
+            raise WorkflowInputError("SKU 图至少需要一张")
+        if counts["moban"] > 1:
+            raise WorkflowInputError(
+                f"模板图最多一张，当前为 {counts['moban']} 张"
+            )
         if counts["main"] < 1:
-            raise WorkflowInputError("商品原图至少需要一张")
+            raise WorkflowInputError("百炼标题主图至少需要一张")
 
         indexes = {slot: 0 for slot in _SLOT_DIRECTORIES}
         planned_files: list[tuple[InputSlot, str, str, bytes, str]] = []

@@ -20,7 +20,7 @@ from auto_listing.services.input_upload_service import (
 )
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]+$")
-_IMAGE_SLOTS = frozenset({"sku", "detail_image", "main"})
+_IMAGE_SLOTS = frozenset({"sku", "moban", "detail_image", "main"})
 _VIDEO_SLOTS = frozenset({"main_video", "intro_video"})
 _IMAGE_SUFFIX = {
     "image/jpeg": ".jpg",

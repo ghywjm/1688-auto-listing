@@ -59,9 +59,9 @@ def test_obsolete_runtime_stays_removed_and_core_workflows_remain() -> None:
     }
     required_core_paths = {
         "domain/ai_workflows.py",
-        "services/image_agent_integration.py",
+        "orchestration/ai_workflow.py",
         "adapters/bailian_client.py",
-        "web/image_agent_routes.py",
+        "adapters/coze_client.py",
     }
 
     assert all(not (SOURCE_ROOT / relative_path).exists() for relative_path in removed_paths)
@@ -73,6 +73,6 @@ def test_obsolete_runtime_stays_removed_and_core_workflows_remain() -> None:
     normalized = {
         re.split(r"[<>=!~\s\[]", str(value), maxsplit=1)[0].lower() for value in dependencies
     }
-    assert "pyyaml" in normalized
-    assert "psycopg" in normalized
+    assert "pyyaml" not in normalized
+    assert "cozepy" in normalized
     assert "pillow" in normalized

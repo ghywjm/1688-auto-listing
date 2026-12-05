@@ -1,8 +1,8 @@
 # 1688 商品自动上架服务
 
-当前生产主链以 Agent Session 为唯一创建入口。标题和属性由本地代码化能力执行，图片引用
-独立 image-agent 项目构建同进程 LangGraph 子图，由上架父图保存断点并接收逐图审核。
-三路汇合后生成草稿，进入发布确认。
+当前生产主链以 Agent Session 为唯一创建入口。标题和属性由本地代码化能力执行，图片由
+Coze 工作流执行；三路能力独立保存状态、支持单能力刷新、恢复和重试，汇合后生成草稿并
+进入发布确认。
 
 浏览器使用一套 Web 工作区：任务列表、创建任务、执行工作台和运营配置。旧 `/api/jobs/*`、
 目录提交、同步属性、full-pipeline、旧 Vue 页面和静态预览均已下线。
@@ -48,7 +48,7 @@ cp .env.example .env
 - 服务：`AUTO_LISTING_API_KEY`、输出目录、输入目录和请求体上限。
 - 代码化标题：图搜、生意参谋、搜索建议服务以及模型配置。
 - 代码化属性：同行属性异步服务、聚水潭、1688 类目与 Schema 凭证、相关性模型。
-- 图片：`AUTO_LISTING_IMAGE_AGENT_SOURCE_DIR`、`AUTO_LISTING_IMAGE_AGENT_CONFIG`，以及生图模块自身的模型和 PostgreSQL 配置。
+- 图片：`COZE_ACCESS_TOKEN`、`COZE_WORKFLOW_ID`。
 - 发布：1688 App Key、App Secret、Access Token、相册和运营工作簿。
 - 模型重试：统一超时、指数退避和备用 OpenAI 兼容中转站。
 
@@ -165,7 +165,7 @@ git diff --check
 ```
 
 单元测试和构建成功只证明代码契约；真实发布验收仍需要可用的本地自动化登录态、模型额度、
-1688 Token 和生图原始响应。
+1688 Token 和 Coze 输出。
 
 ## 云端部署
 

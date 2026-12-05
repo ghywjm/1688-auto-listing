@@ -8,6 +8,7 @@ from pydantic import SecretStr
 
 from auto_listing.app import (
     build_draft_assembly_workflow,
+    build_image_workflow,
     load_or_assemble_draft,
 )
 from auto_listing.config import Settings
@@ -26,12 +27,62 @@ def _settings(tmp_path: Path, **values: object) -> Settings:
     )
 
 
+def test_build_image_workflow_returns_none_without_coze_configuration(
+    tmp_path: Path,
+) -> None:
+    """未配置 Coze 时不装配空图片编排器。"""
+    settings = _settings(tmp_path)
+    repository = SQLiteTaskRepository(settings.resolved_task_database)
+
+    with httpx.Client(trust_env=False) as http_client:
+        assert build_image_workflow(settings, repository, http_client) is None
 
 
+def test_build_image_workflow_ignores_retired_bailian_configuration(
+    tmp_path: Path,
+) -> None:
+    """旧百炼标题凭证不能再启用任何生产分支。"""
+    settings = _settings(
+        tmp_path,
+        bailian_api_key=SecretStr("key"),
+        bailian_app_id=SecretStr("app"),
+    )
+    repository = SQLiteTaskRepository(settings.resolved_task_database)
+
+    with httpx.Client(trust_env=False) as http_client:
+        assert build_image_workflow(settings, repository, http_client) is None
 
 
+def test_build_image_workflow_rejects_partial_coze_configuration(
+    tmp_path: Path,
+) -> None:
+    """Coze 图片凭证只配置一半时必须拒绝启动。"""
+    settings = _settings(
+        tmp_path,
+        coze_access_token=SecretStr("token"),
+    )
+    repository = SQLiteTaskRepository(settings.resolved_task_database)
+
+    with httpx.Client(trust_env=False) as http_client:
+        with pytest.raises(ExternalConfigurationError, match="Coze"):
+            build_image_workflow(settings, repository, http_client)
 
 
+def test_build_image_workflow_enables_only_coze(tmp_path: Path) -> None:
+    """生产图片分支只装配 Coze，不恢复旧百炼标题客户端。"""
+    settings = _settings(
+        tmp_path,
+        coze_access_token=SecretStr("token"),
+        coze_workflow_id=SecretStr("workflow"),
+    )
+    repository = SQLiteTaskRepository(settings.resolved_task_database)
+
+    with httpx.Client(trust_env=False) as http_client:
+        workflow = build_image_workflow(settings, repository, http_client)
+
+    assert workflow is not None
+    assert workflow.bailian_client is None
+    assert workflow.coze_client is not None
 
 
 def test_build_draft_assembly_requires_all_three_branches(tmp_path: Path) -> None:

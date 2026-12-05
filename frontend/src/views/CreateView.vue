@@ -1,11 +1,9 @@
 <script setup>
-import { reactive, computed } from "vue";
-import { useCreateDraft, normalizeSkuColors } from "../composables/useCreateDraft.js";
+import { reactive } from "vue";
+import { useCreateDraft } from "../composables/useCreateDraft.js";
 import AssetManager from "../components/AssetManager.vue";
 import AssistantPanel from "../components/AssistantPanel.vue";
 const draft = reactive(useCreateDraft());
-const colors = computed(() => normalizeSkuColors(draft.form.skuColors));
-const originals = computed(() => draft.assets.filter(asset => ["main", "sku", "detail_image"].includes(asset.slot)));
 </script>
 <template>
   <div class="create-view">
@@ -109,14 +107,6 @@ const originals = computed(() => draft.assets.filter(asset => ["main", "sku", "d
               <span class="section-endnote">点击添加，也可拖入文件</span>
             </div>
             <AssetManager :model="draft" />
-            <div v-if="colors.length" class="advanced-grid">
-              <label v-for="color in colors" :key="color">{{ color }}对应原图
-                <select v-model="draft.form.skuBindings[color]" :disabled="draft.blocked">
-                  <option :value="undefined">请选择对应颜色的商品原图</option>
-                  <option v-for="asset in originals" :key="asset.asset_id" :value="asset.asset_id">{{ asset.original_name }}</option>
-                </select>
-              </label>
-            </div>
           </section>
           <section class="editor-section advanced-section">
             <details class="advanced-settings">

@@ -20,6 +20,7 @@ from auto_listing.web.security import ApiKeyMiddleware, SecurityHeadersMiddlewar
 from auto_listing.web.task_v2_routes import (
     DraftAssemblyProtocol,
     DraftVideoWorkflowProtocol,
+    ImageOptimizationProtocol,
     IntelligentDetailProtocol,
     PayloadPreparationProtocol,
     PublishWorkflowProtocol,
@@ -43,7 +44,6 @@ from auto_listing.web.oauth_routes import create_oauth_router
 from auto_listing.web.customization_routes import create_customization_router
 from auto_listing.web.agent_routes import router as agent_router
 from auto_listing.web.listing_review_routes import create_listing_review_router
-from auto_listing.web.image_agent_routes import create_image_agent_router
 from auto_listing.storage.session_asset_store import SessionAssetStore
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.application.ports import AgentSessionRepository
@@ -62,6 +62,7 @@ def create_app(
     draft_assembly_workflow: DraftAssemblyProtocol | None = None,
     draft_video_workflow: DraftVideoWorkflowProtocol | None = None,
     intelligent_detail_workflow: IntelligentDetailProtocol | None = None,
+    image_optimization_workflow: ImageOptimizationProtocol | None = None,
     shop_credential_manager: object | None = None,
     settings: object | None = None,
     api_key: str | None = None,
@@ -70,7 +71,7 @@ def create_app(
     session_asset_store: SessionAssetStore | None = None,
     task_commit_service: TaskCommitService | None = None,
     agent_run_scheduler: AgentRunScheduler | None = None,
-    image_agent_integration: object | None = None,
+    ai_workflow: object | None = None,
     agent_session_command_service: AgentSessionCommandService | None = None,
     session_assistant_service: SessionAssistantService | None = None,
     capability_state_service: CapabilityStateService | None = None,
@@ -110,13 +111,14 @@ def create_app(
     app.state.draft_assembly_workflow = draft_assembly_workflow
     app.state.draft_video_workflow = draft_video_workflow
     app.state.intelligent_detail_workflow = intelligent_detail_workflow
+    app.state.image_optimization_workflow = image_optimization_workflow
     app.state.shop_credential_manager = shop_credential_manager
     app.state.settings = settings
     app.state.agent_session_repository = agent_session_repository
     app.state.session_asset_store = session_asset_store
     app.state.task_commit_service = task_commit_service
     app.state.agent_run_scheduler = agent_run_scheduler
-    app.state.image_agent_integration = image_agent_integration
+    app.state.ai_workflow = ai_workflow
     if capability_state_service is None and agent_session_repository is not None:
         output_dir = getattr(settings, "resolved_output_dir", None)
         capability_state_service = CapabilityStateService(
@@ -133,6 +135,7 @@ def create_app(
             task_commit_service=task_commit_service,
             agent_run_scheduler=agent_run_scheduler,
             task_stop_service=task_stop_service,
+            ai_workflow=ai_workflow,
             available_actions_provider=(
                 capability_state_service.available_actions
                 if capability_state_service is not None
@@ -142,7 +145,6 @@ def create_app(
     app.state.agent_session_command_service = agent_session_command_service
     app.state.session_assistant_service = session_assistant_service
     app.include_router(create_api_router())
-    app.include_router(create_image_agent_router())
     app.include_router(create_workflow_router())
     app.include_router(create_jushuitan_workflow_router())
     app.include_router(create_logistics_workflow_router())

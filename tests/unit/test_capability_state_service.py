@@ -134,7 +134,7 @@ def test_completed_image_exposes_resume_until_latest_run_absorbs_result(tmp_path
     )
     artifacts.write_json(
         "TASK-IMAGE",
-        "image_agent/delivery.json",
+        "images/groups.json",
         {
             "image_urls": ["https://img.example/main.jpg"],
             "image_urls_id": ["主图1"],
@@ -157,7 +157,7 @@ def test_completed_image_exposes_resume_until_latest_run_absorbs_result(tmp_path
 
     assert state.technical_status == "COMPLETED"
     assert state.business_status == "SUCCESS"
-    assert state.available_actions == ["view"]
+    assert state.available_actions == ["resume", "view"]
 
 
 def test_capability_state_backfills_latest_nonempty_result_from_session_history(

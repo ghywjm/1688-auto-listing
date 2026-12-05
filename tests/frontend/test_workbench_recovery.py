@@ -148,36 +148,6 @@ def test_partial_api_error_keeps_nodes_and_recovers_without_reload(workbench):
     assert not errors
 
 
-def test_native_image_review_submits_current_round_and_fits_mobile(workbench, tmp_path):
-    page, url, sessions, tasks, expect, errors = workbench
-    run = sessions.latest_agent_run("workbench-session")
-    run.status = AgentRunStatus.WAITING_USER
-    run.result = {"image_review": {"interrupt_id": "review-1", "pending_image_keys": ["main_1"]}, "session_status": "WAITING_FOR_USER"}
-    sessions.save_agent_run(run)
-    submitted = []
-    def image_api(route):
-        if route.request.method == "POST":
-            submitted.append(route.request.post_data_json)
-            route.fulfill(status=202, json={"run_id": "run-next"})
-        else:
-            route.fulfill(json={"targets": [{"image_key": "main_1", "status": "failed", "final_image_id": None}], "attempts": {"main_1": []}, "has_unresolved_requests": False})
-    page.route("**/image-agent**", image_api)
-    page.goto(url + "/#/task/workbench-task")
-    form = page.locator('.image-agent-review')
-    expect(form).to_be_visible()
-    form.get_by_label('处理方式').select_option('reject')
-    form.get_by_label('修改要求').fill('保留原帽型，去掉错误文字')
-    for width, height, name in [(1440, 1000, "desktop"), (390, 844, "mobile")]:
-        page.set_viewport_size({"width": width, "height": height})
-        form.scroll_into_view_if_needed()
-        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        page.screenshot(path=str(tmp_path / f"image-review-{name}.png"))
-    form.get_by_role('button', name='确认图片并继续').click()
-    expect(form.get_by_role('button')).to_be_enabled()
-    assert submitted == [{"interrupt_id": "review-1", "decision": {"reviewer": "上架工作台", "items": [{"image_key": "main_1", "decision": "reject", "reason": "保留原帽型，去掉错误文字", "target": "writer", "attempt_id": None}]}}]
-    assert not errors
-
-
 def test_unbound_and_deleted_tasks_never_show_sample_progress(workbench):
     page, url, sessions, tasks, expect, errors = workbench
     page.goto(url + "/#/workbench")

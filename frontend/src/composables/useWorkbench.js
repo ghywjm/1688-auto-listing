@@ -352,7 +352,9 @@ export function useWorkbench() {
     if (!sessionId.value) return;
     return perform(() =>
       ({
+        retry: api.retryCapability,
         resume: api.resumeCapability,
+        refresh: api.refreshCapability,
       })[action](sessionId.value, name),
     );
   }

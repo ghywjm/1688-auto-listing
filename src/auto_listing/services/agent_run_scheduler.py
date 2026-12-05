@@ -237,13 +237,13 @@ class AgentRunScheduler:
             while True:
                 with record_node_events(self.session_repo, run.session_id, run.run_id):
                     run.result = await graph_executor(run.input_data)
-                run.input_data.pop("image_review_response", None)
                 resume_capability = str(
                     run.input_data.get("resume_capability") or ""
                 )
                 result_key = {
                     "title": "title_result",
                     "attributes": "attribute_result",
+                    "images": "image_result",
                 }.get(resume_capability)
                 if result_key is not None and run.result.get(result_key) is not None:
                     recovered = run.result[result_key]
@@ -257,6 +257,7 @@ class AgentRunScheduler:
                     recovered_key = {
                         "title": "recovered_title_result",
                         "attributes": "recovered_attribute_result",
+                        "images": "recovered_image_result",
                     }[resume_capability]
                     run.input_data[recovered_key] = recovered
                 graph_session_status = self._graph_session_status(run.result)

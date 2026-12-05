@@ -214,7 +214,7 @@ class TaskCommitService:
                 content=self.asset_store.read(asset),
             )
             for asset in assets
-            if asset.slot in {"sku", "detail_image", "main"}
+            if asset.slot in {"sku", "moban", "detail_image", "main"}
         ]
         videos = [
             UploadedInputVideo(

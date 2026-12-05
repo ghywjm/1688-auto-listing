@@ -79,7 +79,28 @@ def test_capabilities_distinguish_remote_completed_from_invalid_output(tmp_path:
         product_context=ProductContext(product_name="商品"),
     ))
     artifact_store = ArtifactStore(tmp_path / "output")
-    artifact_store.write_json("TASK-CAPABILITIES", "image_agent/delivery.json", {"complete": False, "main_images": []})
+    artifact_store.write_json(
+        "TASK-CAPABILITIES",
+        "images/execution_attempts.v1.json",
+        {
+            "version": 1,
+            "branch": "images",
+            "max_attempts": 3,
+            "attempts": [{
+                "number": 1,
+                "status": "COMPLETED",
+                "started_at": datetime.now(UTC).isoformat(),
+                "remote_id": "coze-1",
+                "retry_of_remote_id": None,
+                "error_message": None,
+            }],
+        },
+    )
+    artifact_store.write_json(
+        "TASK-CAPABILITIES",
+        "images/status.json",
+        {"remote_id": "coze-1", "status": RemoteRunStatus.COMPLETED.value},
+    )
     client = TestClient(create_app(
         task_repository=SQLiteTaskRepository(tmp_path / "tasks.db"),
         agent_session_repository=session_repo,
@@ -92,8 +113,8 @@ def test_capabilities_distinguish_remote_completed_from_invalid_output(tmp_path:
     images = next(item for item in response.json()["capabilities"] if item["name"] == "images")
     assert images["technical_status"] == "COMPLETED"
     assert images["business_status"] == "INVALID"
-    assert images["remote_id"] is None
-    assert images["available_actions"] == ["view"]
+    assert "远端执行完成" in images["detail"]
+    assert images["remote_id"] == "coze-1"
 
 
 def test_capabilities_mark_code_capabilities_success_when_agent_result_is_publishable(tmp_path: Path):
