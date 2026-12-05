@@ -118,6 +118,10 @@ class Settings(BaseSettings):
         default=SecretStr("123456"),
         validation_alias=AliasChoices("SYCM_API_TOKEN", "AUTO_LISTING_SYCM_API_TOKEN"),
     )
+    sycm_shop_id: str = Field(
+        default="", pattern=r"^[a-zA-Z0-9_-]{0,64}$",
+        validation_alias=AliasChoices("SYCM_SHOP_ID", "AUTO_LISTING_SYCM_SHOP_ID"),
+    )
     suggest_base_url: str = Field(
         default="http://127.0.0.1:8000",
         validation_alias=AliasChoices(

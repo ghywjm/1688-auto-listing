@@ -127,12 +127,26 @@ logger = logging.getLogger(__name__)
 
 
 def is_model_failover_error(error: Exception) -> bool:
-    """只对主模型超时或额度/限流错误启用备用 Provider。"""
+    """主模型超时、额度不足或模型不可用时启用备用 Provider。"""
     if isinstance(error, TimeoutError):
         return True
 
+    details = getattr(error, "body", None)
+    if isinstance(details, dict):
+        details = details.get("error", details)
+        if isinstance(details, dict) and details.get("code") in (
+            "model_not_found", "model_not_exist", "model_not_available",
+        ):
+            return True
+
     message = str(error).lower()
     failover_patterns = (
+        "model_not_found",
+        "model_not_exist",
+        "model_not_available",
+        "model not exist",
+        "model does not exist",
+        "model not found",
         "timeout",
         "timed out",
         "request timeout",
@@ -168,7 +182,7 @@ def invoke_model_with_fallback(
     operation: str = "model_call",
     sleep: Callable[[float], None] | None = None,
 ) -> TModel:
-    """调用主模型；遇到超时或额度问题立即转入备用模型重试。"""
+    """调用主模型；遇到超时、额度不足或模型不可用立即切换备用模型。"""
     policy = config or ModelRetryConfig.from_env()
     sleep_fn = sleep or time.sleep
     primary_errors: list[Exception] = []

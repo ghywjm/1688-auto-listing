@@ -1,0 +1,248 @@
+"""同一任务的完整商品资料、校验与明确发布接口。"""
+
+import re
+
+from fastapi import APIRouter, HTTPException, Request, UploadFile, Query
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field, JsonValue
+
+from auto_listing.domain.errors import (
+    DraftNotFoundError,
+    PublishPreconditionError,
+    RevisionConflictError,
+    TaskNotFoundError,
+    PublishUnknownError,
+    PublishRejectedError,
+    AssetValidationError,
+)
+
+
+class SaveReviewRequest(BaseModel):
+    expected_revision: int = Field(ge=0)
+    changes: dict[str, JsonValue]
+
+
+class ReviewVersionRequest(BaseModel):
+    expected_revision: int = Field(ge=0)
+
+
+class ReviewCategoryRequest(ReviewVersionRequest):
+    category_id: int = Field(gt=0)
+
+
+class PublishReviewRequest(ReviewVersionRequest):
+    payload_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirmed: bool
+
+
+def create_listing_review_router():
+    router = APIRouter(prefix="/api/v2/tasks/{task_id}/review")
+
+    def service(request):
+        value = request.app.state.listing_review_service
+        if value is None:
+            raise HTTPException(503, "商品资料服务尚未配置")
+        return value
+
+    def invoke(fn, *args):
+        try:
+            return fn(*args)
+        except (DraftNotFoundError, TaskNotFoundError) as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except (RevisionConflictError, PublishPreconditionError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except PublishUnknownError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except (PublishRejectedError, AssetValidationError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @router.get("")
+    def get_review(task_id: str, request: Request):
+        current = service(request)
+        repo = request.app.state.agent_session_repository
+        session = repo.find_session_by_task_id(task_id) if repo else None
+        run = repo.latest_agent_run(session.session_id) if session else None
+        if not current.artifacts.exists(task_id, "listing_review.json"):
+            if run is not None and run.status.value in {
+                "FAILED",
+                "SUCCEEDED",
+                "COMPLETED",
+                "WAITING_USER",
+            }:
+                result = dict(run.result or {})
+                result.update({"task_id": task_id, "goal": session.goal})
+                if run.error:
+                    result["error"] = run.error
+                current.capture(result, force=run.status.value == "FAILED")
+        if session and current.artifacts.exists(task_id, "listing_review.json"):
+            task = current.tasks.load(task_id)
+            current.remember_context(
+                task_id,
+                session.product_context.model_dump(mode="json"),
+                collection_complete=bool(
+                    run
+                    and run.status.value in {"FAILED", "COMPLETED", "SUCCEEDED"}
+                    and task.state.value in {"REVIEW_REQUIRED", "DRAFT_READY", "READY_FOR_PUBLISH"}
+                ),
+            )
+        return invoke(current.get, task_id)
+
+    @router.patch("")
+    def save_review(task_id: str, body: SaveReviewRequest, request: Request):
+        return invoke(service(request).save, task_id, body.expected_revision, body.changes)
+
+    @router.post("/category")
+    def set_category(task_id: str, body: ReviewCategoryRequest, request: Request):
+        return invoke(
+            service(request).select_category, task_id, body.expected_revision, body.category_id
+        )
+
+    @router.post("/input-category")
+    def input_category(task_id: str, body: ReviewVersionRequest, request: Request):
+        return invoke(service(request).resolve_input_category, task_id, body.expected_revision)
+
+    @router.post("/assemble")
+    def assemble(task_id: str, body: ReviewVersionRequest, request: Request):
+        return invoke(service(request).assemble, task_id, body.expected_revision)
+
+    @router.get("/schema")
+    def get_schema(task_id: str, request: Request):
+        current = service(request)
+        invoke(current.get, task_id)
+        for path in ("review/schema.raw.json", "schema/preflight.raw.json", "schema.raw.json"):
+            if current.artifacts.exists(task_id, path):
+                from auto_listing.services.schema_service import parse_schema
+
+                review = current.get(task_id)
+                raw = current.artifacts.read_json(task_id, path)
+                if review.product.category is None:
+                    return {}
+                normalized = parse_schema(
+                    raw,
+                    category_id=review.product.category.category_id,
+                    scene=review.product.category.scene,
+                )
+                return {"raw_schema": raw, "normalized_schema": normalized.model_dump(mode="json")}
+        return {}
+
+    @router.get("/categories")
+    def categories(task_id: str, request: Request, keyword: str = Query(min_length=1)):
+        current = service(request)
+        current.tasks.load(task_id)
+        if current.category_service is None:
+            raise HTTPException(503, "类目服务未配置")
+        return invoke(current.category_service.search, keyword)
+
+    @router.get("/customization")
+    def customization(task_id: str, request: Request):
+        current = service(request)
+        review = invoke(current.get, task_id)
+        gateway = request.app.state.workflow_customization_service
+        if gateway is None or review.product.category is None:
+            raise HTTPException(409, "请选择类目并配置定制服务")
+        from auto_listing.services.customization_service import (
+            extract_category_path,
+            normalize_custom_query,
+        )
+
+        category = review.product.category
+        raw = gateway.get_schema(category.category_id, category.scene)
+        path = extract_category_path(raw, category.category_id)
+        return normalize_custom_query(
+            gateway.query_custom_services(None, *path),
+            category_id=category.category_id,
+            category_path=path,
+        )
+
+    @router.get("/logistics")
+    def logistics(task_id: str, request: Request, address_id: int | None = None):
+        current = service(request)
+        review = invoke(current.get, task_id)
+        gateway = request.app.state.workflow_logistics_service
+        if gateway is None or review.product.category is None:
+            raise HTTPException(409, "请选择类目并配置物流服务")
+        from auto_listing.web.logistics_routes import _normalize_address, _normalize_template_option
+
+        addresses = [_normalize_address(a) for a in gateway.list_send_goods_addresses()]
+        templates = (
+            [
+                _normalize_template_option(t)
+                for t in gateway.get_freight_templates(
+                    review.product.category.category_id, address_id
+                )
+            ]
+            if address_id
+            else []
+        )
+        return {"addresses": addresses, "templates": templates}
+
+    @router.get("/asset")
+    def asset(task_id: str, request: Request, source: str):
+        from pathlib import Path
+
+        current = service(request)
+        invoke(current.get, task_id)
+        root = (current.artifacts.root / task_id).resolve()
+        path = Path(source).resolve()
+        if (
+            not path.is_relative_to(root)
+            or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}
+            or not path.is_file()
+        ):
+            raise HTTPException(404, "图片不存在")
+        return FileResponse(path)
+
+    @router.post("/prepare")
+    def prepare(task_id: str, body: ReviewVersionRequest, request: Request):
+        return invoke(service(request).prepare, task_id, body.expected_revision)
+
+    @router.post("/publish")
+    def publish(task_id: str, body: PublishReviewRequest, request: Request):
+        current = service(request)
+        if not body.confirmed:
+            raise HTTPException(422, "请明确确认当前版本")
+        if current.publish_workflow is None:
+            raise HTTPException(503, "发布服务尚未配置")
+        result = invoke(
+            current.publish_workflow.publish_reviewed,
+            task_id,
+            body.expected_revision,
+            body.payload_sha256,
+        )
+        # 发布回执是最终事实，工作台的 Session 同步为完成状态。
+        repo = request.app.state.agent_session_repository
+        if repo is not None:
+            from auto_listing.domain.agent_session import AgentSessionStatus
+
+            session = repo.find_session_by_task_id(task_id)
+            if session is not None:
+                session.status = AgentSessionStatus.COMPLETED
+                repo.save(session)
+        return result
+
+    @router.post("/media")
+    async def upload(task_id: str, request: Request, file: UploadFile):
+        content = await file.read(20 * 1024 * 1024 + 1)
+        if len(content) > 20 * 1024 * 1024:
+            raise HTTPException(413, "图片不能超过 20 MB")
+        from starlette.concurrency import run_in_threadpool
+
+        try:
+            return await run_in_threadpool(invoke, service(request).upload_image, task_id, content)
+        except OSError as exc:
+            raise HTTPException(422, "图片格式损坏或不受支持") from exc
+
+    @router.get("/media/{name}")
+    def media(task_id: str, name: str, request: Request):
+        if not re.fullmatch(r"[a-f0-9]{64}\.(jpg|png|webp)", name):
+            raise HTTPException(404, "素材不存在")
+        current = service(request)
+        invoke(current.get, task_id)
+        path = current.artifacts._resolve_path(task_id, f"review/media/{name}")
+        if not path.is_file():
+            raise HTTPException(404, "素材不存在")
+        return FileResponse(path)
+
+    return router

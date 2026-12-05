@@ -1,0 +1,322 @@
+.help-view {
+  --muted: #5f6f60;
+  --green: #32664b;
+  font-size: 14px;
+  line-height: 1.8;
+}
+.help-view .intro {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 245px;
+  align-items: center;
+  gap: 30px;
+  padding-bottom: 26px;
+}
+.help-view h1 {
+  font-size: 29px;
+  line-height: 1.4;
+  margin: 0 0 12px;
+}
+.help-view .intro-copy {
+  color: var(--muted);
+  font-size: 13px;
+  max-width: 680px;
+}
+.help-view .contact-summary {
+  padding: 19px 20px;
+  background: #eaf0e3;
+  border-radius: 4px;
+}
+.help-view .contact-summary span,
+.help-view .contact-summary small {
+  display: block;
+  color: #5d7651;
+  font-size: 10px;
+}
+.help-view .contact-summary strong {
+  display: block;
+  font-size: 22px;
+  margin: 5px 0;
+  font-weight: 500;
+}
+.help-view .chapter-nav {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 15px 0;
+  border-block: 1px solid var(--line);
+}
+.help-view .chapter-nav a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 7px 11px;
+  font-size: 11px;
+  color: #59764b;
+  border: 1px solid #d7e2cd;
+  border-radius: 3px;
+  background: #fff;
+}
+.help-view .chapter-nav a:hover {
+  background: #e8f1df;
+  border-color: #a9bf92;
+}
+.help-view .manual-chapter {
+  padding: 34px 0;
+  border-bottom: 1px solid var(--line);
+  scroll-margin-top: 90px;
+}
+.help-view .chapter-heading {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: 20px;
+  margin-bottom: 27px;
+}
+.help-view .chapter-index {
+  color: #688654;
+  font-size: 11px;
+  padding-top: 3px;
+}
+.help-view h2 {
+  font-size: 21px;
+  line-height: 1.5;
+  margin-bottom: 10px;
+}
+.help-view .chapter-heading p {
+  font-size: 13px;
+  color: var(--muted);
+}
+.help-view .workflow-map {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 4px;
+}
+.help-view .workflow-step {
+  padding: 20px 16px;
+  border-right: 1px solid var(--line);
+  min-width: 0;
+}
+.help-view .workflow-step:last-child {
+  border-right: 0;
+}
+.help-view .workflow-step b {
+  display: block;
+  color: #72905b;
+  font-size: 11px;
+  margin-bottom: 8px;
+}
+.help-view .workflow-step strong {
+  display: block;
+  font-size: 13px;
+  margin-bottom: 5px;
+}
+.help-view .workflow-step span {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+.help-view .chapter-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 28px;
+}
+.help-view .screen-figure {
+  margin: 0;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.help-view .screen-figure img {
+  width: 100%;
+  aspect-ratio: 16 / 11;
+  object-fit: cover;
+  object-position: top left;
+}
+.help-view figcaption {
+  border-top: 1px solid var(--line);
+  padding: 12px 15px;
+  font-size: 10px;
+  color: var(--muted);
+}
+.help-view .steps {
+  counter-reset: step;
+}
+.help-view .manual-step {
+  counter-increment: step;
+  display: grid;
+  grid-template-columns: 25px minmax(0, 1fr);
+  gap: 12px;
+  padding: 15px 0;
+  border-bottom: 1px solid var(--line);
+}
+.help-view .manual-step:first-child {
+  padding-top: 0;
+}
+.help-view .manual-step::before {
+  content: counter(step, decimal-leading-zero);
+  font-size: 11px;
+  color: #769360;
+  padding-top: 1px;
+}
+.help-view .manual-step h3 {
+  font-size: 14px;
+  margin: 0 0 6px;
+}
+.help-view .manual-step p {
+  font-size: 12px;
+  color: var(--muted);
+}
+.help-view .chapter-notes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+  margin-top: 25px;
+}
+.help-view .chapter-note {
+  border-top: 2px solid #acc197;
+  padding: 14px 0 0;
+}
+.help-view .chapter-note.issue {
+  border-color: #d5ac96;
+}
+.help-view .chapter-note strong {
+  display: block;
+  font-size: 12px;
+  margin-bottom: 5px;
+}
+.help-view .chapter-note p {
+  font-size: 12px;
+  color: var(--muted);
+}
+.help-view .policy-table {
+  margin-top: 26px;
+  border-top: 1px solid var(--line);
+}
+.help-view .policy-row {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr) 160px;
+  gap: 20px;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.help-view .policy-row strong {
+  font-size: 13px;
+}
+.help-view .policy-row span {
+  color: var(--muted);
+}
+.help-view .policy-row b {
+  font-size: 11px;
+  color: var(--green);
+  font-weight: 500;
+}
+.help-view .support-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.7fr);
+  gap: 26px;
+  align-items: start;
+}
+.help-view .phone-figure {
+  max-width: 260px;
+  margin: auto;
+}
+.help-view .phone-figure img {
+  aspect-ratio: 390 / 800;
+}
+.help-view .support-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 25px;
+}
+.help-view .support-action strong {
+  font-size: 13px;
+}
+.help-view .support-action p {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 6px;
+}
+.help-view .support-action a {
+  text-decoration: underline;
+}
+.help-view .back-top {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: 12px;
+  color: var(--green);
+  margin-top: 20px;
+}
+@media (max-width: 1100px) {
+  .help-view .chapter-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .help-view .workflow-map {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .help-view .workflow-step {
+    border-bottom: 1px solid var(--line);
+  }
+}
+@media (max-width: 760px) {
+  .help-view .intro {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+  .help-view .contact-summary {
+    padding: 14px 17px;
+  }
+  .help-view .contact-summary strong {
+    font-size: 20px;
+  }
+}
+@media (max-width: 540px) {
+  .help-view h1 {
+    font-size: 25px;
+  }
+  .help-view .intro-copy {
+    font-size: 12px;
+  }
+  .help-view .chapter-nav {
+    gap: 7px;
+  }
+  .help-view .chapter-nav a {
+    padding: 8px 10px;
+    font-size: 10px;
+  }
+  .help-view .chapter-heading {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .help-view h2 {
+    font-size: 18px;
+  }
+  .help-view .chapter-heading p {
+    font-size: 12px;
+  }
+  .help-view .workflow-map {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .help-view .workflow-step {
+    padding: 16px 13px;
+  }
+  .help-view .chapter-notes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .help-view .policy-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 9px;
+  }
+  .help-view .support-layout,
+  .help-view .support-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .help-view .phone-figure {
+    max-width: 230px;
+  }
+}

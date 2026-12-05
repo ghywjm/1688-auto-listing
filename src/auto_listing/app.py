@@ -426,6 +426,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     draft_assembly_workflow = None
     payload_workflow = None
     publish_workflow = None
+    listing_review_service = None
 
     async def execute_agent_run(input_data: dict[str, object]) -> dict[str, object]:
         """从持久化 run 输入重新加载 Session 并调用 checkpoint 主图。"""
@@ -434,6 +435,10 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             raise ValueError("Agent run 缺少 session_id")
         instruction = str(input_data.get("user_instruction", ""))
         session = session_repository.load(session_id)
+        if session.active_task_id:
+            current_task = task_repository.load(session.active_task_id)
+            if current_task.state in {TaskState.WORKFLOW_STOPPED, TaskState.PUBLISHED, TaskState.PUBLISH_UNKNOWN}:
+                return {"session_status": "COMPLETED" if current_task.state is TaskState.PUBLISHED else "CANCELLED" if current_task.state is TaskState.WORKFLOW_STOPPED else "REVIEW_REQUIRED"}
         resume_human = bool(input_data.get("resume_human", False))
         resume_external = bool(input_data.get("resume_external", False))
         resume_capability = str(input_data.get("resume_capability") or "").strip() or None
@@ -491,7 +496,14 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             recovered_attribute_result=recovered_attribute_result,
             recovered_image_result=recovered_image_result,
             confirm_publish=confirm_publish,
+            review_handler=listing_review_service.capture if listing_review_service else None,
         )
+        if session.active_task_id:
+            final_task = task_repository.load(session.active_task_id)
+            if final_task.state is TaskState.PUBLISHED:
+                result["session_status"] = "COMPLETED"
+            elif final_task.state is TaskState.WORKFLOW_STOPPED:
+                result["session_status"] = "CANCELLED"
         return dict(result)
 
     agent_run_scheduler = AgentRunScheduler(
@@ -543,6 +555,10 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             settings, task_repository, http_client, alibaba_client
         )
         publish_workflow = build_publish_workflow(settings, task_repository, alibaba_client)
+        from auto_listing.services.listing_review_service import ListingReviewService
+        listing_review_service = ListingReviewService(task_repository, draft_store,
+            ArtifactStore(settings.resolved_output_dir), category_service, payload_workflow,
+            publish_workflow, settings.resolved_input_dir)
         capability_state_service = CapabilityStateService(
             session_repo=session_repository,
             artifact_store=ArtifactStore(settings.resolved_output_dir),
@@ -593,6 +609,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             ai_workflow=image_workflow,
             session_assistant_service=session_assistant_service,
             capability_state_service=capability_state_service,
+            listing_review_service=listing_review_service,
         )
         uvicorn.run(app, host=host or settings.host, port=port or settings.port)
     finally:

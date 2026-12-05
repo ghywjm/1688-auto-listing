@@ -67,12 +67,12 @@ class PeerAttributeHttpAdapter:
         return {**data, "status": status}
 
     def resume(self, task_id):
-        """浏览器就绪后恢复原任务；提交结果不确定时只查询原 task ID。"""
-        prepared = self.client.post(f"{self.base_url}/api/v1/browser/prepare", headers=self.headers)
-        prepared.raise_for_status()
-        snapshot = prepared.json()
+        """HTTP 会话就绪后恢复原任务；提交结果不确定时只查询原 task ID。"""
+        session = self.client.get(f"{self.base_url}/api/v1/session/status", headers=self.headers)
+        session.raise_for_status()
+        snapshot = session.json()
         if not isinstance(snapshot, dict) or snapshot.get("ready") is not True:
-            raise ValueError("同行浏览器尚未就绪，请完成人工操作后重试")
+            raise ValueError("同行 HTTP 会话尚未就绪，请完成登录或验证并同步会话后重试")
         try:
             response = self.client.post(
                 f"{self.base_url}/api/v1/tasks/{quote(task_id, safe='')}/resume",

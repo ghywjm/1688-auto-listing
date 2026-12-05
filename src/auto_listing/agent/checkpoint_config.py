@@ -9,6 +9,8 @@ from typing import Any
 
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
+from auto_listing.services.node_event_recorder import node_event_config
+
 
 class CheckpointConfig:
     """管理可跨进程恢复的 LangGraph SQLite checkpoint。"""
@@ -67,4 +69,6 @@ async def create_checkpointed_graph(
             checkpointer=checkpointer,
             **compile_kwargs,
         )
-        yield compiled_graph, manager.get_checkpoint_config(session_id)
+        config = manager.get_checkpoint_config(session_id)
+        config.update(node_event_config(graph_builder.nodes))
+        yield compiled_graph, config

@@ -71,6 +71,7 @@ def test_settings_load_local_browser_automation_endpoints(tmp_path: Path) -> Non
                 "IMAGE_SEARCH_API_TOKEN=image-secret",
                 "SYCM_BASE_URL=http://100.64.0.10:5090",
                 "SYCM_API_TOKEN=sycm-secret",
+                "SYCM_SHOP_ID=shop_a",
                 "SUGGEST_BASE_URL=http://100.64.0.10:8000",
                 "SUGGEST_API_KEY=suggest-secret",
             )
@@ -84,6 +85,7 @@ def test_settings_load_local_browser_automation_endpoints(tmp_path: Path) -> Non
     assert settings.image_search_api_token.get_secret_value() == "image-secret"
     assert settings.sycm_base_url == "http://100.64.0.10:5090"
     assert settings.sycm_api_token.get_secret_value() == "sycm-secret"
+    assert settings.sycm_shop_id == "shop_a"
     assert settings.suggest_base_url == "http://100.64.0.10:8000"
     assert settings.suggest_api_key.get_secret_value() == "suggest-secret"
 

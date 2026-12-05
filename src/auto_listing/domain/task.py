@@ -19,6 +19,7 @@ class TaskState(StrEnum):
     WORKFLOW_FAILED = "WORKFLOW_FAILED"
     WORKFLOW_STOPPED = "WORKFLOW_STOPPED"
     RESULTS_READY = "RESULTS_READY"
+    REVIEW_REQUIRED = "REVIEW_REQUIRED"
     DRAFT_READY = "DRAFT_READY"
     ASSET_PREPARING = "ASSET_PREPARING"
     READY_FOR_PUBLISH = "READY_FOR_PUBLISH"
@@ -31,6 +32,7 @@ class TaskState(StrEnum):
 MANUAL_TASK_DELETION_STATES = frozenset(
     {
         TaskState.CREATED,
+        TaskState.REVIEW_REQUIRED,
         TaskState.WORKFLOW_FAILED,
         TaskState.WORKFLOW_STOPPED,
         TaskState.DRAFT_READY,
@@ -90,6 +92,15 @@ TASK_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
     TaskState.PUBLISH_REJECTED: frozenset({TaskState.DRAFT_READY}),
     TaskState.PUBLISH_UNKNOWN: frozenset({TaskState.PUBLISHED, TaskState.PUBLISH_REJECTED}),
 }
+
+# 人工接管只能发生在尚未开始发布的阶段，停止和未知结果不可绕过。
+for _state in (
+    TaskState.CREATED, TaskState.CONTEXT_READY, TaskState.WORKFLOWS_RUNNING,
+    TaskState.WORKFLOW_FAILED, TaskState.RESULTS_READY, TaskState.DRAFT_READY,
+    TaskState.ASSET_PREPARING, TaskState.READY_FOR_PUBLISH, TaskState.PUBLISH_REJECTED,
+):
+    TASK_TRANSITIONS[_state] = TASK_TRANSITIONS[_state] | {TaskState.REVIEW_REQUIRED}
+TASK_TRANSITIONS[TaskState.REVIEW_REQUIRED] = frozenset({TaskState.DRAFT_READY, TaskState.WORKFLOW_STOPPED})
 
 
 class ListingTask(BaseModel):

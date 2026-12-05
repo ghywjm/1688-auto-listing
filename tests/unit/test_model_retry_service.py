@@ -1,7 +1,9 @@
 """模块用途说明。"""
 from __future__ import annotations
 
+import httpx
 import pytest
+from openai import NotFoundError
 
 from auto_listing.services.retry_service import (
     ModelFallbackExhaustedError,
@@ -168,6 +170,66 @@ def test_model_fallback_missing_keeps_original_primary_retry_behavior() -> None:
         )
 
     assert primary_calls == 3
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("Error code: 404 - Model not exist. (model_not_found)"),
+        RuntimeError("Error code: 404 - Model not exist."),
+        NotFoundError(
+            "Requested model is unavailable",
+            response=httpx.Response(
+                404, request=httpx.Request("POST", "https://primary.example/v1/chat/completions")
+            ),
+            body={"error": {"code": "model_not_found"}},
+        ),
+    ],
+)
+def test_missing_primary_model_switches_to_fallback(error: Exception) -> None:
+    calls = []
+
+    def primary() -> str:
+        calls.append("primary")
+        raise error
+
+    def fallback() -> str:
+        calls.append("fallback")
+        return "fallback-ok"
+
+    assert invoke_model_with_fallback(
+        primary,
+        fallback,
+        config=ModelRetryConfig(max_attempts=3, initial_delay=0),
+        sleep=lambda _: None,
+    ) == "fallback-ok"
+    assert calls == ["primary", "fallback"]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "HTTP 404 route not found",
+        "401 unauthorized",
+        "403 permission denied",
+        "422 invalid request payload",
+    ],
+)
+def test_unrelated_client_errors_do_not_switch_models(message: str) -> None:
+    calls = []
+
+    def primary() -> str:
+        calls.append("primary")
+        raise RuntimeError(message)
+
+    def fallback() -> str:
+        calls.append("fallback")
+        return "fallback"
+
+    with pytest.raises(RuntimeError, match=message):
+        invoke_model_with_fallback(primary, fallback, sleep=lambda _: None)
+
+    assert calls == ["primary"]
 
 
 def test_structured_output_error_retries_primary_without_switching_provider() -> None:

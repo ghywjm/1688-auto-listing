@@ -758,15 +758,23 @@ class AiWorkflow:
         if self.http_client is None:
             return
         local: dict[str, list[str]] = {"main": [], "detail": [], "sku": []}
+        from hashlib import sha256
+        cache_path = "images/download_cache.json"
+        cache = self.artifact_store.read_json(job_id, cache_path) if self.artifact_store.exists(job_id, cache_path) else {}
         for prefix, urls in (
             ("main", groups.main_images),
             ("detail", groups.detail_images),
             ("sku", groups.sku_images),
         ):
             for index, url in enumerate(urls, start=1):
-                content, suffix, _ = download_and_fit_image(url, self.http_client)
-                relative_path = f"images/downloaded/{prefix}-{index:02d}{suffix}"
-                self.artifact_store.write_bytes(job_id, relative_path, content)
+                if url in cache and self.artifact_store.exists(job_id, cache[url]):
+                    relative_path = cache[url]
+                else:
+                    content, suffix, _ = download_and_fit_image(url, self.http_client)
+                    relative_path = f"images/downloaded/{sha256(content).hexdigest()}{suffix}"
+                    self.artifact_store.write_bytes(job_id, relative_path, content)
+                    cache[url] = relative_path
+                    self.artifact_store.write_json(job_id, cache_path, cache)
                 local[prefix].append(relative_path)
         local_images = DraftImages(
             image_urls_id=groups.image_urls_id,

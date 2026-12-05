@@ -78,9 +78,10 @@ def test_model_node_only_needs_cleaned_peers_and_main_image():
 
 
 @pytest.mark.asyncio
-async def test_failure_stops_downstream_and_is_not_overwritten():
+async def test_failures_are_recorded_and_independent_sources_are_attempted():
     result = await create_attribute_capability_graph().compile().ainvoke(initial())
-    assert result["failed_node"] == "submit_peer_data"
+    assert result["failed_node"] == "search_category"
+    assert {"search_category", "query_jushuitan", "submit_peer_data"} <= result["result"].node_failures.keys()
     assert result["result"].publishable is False
     assert "未配置" in result["result"].failure_reason
     assert "current_schema" not in result

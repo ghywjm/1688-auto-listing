@@ -64,7 +64,7 @@ def dependencies():
     evaluator = CandidateEvaluator()
     return AttributeCapabilityDependencies(category_service=category, peer_collector=peer,
         jushuitan_gateway=jst, customization_gateway=custom, peer_relevance_evaluator=evaluator,
-        poll_interval_seconds=.001, poll_timeout_seconds=.01)
+        poll_interval_seconds=.001, poll_timeout_seconds=30)
 
 
 @pytest.mark.asyncio
@@ -75,9 +75,8 @@ async def test_full_graph_order_and_ranked_peer_candidates_reach_final_output():
     async for update in app.astream(initial(), stream_mode="updates"):
         names.extend(update)
         updates.update(update)
-    assert names == ["prepare_input", "submit_peer_data", "poll_peer_data", "clean_peer_data",
-        "search_category", "query_jushuitan", "resolve_category", "query_schema", "split_schema",
-        "query_customization", "fixed_config", "evaluate_peer_relevance",
+    assert names == ["prepare_input", "search_category", "query_jushuitan", "resolve_category", "query_schema", "split_schema",
+        "query_customization", "submit_peer_data", "poll_peer_data", "clean_peer_data", "fixed_config", "evaluate_peer_relevance",
         "fill_attributes", "dynamic_schema", "finalize"]
     result = updates["finalize"]["result"]
     assert result.publishable, result.failure_reason
@@ -94,9 +93,50 @@ async def test_full_graph_order_and_ranked_peer_candidates_reach_final_output():
 
 
 @pytest.mark.asyncio
+async def test_peer_failure_preserves_schema_and_jushuitan_and_continues_resolver():
+    deps = dependencies()
+    deps.peer_collector.submit.side_effect = TimeoutError("同行服务不可用")
+    final = await create_attribute_capability_graph(deps).compile().ainvoke(initial())
+    result = final["result"]
+    assert not result.publishable
+    assert result.partial_artifacts["selected_category"]["category_id"] == 3
+    assert result.partial_artifacts["jushuitan_facts"]["skus"]
+    assert "attributes_form" in result.partial_artifacts
+    assert "submit_peer_data" in result.node_failures
+    assert deps.peer_relevance_evaluator.calls == []
+
+
+@pytest.mark.asyncio
+async def test_jushuitan_failure_keeps_schema_and_peer_candidates():
+    deps = dependencies()
+    deps.jushuitan_gateway.query_product_facts.side_effect = TimeoutError("库存服务不可用")
+    final = await create_attribute_capability_graph(deps).compile().ainvoke(initial())
+    result = final["result"]
+    assert not result.publishable
+    assert result.partial_artifacts["selected_category"]["category_id"] == 3
+    assert result.partial_artifacts["filtered_candidates"]
+    assert "query_jushuitan" in result.node_failures
+    assert "jushuitan_facts" not in result.partial_artifacts
+
+
+@pytest.mark.asyncio
+async def test_external_peer_wait_has_persisted_deadline():
+    import time
+    from auto_listing.agent.attribute_capability_graph import poll_peer_data_node
+    deps = dependencies()
+    deps.poll_timeout_seconds = 1
+    with pytest.raises(TimeoutError, match="等待已超时"):
+        await poll_peer_data_node({"peer_task_id": "task-1", "peer_started_at": time.time() - 2}, deps)
+    deps.peer_collector.poll.assert_not_called()
+    with pytest.raises(TimeoutError, match="旧断点缺少等待起点"):
+        await poll_peer_data_node({"peer_task_id": "task-1"}, deps)
+    deps.peer_collector.poll.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_sqlite_resume_across_new_graph_instances_never_resubmits(tmp_path):
     deps = dependencies()
-    deps.poll_timeout_seconds = 0
+    deps.poll_timeout_seconds = 30
     deps.peer_collector.poll.return_value = {"status": "RUNNING"}
     config = CheckpointConfig(tmp_path / "checkpoints.db")
     session = AgentSession(session_id="resume-test", product_context=ProductContext(product_name="商品", category_intent="类目"))

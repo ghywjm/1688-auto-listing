@@ -73,6 +73,9 @@ def _validate_schema_components(
         if not component.visible or component.readonly:
             continue
         value = form_values.get(component.component_id)
+        if isinstance(value, str) and component.max_length is not None and len(value) > component.max_length:
+            issues.append(PayloadValidationIssue(code="SCHEMA_MAX_LENGTH", field=f"data_body.formValues.{component.component_id}",
+                message=f"“{component.label}”超过平台允许的长度"))
         if component.required and _is_empty(value):
             issues.append(
                 PayloadValidationIssue(
@@ -86,9 +89,9 @@ def _validate_schema_components(
             raw_data.get(component.component_id) if isinstance(raw_data, Mapping) else None
         )
         fields = raw_component.get("fields") if isinstance(raw_component, Mapping) else None
-        if component.required and isinstance(fields, Mapping):
+        if isinstance(fields, Mapping) and not _is_empty(value):
             default = fields.get("value")
-            if value == default and _contains_unresolved_value(value):
+            if component.required and value == default and _contains_unresolved_value(value):
                 issues.append(
                     PayloadValidationIssue(
                         code="SCHEMA_VALUE_UNRESOLVED",
@@ -98,13 +101,13 @@ def _validate_schema_components(
                 )
             data_source = fields.get("dataSource")
             allowed = (
-                {
+                [
                     option.get("value")
                     for option in data_source
                     if isinstance(option, Mapping) and "value" in option
-                }
+                ]
                 if isinstance(data_source, list)
-                else set()
+                else []
             )
             if component.ui_type == "cbu_freight" and isinstance(value, Mapping):
                 selected = value.get("freightId")
@@ -112,7 +115,9 @@ def _validate_schema_components(
                 selected = (
                     value.get("value") if isinstance(value, Mapping) and "value" in value else value
                 )
-            if allowed and selected not in allowed:
+            selections = selected if isinstance(selected, list) else [selected]
+            selections = [s.get("value") if isinstance(s, Mapping) and "value" in s else s for s in selections]
+            if allowed and any(not any(s == option for option in allowed) for s in selections):
                 issues.append(
                     PayloadValidationIssue(
                         code="SCHEMA_OPTION_INVALID",

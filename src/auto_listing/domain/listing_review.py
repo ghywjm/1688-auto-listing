@@ -1,0 +1,31 @@
+"""可缺项保存的商品工作资料，独立于通过校验的正式草稿。"""
+
+from datetime import UTC, datetime
+
+from pydantic import BaseModel, Field, JsonValue
+
+from auto_listing.domain.draft import DraftCategory, DraftValidationIssue, ProductDraft
+
+
+class WorkingProduct(ProductDraft):
+    category: DraftCategory | None = None
+
+
+class ListingReview(BaseModel):
+    task_id: str
+    revision: int = 0
+    publish_policy: str = "CONFIRM_BEFORE_PUBLISH"
+    manual_required: bool = False
+    collection_complete: bool = False
+    input_context: dict[str, JsonValue] = Field(default_factory=dict)
+    category_resolution: dict[str, JsonValue] = Field(default_factory=dict)
+    assembled_revision: int | None = None
+    product: WorkingProduct
+    manual_fields: list[str] = Field(default_factory=list)
+    sources: dict[str, str] = Field(default_factory=dict)
+    candidates: dict[str, JsonValue] = Field(default_factory=dict)
+    failures: dict[str, str] = Field(default_factory=dict)
+    issues: list[DraftValidationIssue] = Field(default_factory=list)
+    prepared_revision: int | None = None
+    payload_sha256: str | None = None
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Protocol, Self
+from typing import Any, Literal, Protocol, Self
 
 from auto_listing.application.contracts import (
     AttributeWorkflowInputV1,
@@ -163,7 +163,7 @@ class AgentSessionRepository(Protocol):
         """追加持久事件。"""
         ...
 
-    def list_events(self, session_id: str, limit: int = 200) -> list[AgentEvent]:
+    def list_events(self, session_id: str, limit: int = 200, after_event_id: int = 0) -> list[AgentEvent]:
         """按顺序列出持久事件。"""
         ...
 
@@ -293,7 +293,7 @@ class SycmCollectorPort(Protocol):
         self,
         product_name: str,
         core_keywords: list[str] | None = None,
-        date_range: str = "7d",
+        date_range: Literal["30d"] = "30d",
         top_k: int = 10,
         max_wait_seconds: int = 120,
     ) -> Any:

@@ -1,0 +1,220 @@
+.workflow-context {
+  margin: 12px 0 24px;
+  border-block: 1px solid #d9dfd8;
+  padding: 10px 0;
+  font-size: 13px;
+}
+.workflow-context > summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  color: #526358;
+}
+.workflow-context > summary img,
+.workflow-context > summary .product-image {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+}
+.workflow-context .facts {
+  margin-top: 16px;
+}
+.workflow-context .image-placeholder {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+}
+.workflow-context .image-placeholder > span {
+  display: none;
+}
+.workflow-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  list-style: none;
+  padding: 0;
+  margin: 20px 0 24px;
+  border-bottom: 1px solid #d9dfd8;
+}
+.workflow-steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #6b756d;
+  font-size: 13px;
+  padding: 12px 4px;
+  border-bottom: 2px solid transparent;
+}
+.workflow-steps li[data-state="current"] {
+  color: #174f43;
+  border-bottom-color: #246a59;
+  font-weight: 600;
+}
+.workflow-steps li[data-state="done"] {
+  color: #376e53;
+}
+.workflow-branches {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+}
+.workflow-lane {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.workflow-lane > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+}
+.workflow-lane h2 {
+  font-size: 15px;
+  margin: 0;
+}
+.workflow-warning {
+  color: #8a601c;
+  font-size: 12px;
+}
+.workflow-nodes {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0;
+}
+.workflow-nodes > li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid #e0e5df;
+  color: #526759;
+}
+.workflow-nodes > li > svg {
+  flex: 0 0 15px;
+  margin-top: 3px;
+}
+.workflow-nodes li[data-state="FAILED"] > svg {
+  color: #a84735;
+}
+.workflow-nodes strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+}
+.workflow-nodes span {
+  display: block;
+  font-size: 12px;
+  margin-top: 3px;
+}
+.workflow-nodes > li > div {
+  min-width: 0;
+}
+.workflow-nodes details {
+  margin-top: 4px;
+  font-size: 12px;
+}
+.workflow-nodes summary {
+  cursor: pointer;
+  color: #68756b;
+}
+.workflow-nodes details p {
+  overflow-wrap: anywhere;
+  margin: 6px 0;
+  max-height: 160px;
+  overflow: auto;
+}
+.workflow-lane > footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #688171;
+  font-size: 12px;
+  margin-top: auto;
+  padding: 16px 0 4px;
+}
+.workflow-completed {
+  font-size: 12px;
+  color: #637267;
+}
+.workflow-completed summary {
+  cursor: pointer;
+}
+.workflow-completed ol {
+  padding: 6px 0;
+  list-style: none;
+}
+.workflow-completed li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 0;
+}
+.workflow-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+.workflow-actions .button {
+  min-height: 32px;
+  font-size: 12px;
+}
+.workflow-junction {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  margin-top: 24px;
+  padding: 24px 0;
+  border-block: 1px solid #d9dfd8;
+  color: #637267;
+}
+.workflow-junction h2 {
+  font-size: 18px;
+  margin: 0;
+}
+.workflow-junction p {
+  font-size: 13px;
+  margin: 4px 0 0;
+}
+.workflow-history {
+  margin-top: 28px;
+  border-top: 1px solid #d9dfd8;
+  padding-top: 16px;
+}
+.workflow-history > summary {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  cursor: pointer;
+  font-size: 13px;
+  color: #526358;
+}
+.workflow-history > summary > span {
+  margin-left: auto;
+  font-size: 12px;
+}
+.workflow-history > section {
+  margin-top: 20px;
+  max-height: 600px;
+  overflow: auto;
+}
+@media (max-width: 700px) {
+  .workflow-branches {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+  .workflow-lane > footer {
+    padding-top: 8px;
+  }
+  .workflow-steps li {
+    gap: 5px;
+    font-size: 12px;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .workflow-context .fact dd {
+    overflow-wrap: anywhere;
+  }
+}

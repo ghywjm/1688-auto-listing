@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import threading
 
 from auto_listing.services.keyword_source_collector import (
     KeywordPool,
@@ -11,7 +12,7 @@ from auto_listing.services.keyword_source_collector import (
     KeywordSourceCollector,
 )
 from auto_listing.adapters.suggest_collector_http import SuggestResult
-from auto_listing.adapters.sycm_collector_http import SycmBatchResult
+from auto_listing.adapters.sycm_collector_http import SycmBatchResult, SycmQueryResult
 
 
 class _ImageCollector:
@@ -23,8 +24,10 @@ class _SycmCollector:
     def __init__(self, result=None, error=None):
         self.result = result
         self.error = error
+        self.calls = []
 
     def query_batch_async(self, **kwargs):
+        self.calls.append(kwargs)
         if self.error:
             raise self.error
         return self.result
@@ -214,6 +217,103 @@ def test_unsuccessful_source_responses_are_recorded_without_aborting():
         ("sycm", "贝雷帽"),
         ("suggest", "贝雷帽"),
     }
+
+
+def test_sycm_query_limit_includes_product_and_records_omitted_word():
+    sycm = _SycmCollector()
+    pool = _collect_with(
+        sycm_collector=sycm, core_keywords=["帽子", "女帽", "秋冬帽"],
+        suggest_outcomes={word: _suggest_result(word) for word in ["贝雷帽", "帽子", "女帽"]},
+    )
+    assert sycm.calls == [{
+        "product_name": "贝雷帽", "core_keywords": ["帽子", "女帽"],
+        "date_range": "30d", "max_wait_seconds": 120,
+    }]
+    assert [(f.query, f.status) for f in pool.source_failures] == [("秋冬帽", "query_limit_exceeded")]
+
+
+def _sycm_success(**updates):
+    return SycmQueryResult.model_validate({
+        "query_keyword": "贝雷帽", "success": True, "status": "ok", "complete": True,
+        "shop_id": "shop_a", "shop_identity": {"company_name": "测试店铺"},
+        "date_range": "30d", "data_date_range": "2026-09-19|2026-10-18",
+        "record_count": 1, "raw_count": 1, "page_count": 1,
+        "terms": [{"keyword": "贝雷帽女", "rank": 1, "score": .7345, "level": "P1",
+                   "metrics": {"search_index": 123.456, "click_rate": 0,
+                               "pay_conversion_rate": None, "product_index": 456.789,
+                               "supply_demand_index": 1.234, "monthly_promotion_price": None}}],
+        **updates,
+    })
+
+
+def test_sycm_partial_results_retain_full_evidence_through_standardization():
+    from auto_listing.agent.title_capability_graph import standardize_candidate_terms_node
+
+    success = _sycm_success()
+    failed = _sycm_success(query_keyword="帽子", success=False, status="need_login", complete=False,
+                           terms=[], next_action="refresh_shop_login", message="登录态失效")
+    pool = _collect_with(
+        sycm_collector=_SycmCollector(result=SycmBatchResult(
+            success=True, status="partial_ok", job_id="job_1", shop_id="shop_a",
+            query_count=2, finished_count=2, results=[success, failed], warnings=["有失败项"],
+        )),
+        suggest_outcomes={"贝雷帽": _suggest_result("贝雷帽")},
+    )
+    assert pool.sycm_job_id == "job_1" and pool.sycm_status == "partial_ok"
+    assert pool.sycm_warnings == ["有失败项"]
+    assert len(pool.sycm_keywords) == 1
+    failure = pool.source_failures[0]
+    assert (failure.query, failure.status, failure.job_id, failure.shop_id, failure.next_action) == (
+        "帽子", "need_login", "job_1", "shop_a", "refresh_shop_login",
+    )
+    result = standardize_candidate_terms_node({"keyword_pool": pool, "product_name": "贝雷帽"})
+    assert result["error"] is None
+    candidate = next(c for c in result["standardized_result"]["candidate_terms"] if c["term_text"] == "贝雷帽女")
+    evidence = candidate["source_detail"]["sycm"]["records"][0]
+    assert evidence["metrics"] == success.terms[0].metrics.model_dump()
+    assert evidence["sycm_score"] == .7345
+    assert evidence["data_date_range"] == "2026-09-19|2026-10-18"
+    assert evidence["date_range"] == "30d" and evidence["shop_id"] == "shop_a"
+    assert evidence["complete"] is True and evidence["job_id"] == "job_1"
+
+
+def test_sycm_incomplete_result_never_enters_normal_keyword_pool():
+    pool = _collect_with(
+        sycm_collector=_SycmCollector(result=SycmBatchResult(
+            status="partial_ok", query_count=1, finished_count=1,
+            results=[_sycm_success(complete=False)],
+        )),
+        suggest_outcomes={"贝雷帽": _suggest_result("贝雷帽")},
+    )
+    assert pool.sycm_keywords == []
+    assert pool.source_failures[0].status == "incomplete_data"
+
+
+def test_waiting_sycm_does_not_block_event_loop():
+    started = threading.Event()
+    release = threading.Event()
+
+    class WaitingSycm:
+        def query_batch_async(self, **kwargs):
+            started.set()
+            assert release.wait(2), "事件循环必须能在 SYCM 等待期间继续运行"
+
+    async def run():
+        collector = KeywordSourceCollector(
+            image_search_collector=_ImageCollector(), sycm_collector=WaitingSycm(),
+            suggest_collector=_SuggestCollector({"贝雷帽": _suggest_result("贝雷帽")}),
+        )
+        task = asyncio.create_task(collector.collect_all_sources(
+            product_name="贝雷帽", competitor_parse_result=_peer_parse_result(),
+        ))
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+        finally:
+            release.set()
+        pool = await task
+        assert not pool.source_failures
+
+    asyncio.run(run())
 
 
 def test_keyword_flow_logic():

@@ -603,12 +603,13 @@ def list_events(
     session_id: str,
     request: Request,
     limit: int = 200,
+    after_event_id: int = 0,
 ) -> list[AgentEvent]:
     """执行 list_events 对应的处理逻辑。"""
     repository = get_session_repository(request)
     _load_session(repository, session_id)
     try:
-        return repository.list_events(session_id, limit=limit)
+        return repository.list_events(session_id, limit=limit, after_event_id=after_event_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

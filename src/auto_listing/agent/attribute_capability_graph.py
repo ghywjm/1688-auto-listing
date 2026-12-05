@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass
 from typing import Any, TypedDict
 
@@ -71,6 +72,8 @@ class AttributeGraphState(TypedDict, total=False):
     result: AttributeCapabilityResult
     error: str | None
     failed_node: str
+    node_failures: dict[str, str]
+    peer_started_at: float
 
 
 def _required(value, message):
@@ -85,7 +88,8 @@ def prepare_input_node(state):
             raise ValueError(f"属性输入缺少 {name}")
     if not state.get("image_urls"):
         raise ValueError("属性输入缺少与标题共用的主图")
-    return {"product_name": state["product_name"].strip(), "category_name": state["category_name"].strip(), "error": None}
+    return {"product_name": state["product_name"].strip(), "category_name": state["category_name"].strip(), "error": None,
+            "peer_started_at": state.get("peer_started_at", time.time())}
 
 
 def submit_peer_data_node(state, deps):
@@ -120,6 +124,10 @@ def submit_peer_data_node(state, deps):
 
 
 async def poll_peer_data_node(state, deps):
+    if state.get("peer_started_at") is None:
+        raise TimeoutError("同行属性旧断点缺少等待起点，请人工补全")
+    if time.time() - state["peer_started_at"] > deps.poll_timeout_seconds:
+        raise TimeoutError("同行属性等待已超时，保留已有资料并转人工补全")
     collector = _required(deps.peer_collector, "同行属性异步服务未配置")
     snapshot = await asyncio.to_thread(collector.poll, state["peer_task_id"])
     status = snapshot["status"]
@@ -233,7 +241,7 @@ def evaluate_peer_relevance_node(state, deps):
 
 def fill_attributes_node(state, deps):
     resolver = AttributeFormResolver(state["fixed_config"])
-    candidates = [PeerAttributeCandidate.model_validate(c) for c in state["filtered_candidates"]]
+    candidates = [PeerAttributeCandidate.model_validate(c) for c in state.get("filtered_candidates", [])]
     # 模型只筛选真实同行值；Schema、固定配置和聚水潭在此节点裁决。
     form = resolver.resolve(state["current_schema"], state["category_id"], state["selected_category"]["scene"],
                             JushuitanProductFacts.model_validate(state["jushuitan_facts"]), candidates)
@@ -245,13 +253,14 @@ def dynamic_schema_node(state, deps):
                                     max_iterations=state.get("max_schema_iterations", 5))
     resolved = engine.resolve(state["current_schema"], state["category_id"], state["selected_category"]["scene"],
         state["selected_category"]["name"], JushuitanProductFacts.model_validate(state["jushuitan_facts"]),
-        [PeerAttributeCandidate.model_validate(c) for c in state["filtered_candidates"]], customization=state["customization"],
+        [PeerAttributeCandidate.model_validate(c) for c in state.get("filtered_candidates", [])], customization=state["customization"],
         initial_form=state["attributes_form"], on_round=deps.on_schema_round)
     return {"dynamic_resolution": resolved}
 
 
 def finalize_node(state):
-    error = state.get("error")
+    failures = state.get("node_failures", {})
+    error = state.get("error") or ("；".join(f"{k}: {v}" for k, v in failures.items()) if failures else None)
     dynamic = state.get("dynamic_resolution") or {}
     converged = dynamic.get("is_converged", False) and not error
     output = AttributeWorkflowOutputV2.model_validate(dynamic["output"]) if dynamic.get("output") else None
@@ -265,6 +274,9 @@ def finalize_node(state):
         schema_iterations=len(dynamic.get("rounds", [])), peer_iterations=1 if state.get("peer_task_id") else 0,
         final_schema_stable=bool(converged), schema_hash=dynamic.get("schema_hash"), failure_reason=reason,
         output=output, unresolved_fields=dynamic.get("unresolved_fields", []),
+        partial_artifacts={key: state[key] for key in ("category_id", "category_name", "category_candidates", "schema_bundle", "selected_category", "current_schema", "normalized_schema",
+            "jushuitan_facts", "peer_evidence", "filtered_candidates", "attributes_form", "customization") if key in state},
+        node_failures=failures,
         stop_reason=state.get("failed_node") or ("CONVERGED" if converged else "SCHEMA_INCOMPLETE"))}
 
 
@@ -273,31 +285,43 @@ def create_attribute_capability_graph(dependencies=None):
     graph = StateGraph(AttributeGraphState)
     nodes = [
         ("prepare_input", lambda s: prepare_input_node(s)),
-        ("submit_peer_data", lambda s: submit_peer_data_node(s, deps)),
-        ("poll_peer_data", lambda s: poll_peer_data_node(s, deps)),
-        ("wait_peer_data", wait_peer_data_node),
-        ("clean_peer_data", lambda s: clean_peer_data_node(s, deps)),
         ("search_category", lambda s: search_category_node(s, deps)),
         ("query_jushuitan", lambda s: query_jushuitan_node(s, deps)),
         ("resolve_category", lambda s: resolve_category_node(s, deps)),
         ("query_schema", lambda s: query_schema_node(s, deps)),
         ("split_schema", lambda s: split_schema_node(s)),
         ("query_customization", lambda s: query_customization_node(s, deps)),
+        ("submit_peer_data", lambda s: submit_peer_data_node(s, deps)),
+        ("poll_peer_data", lambda s: poll_peer_data_node(s, deps)),
+        ("wait_peer_data", wait_peer_data_node),
+        ("clean_peer_data", lambda s: clean_peer_data_node(s, deps)),
         ("fixed_config", lambda s: fixed_config_node(s, deps)),
         ("evaluate_peer_relevance", lambda s: evaluate_peer_relevance_node(s, deps)),
         ("fill_attributes", lambda s: fill_attributes_node(s, deps)),
         ("dynamic_schema", lambda s: dynamic_schema_node(s, deps)),
     ]
+    prerequisites = {
+        "submit_peer_data": ("image_urls", "category_name"), "poll_peer_data": ("peer_task_id",),
+        "clean_peer_data": ("peer_raw",), "resolve_category": ("category_candidates",),
+        "query_schema": ("category_id",), "split_schema": ("schema_bundle",),
+        "query_customization": ("current_schema",), "evaluate_peer_relevance": ("peer_evidence", "image_urls"),
+        "fill_attributes": ("current_schema", "selected_category", "jushuitan_facts", "fixed_config"),
+        "dynamic_schema": ("attributes_form", "jushuitan_facts", "customization"),
+    }
     def guarded(name, fn):
         async def run(state):
             try:
+                missing = [key for key in prerequisites.get(name, ()) if not state.get(key)]
+                if missing:
+                    raise ValueError("等待人工补全依赖：" + "、".join(missing))
                 if name in {"poll_peer_data", "wait_peer_data"}:
                     return await fn(state)
-                return await asyncio.to_thread(fn, state)
+                return await asyncio.wait_for(asyncio.to_thread(fn, state), timeout=deps.poll_timeout_seconds)
             except GraphInterrupt:
                 raise
             except Exception as exc:
-                return {"error": str(exc), "failed_node": name}
+                return {"node_failures": {**state.get("node_failures", {}), name: str(exc) or "节点执行超时"},
+                        "failed_node": state.get("failed_node") or name}
         return run
     for name, fn in nodes:
         graph.add_node(name, guarded(name, fn))
@@ -307,11 +331,10 @@ def create_attribute_capability_graph(dependencies=None):
         next_name = nodes[index + 1][0] if index + 1 < len(nodes) else "finalize"
         if name == "poll_peer_data":
             graph.add_conditional_edges(name,
-                lambda s: "stop" if s.get("error") else "done" if s.get("peer_raw") else "wait",
-                {"stop": "finalize", "done": "clean_peer_data", "wait": "wait_peer_data"})
+                lambda s: "done" if s.get("peer_raw") or "poll_peer_data" in s.get("node_failures", {}) else "wait",
+                {"done": "clean_peer_data", "wait": "wait_peer_data"})
         else:
-            graph.add_conditional_edges(name, lambda s: "stop" if s.get("error") else "continue",
-                {"stop": "finalize", "continue": "poll_peer_data" if name == "wait_peer_data" else next_name})
+            graph.add_edge(name, "poll_peer_data" if name == "wait_peer_data" else next_name)
     graph.add_edge("finalize", END)
     return graph
 
@@ -388,5 +411,8 @@ async def run_attribute_capability(session: AgentSession, product_name=None, cat
         return AttributeCapabilityResult(execution_status=ExecutionStatus.WAITING_USER if kind == "WAITING_FOR_HUMAN" else ExecutionStatus.WAITING_EXTERNAL, business_status=BusinessStatus.NOT_APPLICABLE,
             publishable=False, peer_task_id=str(waiting[0].value.get("task_id") or final.get("peer_task_id") or ""),
             failure_reason="同行任务等待人工操作" if kind == "WAITING_FOR_HUMAN" else "同行任务等待外部完成",
-            stop_reason=str(kind))
+            stop_reason=str(kind),
+            partial_artifacts={key: final[key] for key in ("schema_bundle", "selected_category", "current_schema", "normalized_schema",
+                "jushuitan_facts", "peer_evidence", "attributes_form", "customization") if key in final},
+            node_failures=final.get("node_failures", {}))
     return AttributeCapabilityResult.model_validate(final["result"])

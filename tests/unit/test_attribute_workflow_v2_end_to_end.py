@@ -41,7 +41,13 @@ class EndToEnd1688Gateway:
 
     def get_schema(self, category_id: int, scene: str) -> dict[str, object]:
         """返回与真实属性夹具一致的完整 Schema。"""
-        return _raw_schema()
+        schema = _raw_schema()
+        schema["data"]["freight"]["type"] = "cbu_freight"
+        schema["data"]["freight"]["fields"]["uiType"] = "cbu_freight"
+        schema["data"]["freight"]["fields"]["dataSource"] = [
+            {"value": 11864709, "text": "义乌小件模板"}
+        ]
+        return schema
 
     def get_sub_schema(
         self,

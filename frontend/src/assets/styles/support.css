@@ -1,0 +1,50 @@
+.marketplace-support {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.marketplace-support a,
+.marketplace-support button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 8px 10px;
+  font-size: 11px;
+  color: #63765d;
+  border-radius: 3px;
+}
+.marketplace-support a:hover,
+.marketplace-support button:hover {
+  background: #edf3e7;
+  color: #294f2b;
+}
+.marketplace-contact-dialog {
+  background: #fff;
+}
+@media (max-width: 760px) {
+  .studio-topbar .marketplace-support {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 35;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    border-top: 1px solid #d7e1cf;
+    padding-bottom: env(safe-area-inset-bottom);
+    background: #f8fbf5;
+    box-shadow: 0 -4px 18px #213e1d08;
+  }
+  .marketplace-support a,
+  .marketplace-support button {
+    font-size: 11px;
+    min-height: 55px;
+    border-left: 1px solid #e2e9dc;
+    border-radius: 0;
+  }
+  .marketplace-support > :first-child {
+    border-left: 0;
+  }
+}

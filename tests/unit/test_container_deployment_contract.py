@@ -27,6 +27,14 @@ def test_nginx_injects_server_side_key_and_supports_spa_and_large_uploads() -> N
     assert "proxy_pass http://backend:4060" in NGINX
 
 
+def test_nginx_allows_only_same_origin_workspace_frames() -> None:
+    """保留现有同源嵌入策略，页面组件迁移不放宽生产响应头。"""
+    assert 'X-Frame-Options "SAMEORIGIN"' in NGINX
+    assert "frame-ancestors 'self'" in NGINX
+    assert 'X-Frame-Options "DENY"' not in NGINX
+    assert "frame-ancestors 'none'" not in NGINX
+
+
 def test_state_directories_are_mounted_and_secrets_are_not_built() -> None:
     """验证持久化目录已挂载且秘密数据不会进入构建上下文。"""
     assert "./data/output:/app/output" in COMPOSE

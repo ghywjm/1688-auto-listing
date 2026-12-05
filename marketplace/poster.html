@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI 商品发布指挥台 / 1688 服务详情</title>
+    <style>
+      :root {
+        --poster-width: 920px;
+        --market-green: #04785c;
+        --market-green-dark: #056b55;
+        --market-green-deep: #03493c;
+        --market-green-soft: #e6f6ef;
+        --market-yellow: #ffe44d;
+        --market-yellow-soft: #fff8c7;
+        --ink: #182421;
+        --muted: #5c6d67;
+        --paper: #ffffff;
+        --paper-soft: #f5faf7;
+        --line: #d7e6df;
+        --orange: #ff5a2f;
+        --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+
+      * { box-sizing: border-box; }
+      html, body { margin: 0; background: #dfe6e2; }
+      body { width: var(--poster-width); color: var(--ink); font-family: var(--sans); }
+      img { display: block; max-width: 100%; }
+      .poster-panel { position: relative; width: var(--poster-width); overflow: hidden; background: var(--paper); }
+      .poster-inner { position: relative; z-index: 2; height: 100%; padding: 62px 64px; }
+      .green-band { color: #fff; background: var(--market-green); }
+      .soft-band { background: var(--paper-soft); }
+      .deep-band { color: #fff; background: var(--market-green-deep); }
+
+      .brand { display: flex; align-items: center; gap: 12px; }
+      .brand-mark { display: grid; width: 42px; height: 42px; place-items: center; border-radius: 5px; color: var(--market-green-deep); background: var(--market-yellow); font-size: 13px; font-weight: 900; }
+      .brand strong { display: block; font-size: 16px; }
+      .brand small { display: block; margin-top: 2px; color: rgba(255,255,255,.86); font-size: 12px; }
+      .section-title { margin: 0; font-size: 42px; line-height: 1.18; letter-spacing: 0; }
+      .section-title em { color: var(--market-green); font-style: normal; }
+      .green-band .section-title em, .deep-band .section-title em { color: var(--market-yellow); }
+      .section-copy { max-width: 690px; margin: 16px 0 0; color: var(--muted); font-size: 17px; line-height: 1.75; }
+      .green-band .section-copy, .deep-band .section-copy { color: rgba(255,255,255,.82); }
+      .marker { display: inline-block; padding: 2px 7px 4px; color: var(--market-green-deep); background: var(--market-yellow); font-weight: 850; line-height: 1.1; }
+
+      .screen-frame { position: relative; overflow: hidden; border-radius: 6px; background: #fff; box-shadow: 0 24px 50px rgba(0, 0, 0, .16); }
+      .screen-frame img { width: 100%; }
+      .full-screen { aspect-ratio: 16 / 10; height: auto; }
+      .full-screen > img { width: 100%; height: 100%; object-fit: contain; transform: none; }
+      .screen-toolbar { height: 16px; background: var(--market-green-deep); }
+
+      #poster-01 { height: 1000px; }
+      #poster-01::before { content: ""; position: absolute; inset: auto -140px -240px auto; width: 520px; height: 520px; border: 74px solid rgba(255, 228, 77, .2); border-radius: 50%; }
+      .hero-title { max-width: 790px; margin: 62px 0 0; color: #fff; font-size: 62px; line-height: 1.08; }
+      .hero-title span { color: var(--market-yellow); }
+      .hero-copy { max-width: 610px; margin: 22px 0 34px; color: rgba(255,255,255,.86); font-size: 20px; line-height: 1.7; }
+      .hero-window { width: 790px; aspect-ratio: 16 / 10; height: auto; margin-top: 34px; }
+      .hero-window img { width: 100%; height: 100%; object-fit: contain; }
+      .hero-chip { position: absolute; right: 84px; top: 405px; padding: 16px 20px; color: var(--market-green-deep); background: var(--market-yellow); font-size: 15px; font-weight: 850; box-shadow: 0 12px 24px rgba(0,0,0,.18); }
+
+      #poster-02 { height: 760px; }
+      .pain-grid { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 52px; border-top: 1px solid var(--line); }
+      .pain-item { min-height: 245px; padding: 34px 24px 28px 0; border-bottom: 1px solid var(--line); }
+      .pain-item + .pain-item { padding-left: 28px; border-left: 1px solid var(--line); }
+      .pain-symbol { display: block; color: var(--market-green); font-size: 46px; font-weight: 900; line-height: 1; }
+      .pain-item h3 { margin: 26px 0 12px; font-size: 24px; }
+      .pain-item p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.8; }
+      .pain-answer { display: flex; align-items: center; justify-content: space-between; gap: 30px; margin-top: 38px; padding: 24px 28px; color: #fff; background: var(--market-green); }
+      .pain-answer strong { max-width: 560px; font-size: 21px; line-height: 1.45; }
+      .pain-answer span { flex: none; padding: 8px 12px; color: var(--market-green-deep); background: var(--market-yellow); font-size: 12px; font-weight: 800; }
+
+      #poster-03 { height: 820px; }
+      .workflow { margin-top: 48px; }
+      .workflow-row { display: grid; grid-template-columns: 108px 1fr 180px; gap: 24px; align-items: center; min-height: 92px; padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,.22); }
+      .workflow-row:first-child { border-top: 1px solid rgba(255,255,255,.22); }
+      .workflow-index { color: var(--market-yellow); font-size: 36px; font-weight: 900; }
+      .workflow-row strong { font-size: 22px; }
+      .workflow-row p { margin: 7px 0 0; color: rgba(255,255,255,.72); font-size: 13px; line-height: 1.6; }
+      .workflow-row b { justify-self: end; color: var(--market-yellow); font-size: 12px; }
+
+      #poster-04 { height: 940px; }
+      .feature-screen { margin-top: 38px; }
+      .caption-strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 26px; margin-top: 28px; }
+      .caption-strip strong { display: block; color: var(--market-green); font-size: 17px; }
+      .caption-strip p { margin: 8px 0 0; color: var(--muted); font-size: 12px; line-height: 1.65; }
+
+      #poster-05 { height: 900px; }
+      .material-layout { display: grid; grid-template-columns: 500px 1fr; gap: 32px; margin-top: 42px; }
+      .material-shot { width: 500px; }
+      .material-copy { padding-top: 12px; }
+      .material-copy h3 { margin: 0 0 12px; font-size: 28px; }
+      .material-copy p { margin: 0 0 28px; color: var(--muted); font-size: 14px; line-height: 1.75; }
+      .material-list { display: grid; border-top: 1px solid var(--line); }
+      .material-list div { display: flex; justify-content: space-between; gap: 16px; padding: 15px 0; border-bottom: 1px solid var(--line); }
+      .material-list strong { font-size: 14px; }
+      .material-list span { color: var(--market-green); font-size: 12px; font-weight: 750; }
+
+      #poster-06 { height: 950px; }
+      .ability-screen { margin-top: 38px; }
+      .ability-note { display: flex; gap: 28px; margin-top: 30px; }
+      .ability-note p { flex: 1; margin: 0; padding-top: 16px; border-top: 1px solid var(--market-yellow); color: rgba(255,255,255,.86); font-size: 13px; line-height: 1.65; }
+
+      #poster-07 { height: 930px; }
+      .status-layout { position: relative; margin-top: 40px; }
+      .status-screen { width: 790px; overflow: visible; }
+      .status-points { display: flex; gap: 42px; margin-top: 78px; }
+      .status-points div { flex: 1; }
+      .status-points strong { display: block; color: var(--market-green); font-size: 18px; }
+      .status-points p { margin: 8px 0 0; color: var(--muted); font-size: 13px; line-height: 1.65; }
+
+      #poster-08 { height: 900px; }
+      .recovery-grid { display: grid; grid-template-columns: 1fr 310px; gap: 34px; align-items: start; margin-top: 42px; }
+      .recovery-shot { aspect-ratio: 16 / 10; height: auto; }
+      .recovery-shot img { width: 100%; height: 100%; object-fit: contain; }
+      .recovery-steps { display: grid; gap: 0; border-top: 1px solid rgba(255,255,255,.26); }
+      .recovery-step { padding: 24px 0; border-bottom: 1px solid rgba(255,255,255,.26); }
+      .recovery-step b { color: var(--market-yellow); font-size: 12px; }
+      .recovery-step strong { display: block; margin-top: 8px; font-size: 20px; }
+      .recovery-step p { margin: 8px 0 0; color: rgba(255,255,255,.72); font-size: 12px; line-height: 1.65; }
+      .recovery-note { margin-top: 34px; padding: 21px 24px; color: var(--market-green-deep); background: var(--market-yellow); font-size: 14px; font-weight: 750; line-height: 1.6; }
+
+      #poster-09 { height: 920px; }
+      .operation-shot { margin-top: 40px; }
+      .operation-points { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; margin-top: 32px; }
+      .operation-points div { padding-top: 18px; border-top: 1px solid var(--market-green); }
+      .operation-points strong { font-size: 18px; }
+      .operation-points p { margin: 8px 0 0; color: var(--muted); font-size: 13px; line-height: 1.65; }
+
+      #poster-10 { height: 840px; }
+      .policy-table { margin-top: 46px; border-top: 1px solid rgba(255,255,255,.25); }
+      .policy-row { display: grid; grid-template-columns: 190px 1fr 150px; gap: 24px; align-items: center; min-height: 142px; padding: 12px 0; border-bottom: 1px solid rgba(255,255,255,.25); }
+      .policy-row strong { color: var(--market-yellow); font-size: 24px; }
+      .policy-row p { margin: 0; color: rgba(255,255,255,.8); font-size: 14px; line-height: 1.7; }
+      .policy-row b { justify-self: end; padding: 9px 12px; border: 1px solid rgba(255,255,255,.4); font-size: 12px; }
+      .policy-truth { margin-top: 34px; font-size: 13px; line-height: 1.7; }
+
+      #poster-11 { height: 920px; }
+      .help-layout { display: grid; grid-template-columns: 520px 1fr; gap: 30px; margin-top: 42px; }
+      .help-shot { height: 510px; }
+      .help-shot img { width: 815px; max-width: none; transform: translate(-32px, 0); }
+      .help-chapters { border-top: 1px solid var(--line); }
+      .help-chapters div { padding: 18px 0; border-bottom: 1px solid var(--line); }
+      .help-chapters strong { display: block; color: var(--market-green); font-size: 15px; }
+      .help-chapters span { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+      .help-footer { display: flex; gap: 30px; margin-top: 34px; }
+      .help-footer p { flex: 1; margin: 0; padding-top: 16px; border-top: 1px solid var(--market-green); color: var(--muted); font-size: 13px; line-height: 1.65; }
+
+      #poster-12 { height: 860px; }
+      #poster-12::before { content: ""; position: absolute; width: 430px; height: 430px; right: -190px; bottom: -170px; border: 64px solid rgba(255,228,77,.18); border-radius: 50%; }
+      .support-layout { display: grid; grid-template-columns: 1fr 380px; gap: 46px; align-items: center; margin-top: 60px; }
+      .support-copy h2 { margin: 0; color: #fff; font-size: 52px; line-height: 1.12; }
+      .support-copy h2 span { color: var(--market-yellow); }
+      .support-copy p { margin: 22px 0 0; color: rgba(255,255,255,.78); font-size: 16px; line-height: 1.75; }
+      .support-card { height: 360px; overflow: hidden; border: 1px solid rgba(255,255,255,.35); background: #fff; box-shadow: 0 26px 56px rgba(0,0,0,.22); }
+      .support-card img { width: 580px; max-width: none; transform: translate(-100px, 0); }
+      .contact-block { margin-top: 38px; padding: 28px 30px; color: var(--market-green-deep); background: var(--market-yellow); }
+      .contact-block span { display: block; font-size: 13px; font-weight: 750; }
+      .contact-block strong { display: block; margin: 8px 0 20px; font-size: 34px; line-height: 1; }
+      .contact-block b { font-size: 17px; }
+      .support-links { display: grid; margin-top: 30px; border-top: 1px solid rgba(255,255,255,.3); }
+      .support-links div { display: flex; justify-content: space-between; gap: 20px; padding: 15px 0; border-bottom: 1px solid rgba(255,255,255,.3); }
+      .support-links strong { font-size: 14px; }
+      .support-links span { color: rgba(255,255,255,.7); font-size: 12px; }
+      .support-truth { margin-top: 28px; color: rgba(255,255,255,.76); font-size: 12px; line-height: 1.6; }
+    </style>
+  </head>
+  <body>
+    <section class="poster-panel green-band" id="poster-01">
+      <div class="poster-inner">
+        <div class="brand"><span class="brand-mark">LC</span><span><strong>LISTING COMMAND</strong><small>AI 商品发布指挥台</small></span></div>
+        <h1 class="hero-title">商品发布不再来回切换<br><span>一条工作流看清全过程</span></h1>
+        <p class="hero-copy">把商品素材、标题、属性、图片处理与发布策略放在同一个可追踪流程中，适用于 1688 商品发布前的准备与执行。</p>
+        <div class="screen-frame hero-window"><img src="assets/workbench-page.png" alt="AI 商品发布指挥台真实执行工作台"></div>
+        <div class="hero-chip">真实界面 · 真实流程 · 状态可追踪</div>
+      </div>
+    </section>
+
+    <section class="poster-panel" id="poster-02">
+      <div class="poster-inner">
+        <h2 class="section-title">商品发布为什么总是<em>难推进</em>？</h2>
+        <p class="section-copy">素材、属性和发布要求分散在不同环节时，最难的不是“点发布”，而是确认每一步是否已经准备好。</p>
+        <div class="pain-grid">
+          <div class="pain-item"><span class="pain-symbol">01</span><h3>资料分散</h3><p>商品名称、类目、SKU 颜色和图片素材需要反复核对，缺一项就会影响后续处理。</p></div>
+          <div class="pain-item"><span class="pain-symbol">02</span><h3>进度不透明</h3><p>标题、属性、图片分别执行，等待、失败或需要人工处理时容易失去当前上下文。</p></div>
+          <div class="pain-item"><span class="pain-symbol">03</span><h3>发布有风险</h3><p>不同商品需要不同推进策略，首次使用、集中备稿和规则稳定任务不能用同一种方式处理。</p></div>
+        </div>
+        <div class="pain-answer"><strong>AI 商品发布指挥台把输入、执行、草稿与发布处理连接起来。</strong><span>每一步都有状态</span></div>
+      </div>
+    </section>
+
+    <section class="poster-panel green-band" id="poster-03">
+      <div class="poster-inner">
+        <h2 class="section-title">从准备资料到按策略推进<br><em>一条链路贯穿</em></h2>
+        <p class="section-copy">系统保留每个阶段的真实状态。外部能力等待、失败或需要人工处理时，不把未完成显示成成功。</p>
+        <div class="workflow">
+          <div class="workflow-row"><span class="workflow-index">01</span><div><strong>准备商品资料</strong><p>名称、类目、SKU 颜色与图片素材集中输入</p></div><b>输入完整度</b></div>
+          <div class="workflow-row"><span class="workflow-index">02</span><div><strong>创建发布任务</strong><p>确认本次发布策略，保存同一任务上下文</p></div><b>策略已记录</b></div>
+          <div class="workflow-row"><span class="workflow-index">03</span><div><strong>三路能力执行</strong><p>标题、属性与图片分别运行并记录结果</p></div><b>状态可见</b></div>
+          <div class="workflow-row"><span class="workflow-index">04</span><div><strong>草稿组装与核验</strong><p>汇合三路结果，检查发布所需字段</p></div><b>缺口可查</b></div>
+          <div class="workflow-row"><span class="workflow-index">05</span><div><strong>按策略继续</strong><p>发布前确认、仅生成草稿或自动发布</p></div><b>按选择推进</b></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="poster-panel" id="poster-04">
+      <div class="poster-inner">
+        <h2 class="section-title">先把商品事实<em>一次准备完整</em></h2>
+        <p class="section-copy">在创建页集中填写商品名称、目标类目、SKU 颜色和素材。输入区与协作区并列，补充要求时不需要离开当前任务。</p>
+        <div class="screen-frame full-screen feature-screen"><img src="assets/create-page.png" alt="创建任务页面真实截图"></div>
+        <div class="caption-strip"><div><strong>事实集中</strong><p>先确认商品名称、类目和颜色，再进入后续能力。</p></div><div><strong>素材可见</strong><p>主图和其他素材槽位在同一页面核对。</p></div><div><strong>上下文保留</strong><p>页面刷新后仍能继续当前 Session 的输入。</p></div></div>
+      </div>
+    </section>
+
+    <section class="poster-panel soft-band" id="poster-05">
+      <div class="poster-inner">
+        <h2 class="section-title">图片素材按用途<em>分槽准备</em></h2>
+        <p class="section-copy">主图、SKU 图、详情图、模板图和视频入口分开展示，必填与可选状态直接标明，便于提交前检查。</p>
+        <div class="material-layout"><div class="screen-frame full-screen material-shot"><img src="assets/create-page.png" alt="创建页素材清单真实截图"></div><div class="material-copy"><h3>提交前就能看清</h3><p>每一种素材都有独立槽位和当前数量，避免把不同用途的文件混在一起。</p><div class="material-list"><div><strong>主图</strong><span>必填</span></div><div><strong>SKU 图片</strong><span>必填</span></div><div><strong>详情图</strong><span>可选</span></div><div><strong>模板图</strong><span>可选</span></div><div><strong>主图 / 介绍视频</strong><span>可选</span></div></div></div></div>
+      </div>
+    </section>
+
+    <section class="poster-panel deep-band" id="poster-06">
+      <div class="poster-inner">
+        <h2 class="section-title">标题、属性、图片<br><em>三路能力分别执行</em></h2>
+        <p class="section-copy">每一路都有独立节点和状态，再在草稿组装处汇合。某一路等待或异常时，其余已完成结果仍然保留。</p>
+        <div class="screen-frame full-screen ability-screen"><img src="assets/workbench-page.png" alt="执行工作台真实截图"></div>
+        <div class="ability-note"><p><strong>分别执行</strong><br>三路能力各自显示运行、等待、完成或失败状态。</p><p><strong>统一汇合</strong><br>结果齐备后进入草稿组装与发布前核验。</p><p><strong>保留事实</strong><br>页面不把等待或失败包装成已经完成。</p></div>
+      </div>
+    </section>
+
+    <section class="poster-panel" id="poster-07">
+      <div class="poster-inner">
+        <h2 class="section-title">运行到哪一步，<em>页面直接告诉你</em></h2>
+        <p class="section-copy">当前节点、执行状态、上游输入和下一节点集中显示；右侧详情区保留最近的运行事实，便于判断下一步。</p>
+        <div class="status-layout"><div class="screen-frame full-screen status-screen"><img src="assets/workbench-page.png" alt="执行状态详情真实截图"></div></div>
+        <div class="status-points"><div><strong>节点状态</strong><p>运行、等待、完成、锁定等状态在流程图上直接呈现。</p></div><div><strong>当前详情</strong><p>查看当前节点、执行进度、上游输入和下一节点。</p></div><div><strong>事件依据</strong><p>刷新页面后从服务端重新读取当前任务事实。</p></div></div>
+      </div>
+    </section>
+
+    <section class="poster-panel green-band" id="poster-08">
+      <div class="poster-inner">
+        <h2 class="section-title">遇到中断，先看状态<br><em>再从断点继续</em></h2>
+        <p class="section-copy">可恢复节点保存 checkpoint 后，可从同一个 Session / Run 继续；已完成能力不需要重新执行。</p>
+        <div class="recovery-grid"><div class="screen-frame recovery-shot"><img src="assets/workbench-page.png" alt="断点恢复入口真实截图"></div><div class="recovery-steps"><div class="recovery-step"><b>第一步</b><strong>确认当前节点</strong><p>查看右侧详情与最近事件，先判断是等待、失败还是需要人工处理。</p></div><div class="recovery-step"><b>第二步</b><strong>读取 checkpoint</strong><p>页面显示已保存的断点信息和可继续的能力节点。</p></div><div class="recovery-step"><b>第三步</b><strong>从断点继续</strong><p>仅重试当前未完成部分，保留同一任务上下文。</p></div></div></div>
+        <div class="recovery-note">恢复功能取决于当前节点是否存在可用 checkpoint；没有恢复入口时请停止重复操作并联系客服。</div>
+      </div>
+    </section>
+
+    <section class="poster-panel" id="poster-09">
+      <div class="poster-inner">
+        <h2 class="section-title">运营配置提前维护<br><em>发布时直接使用</em></h2>
+        <p class="section-copy">物流模板和阶梯报价集中维护，并支持 Excel 导入导出，减少每次创建任务时重复填写。</p>
+        <div class="screen-frame full-screen operation-shot"><img src="assets/operations-page.png" alt="运营配置页面真实截图"></div>
+        <div class="operation-points"><div><strong>物流模板</strong><p>按款式编码选择发布时使用的 1688 运费模板。</p></div><div><strong>阶梯报价</strong><p>同一款式可按不同起批量配置多档单价，最终是否启用仍由属性结果决定。</p></div></div>
+      </div>
+    </section>
+
+    <section class="poster-panel deep-band" id="poster-10">
+      <div class="poster-inner">
+        <h2 class="section-title">三种发布策略<br><em>按任务目的选择</em></h2>
+        <p class="section-copy">创建任务时确认本次策略。首次使用、集中备稿与规则稳定任务，可以采用不同的推进方式。</p>
+        <div class="policy-table"><div class="policy-row"><strong>发布前确认</strong><p>草稿准备完成后停在确认环节，由操作人员核对草稿、素材和参数并明确同意。</p><b>重要商品 / 首次使用</b></div><div class="policy-row"><strong>仅生成草稿</strong><p>系统完成草稿组装后停止，不发起正式发布，便于线下检查或后续集中处理。</p><b>集中备稿</b></div><div class="policy-row"><strong>自动发布</strong><p>系统按任务创建时选择的策略继续推进；平台失败或状态未知时仍保留真实错误。</p><b>规则稳定任务</b></div></div>
+        <p class="policy-truth"><span class="marker">重要说明</span> 自动发布只代表按所选策略继续推进，实际结果仍受商品资料、接口状态和 1688 平台校验影响。</p>
+      </div>
+    </section>
+
+    <section class="poster-panel soft-band" id="poster-11">
+      <div class="poster-inner">
+        <h2 class="section-title">不是几句提示<br><em>而是完整图文教程</em></h2>
+        <p class="section-copy">应用内教程按真实页面分章说明操作位置、完成标志与异常处理，遇到问题时可以随时返回查看。</p>
+        <div class="help-layout"><div class="screen-frame help-shot"><img src="assets/help-page.png" alt="应用内使用教程真实截图"></div><div class="help-chapters"><div><strong>快速开始</strong><span>先理解从输入到发布的完整流程</span></div><div><strong>创建任务与素材</strong><span>逐项准备商品事实和图片</span></div><div><strong>执行与恢复</strong><span>识别节点状态与恢复入口</span></div><div><strong>运营配置与发布</strong><span>维护规则并选择发布策略</span></div><div><strong>客服与更多工具</strong><span>需要人工帮助时快速找到入口</span></div></div></div>
+        <div class="help-footer"><p><strong>桌面端</strong><br>入口位于页面右上角，当前页面即可打开教程和客服。</p><p><strong>移动端</strong><br>三个服务入口固定在底部，窄屏下仍能直接找到。</p></div>
+      </div>
+    </section>
+
+    <section class="poster-panel deep-band" id="poster-12">
+      <div class="poster-inner">
+        <div class="brand"><span class="brand-mark">LC</span><span><strong>LISTING COMMAND</strong><small>AI 商品发布指挥台</small></span></div>
+        <div class="support-layout"><div class="support-copy"><h2>有教程<br>也有<span>人工客服</span></h2><p>使用过程中遇到任务状态、素材准备或发布策略问题，可在客服时间内电话联系我们。</p><div class="contact-block"><span>客服电话</span><strong>18886004398</strong><span>客服时间</span><b>09:00-18:30</b></div><div class="support-links"><div><strong>使用教程</strong><span>应用内查看详细图文步骤</span></div><div><strong>联系客服</strong><span>查看电话与客服时间</span></div><div><strong>更多工具</strong><span>返回 1688 应用市场</span></div></div></div><div class="support-card"><img src="assets/contact-dialog.png" alt="联系客服弹窗真实截图"></div></div>
+        <p class="support-truth">本服务用于协助整理和推进商品发布流程，不承诺固定处理时长、平台审核结果或发布成功率。</p>
+      </div>
+    </section>
+  </body>
+</html>

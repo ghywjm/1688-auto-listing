@@ -85,6 +85,10 @@ class PayloadWorkflow:
         self.video_cache_scope = video_cache_scope
 
     def prepare(self, job_id: str) -> PublishPayload:
+        with self.artifact_store.task_lock(job_id):
+            return self.prepare_unlocked(job_id)
+
+    def prepare_unlocked(self, job_id: str) -> PublishPayload:
         """上传缺失图片、生成最终参数并在零错误时推进到可发布准备状态。"""
         draft = self.draft_reader.load(job_id)
         PricingSkuCompatibilityProtocol().validate(draft, require_skus=True)
@@ -118,8 +122,8 @@ class PayloadWorkflow:
                 )
                 local_root = self.artifact_store.root / job_id
             else:
-                local_images = workspace.localize(draft.images)
-                local_root = workspace.root
+                local_images = self._localize_recoverable(job_id, draft.images, workspace)
+                local_root = self.artifact_store.root / job_id
             plan = build_upload_plan(
                 job_id,
                 draft.images,
@@ -258,6 +262,38 @@ class PayloadWorkflow:
             raise
         finally:
             workspace_stack.close()
+
+    def _localize_recoverable(self, job_id, images, workspace):
+        """每张图片独立落盘，后续图片失败不丢弃已下载的成果。"""
+        from hashlib import sha256
+        from pathlib import Path
+        groups = {"image_urls_id": images.image_urls_id}
+        cache_path = "images/download_cache.json"
+        cache = self.artifact_store.read_json(job_id, cache_path) if self.artifact_store.exists(job_id, cache_path) else {}
+        for role in ("main_images", "detail_images", "sku_images"):
+            paths = []
+            for url in getattr(images, role):
+                local = Path(url)
+                if local.is_absolute():
+                    root = (self.artifact_store.root / job_id).resolve()
+                    if not local.resolve().is_relative_to(root) or not local.is_file():
+                        raise ValueError("人工图片必须来自当前任务的素材上传")
+                    relative = str(local.resolve().relative_to(root))
+                elif url in cache and self.artifact_store.exists(job_id, cache[url]):
+                    relative = cache[url]
+                else:
+                    localized = workspace.localize(DraftImages(main_images=[url]))
+                    source = workspace.root / localized.main_images[0]
+                    content = source.read_bytes()
+                    relative = f"images/recovered/{sha256(content).hexdigest()}{source.suffix}"
+                    self.artifact_store.write_bytes(job_id, relative, content)
+                    cache[url] = relative
+                    self.artifact_store.write_json(job_id, cache_path, cache)
+                paths.append(relative)
+            groups[role] = paths
+        result = DraftImages.model_validate(groups)
+        self.artifact_store.write_json(job_id, "images/local_groups.json", result.model_dump(mode="json"))
+        return result
 
     def _refresh_dynamic_schema(
         self,

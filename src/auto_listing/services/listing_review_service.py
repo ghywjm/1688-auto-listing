@@ -1,0 +1,833 @@
+"""保存部分成果与人工资料，并通过现有安全发布链路继续同一任务。"""
+
+from datetime import UTC, datetime
+from hashlib import sha256
+from copy import deepcopy
+import json
+
+from auto_listing.domain.draft import (
+    DraftAttribute,
+    DraftCategory,
+    DraftSaleProperty,
+    DraftSku,
+    DraftValidationIssue,
+    ProductDraft,
+)
+from auto_listing.domain.errors import (
+    AssetPendingError,
+    DraftNotFoundError,
+    DraftValidationError,
+    PublishPreconditionError,
+    RevisionConflictError,
+)
+from auto_listing.domain.listing_review import ListingReview, WorkingProduct
+from auto_listing.domain.task import TaskState
+from auto_listing.services.attribute_result_v2_assembler import build_preflight_data_body
+from auto_listing.services.draft_validation_service import validate_attribute_values
+from auto_listing.services.pricing_sku_compatibility import PricingSkuCompatibilityProtocol
+from auto_listing.services.schema_service import merge_sub_schema, parse_schema
+
+REVIEW_PATH = "listing_review.json"
+EDITABLE = frozenset(
+    {
+        "selected_title",
+        "attributes",
+        "sale_properties",
+        "skus",
+        "images",
+        "videos",
+        "intelligent_detail",
+        "logistics",
+        "trade",
+        "pricing",
+        "customization",
+    }
+)
+PROTECTED_STATES = {
+    TaskState.PUBLISHING,
+    TaskState.PUBLISHED,
+    TaskState.PUBLISH_UNKNOWN,
+    TaskState.WORKFLOW_STOPPED,
+}
+
+
+def review_needs_confirmation(value):
+    return bool(
+        value.get("manual_required")
+        or value.get("manual_fields")
+        or value.get("publish_policy") == "CONFIRM_BEFORE_PUBLISH"
+    )
+
+
+class ListingReviewService:
+    def __init__(
+        self,
+        tasks,
+        drafts,
+        artifacts,
+        category_service=None,
+        payload_workflow=None,
+        publish_workflow=None,
+        input_dir=None,
+    ):
+        self.tasks, self.drafts, self.artifacts = tasks, drafts, artifacts
+        self.category_service = category_service
+        self.payload_workflow, self.publish_workflow = payload_workflow, publish_workflow
+        self.input_dir = input_dir
+
+    def _load(self, task_id):
+        if self.artifacts.exists(task_id, REVIEW_PATH):
+            return ListingReview.model_validate(self.artifacts.read_json(task_id, REVIEW_PATH))
+        now = datetime.now(UTC)
+        return ListingReview(
+            task_id=task_id, product=WorkingProduct(job_id=task_id, created_at=now, updated_at=now)
+        )
+
+    def _write(self, review):
+        review.revision += 1
+        review.updated_at = datetime.now(UTC)
+        self.artifacts.write_json(review.task_id, REVIEW_PATH, review.model_dump(mode="json"))
+        return review
+
+    def _check(self, review, revision):
+        if review.revision != revision:
+            raise RevisionConflictError("商品资料已变化，请刷新后合并修改")
+        task = self.tasks.load(review.task_id)
+        if task.state in PROTECTED_STATES:
+            raise PublishPreconditionError(f"任务处于 {task.state.value}，不能修改或重新发布")
+        return task
+
+    def _invalidate(self, review):
+        review.assembled_revision = None
+        review.prepared_revision = None
+        review.payload_sha256 = None
+        review.product.confirmed = False
+        task = self.tasks.load(review.task_id)
+        if task.state not in PROTECTED_STATES and task.state is not TaskState.REVIEW_REQUIRED:
+            self.tasks.save(
+                task.model_copy(
+                    update={
+                        "state": TaskState.REVIEW_REQUIRED,
+                        "auto_publish": False,
+                        "active_payload_sha256": None,
+                    }
+                ),
+                task.revision,
+            )
+        elif task.auto_publish:
+            self.tasks.save(task.model_copy(update={"auto_publish": False}), task.revision)
+
+    def capture(self, state, *, force=False):
+        """自动结果只填未被人工编辑的区块，原始候选始终保留。"""
+        task_id = str(state.get("task_id") or "")
+        if not task_id:
+            return False
+        with self.artifacts.task_lock(task_id):
+            task = self.tasks.load(task_id)
+            if task.state in PROTECTED_STATES:
+                return False
+            review = self._load(task_id)
+            for key in ("category_intent", "category_id", "product_name", "sku_colors"):
+                if state.get(key):
+                    review.input_context[key] = state[key]
+            if force:
+                review.collection_complete = True
+            goal = state.get("goal")
+            if goal is not None:
+                review.publish_policy = str(
+                    goal.get("publish_policy", review.publish_policy)
+                    if isinstance(goal, dict)
+                    else goal.publish_policy
+                )
+            incoming = {}
+            if state.get("image_result") is None and self.artifacts.exists(
+                task_id, "images/groups.json"
+            ):
+                incoming["images"] = self.artifacts.read_json(task_id, "images/groups.json")
+            draft = state.get("draft")
+            if draft is None:
+                try:
+                    draft = self.drafts.load(task_id)
+                except DraftNotFoundError:
+                    pass
+            if draft is not None:
+                incoming.update(
+                    draft.model_dump(mode="json") if hasattr(draft, "model_dump") else draft
+                )
+            for branch, key in (
+                ("title", "title_result"),
+                ("attributes", "attribute_result"),
+                ("images", "image_result"),
+            ):
+                result = state.get(key)
+                if result is None:
+                    continue
+                raw = result.model_dump(mode="json") if hasattr(result, "model_dump") else result
+                if not isinstance(raw, dict):
+                    continue
+                review.candidates[branch] = raw
+                if (
+                    branch != "images"
+                    and not raw.get("publishable")
+                    and raw.get("execution_status") not in {"WAITING_EXTERNAL", "WAITING_USER"}
+                ):
+                    review.manual_required = True
+                    review.failures[branch] = raw.get("failure_reason") or "自动结果不完整"
+                if branch == "title":
+                    incoming["title_candidates"] = raw.get("all_candidates", [])
+                    if raw.get("selected_title"):
+                        incoming["selected_title"] = raw["selected_title"]
+                elif branch == "images":
+                    incoming["images"] = raw
+                else:
+                    try:
+                        self._collect_attributes(task_id, review, raw, incoming)
+                    except (DraftValidationError, ValueError) as exc:
+                        review.manual_required = True
+                        review.failures["attributes"] = str(exc)
+            if state.get("error"):
+                review.manual_required = True
+                review.failures["workflow"] = str(state["error"])
+            if force:
+                review.manual_required = True
+                for issue in state.get("draft_issues", []):
+                    review.failures.setdefault("assembly", str(issue))
+            before = review.product.model_dump(mode="json")
+            for field, value in incoming.items():
+                if (
+                    field in WorkingProduct.model_fields
+                    and field not in {"job_id", "revision", "created_at", "updated_at", "confirmed"}
+                    and field not in review.manual_fields
+                ):
+                    before[field] = value
+                    review.sources[field] = "automatic"
+            review.product = WorkingProduct.model_validate(before)
+            if (
+                state.get("image_result") is not None
+                and review.product.skus
+                and not set(review.manual_fields) & {"skus", "images", "sale_properties"}
+            ):
+                from auto_listing.domain.ai_workflows import ImageGroups
+                from auto_listing.services.attribute_result_v2_assembler import _bind_sku_images
+
+                try:
+                    groups = ImageGroups.model_validate(state["image_result"])
+                    review.product.skus, review.product.sale_properties = _bind_sku_images(
+                        review.product.skus, review.product.sale_properties, groups
+                    )
+                except (DraftValidationError, ValueError):
+                    pass
+            needs_review = review.manual_required or bool(review.manual_fields)
+            # 仅在汇合/最终失败时切换任务状态，分支仍运行时只落盘锁定要求。
+            if needs_review and force:
+                self._invalidate(review)
+            elif needs_review and task.auto_publish:
+                self.tasks.save(task.model_copy(update={"auto_publish": False}), task.revision)
+            if (
+                state.get("payload_ready")
+                and not needs_review
+                and self.artifacts.exists(task_id, "publish_manifest.json")
+            ):
+                manifest = self.artifacts.read_json(task_id, "publish_manifest.json")
+                review.payload_sha256 = manifest["payload_sha256"]
+                review.prepared_revision = review.revision + 1
+            self._write(review)
+            return needs_review
+
+    def remember_context(self, task_id, context, *, collection_complete=False):
+        """入参独立于生成结果保存；历史任务也能恢复已知类目。"""
+        with self.artifacts.task_lock(task_id):
+            review = self._load(task_id)
+            before = review.model_dump(mode="json")
+            for key in ("category_intent", "category_id", "product_name", "sku_colors"):
+                if context.get(key):
+                    review.input_context[key] = context[key]
+            if collection_complete:
+                review.collection_complete = True
+            if review.model_dump(mode="json") != before:
+                # 只增加输入上下文不改变商品或撤销已确认的准备版本。
+                review.updated_at = datetime.now(UTC)
+                self.artifacts.write_json(task_id, REVIEW_PATH, review.model_dump(mode="json"))
+            return review
+
+    def resolve_input_category(self, task_id, revision):
+        """直接从入参读取官方类目和 Schema，不调用标题、同行或模型。"""
+        with self.artifacts.task_lock(task_id):
+            review = self._load(task_id)
+            self._check(review, revision)
+            if self.category_service is None:
+                raise PublishPreconditionError("1688 类目服务未配置")
+            try:
+                category_id = (
+                    review.product.category.category_id
+                    if review.product.category
+                    else review.input_context.get("category_id")
+                )
+                if not category_id:
+                    name = str(review.input_context.get("category_intent") or "").strip()
+                    if not name:
+                        raise ValueError("缺少入参类目，请先选择发布类目")
+                    candidates = self.category_service.search(name.split(">")[-1].strip())
+                    review.category_resolution["candidates"] = [
+                        c.model_dump(mode="json") for c in candidates
+                    ]
+                    from auto_listing.agent.attribute_capability_graph import resolve_category_node
+
+                    category_id = resolve_category_node(
+                        {
+                            "category_name": name,
+                            "category_candidates": review.category_resolution["candidates"],
+                        },
+                        None,
+                    )["category_id"]
+                category, raw = self.category_service.get_schema_for_category(int(category_id))
+                schema = parse_schema(raw, category_id=category.category_id, scene=category.scene)
+                self._check(review, revision)
+                self._invalidate(review)
+                review.product.category = DraftCategory(
+                    **category.model_dump(), schema_hash=schema.schema_hash
+                )
+                self._sync_fields(review.product, schema)
+                self.artifacts.write_json(task_id, "review/schema.raw.json", raw)
+                review.category_resolution = {"status": "ready", "message": "官方类目表单已读取"}
+            except Exception as exc:
+                message = str(exc)
+                reason = (
+                    "1688 授权失效或未授权，暂时无法读取官方类目表单"
+                    if "401" in message or "Request need user authorized" in message
+                    else "1688 类目接口读取失败，已保留入参类目"
+                )
+                review.category_resolution.update(status="error", message=reason, detail=message)
+            review.issues = self._validate(review.product)
+            return self._write(review)
+
+    def _collect_attributes(self, task_id, review, raw, incoming):
+        partial = raw.get("partial_artifacts") or {}
+        if partial.get("category_id"):
+            review.input_context["category_id"] = partial["category_id"]
+        if partial.get("category_candidates"):
+            review.category_resolution["candidates"] = partial["category_candidates"]
+        bundle = partial.get("schema_bundle") or {}
+        schema_raw = partial.get("current_schema") or bundle.get("raw_schema")
+        category = partial.get("selected_category") or bundle.get("category")
+        if schema_raw and category and "category" not in review.manual_fields:
+            schema = parse_schema(
+                schema_raw, category_id=category["category_id"], scene=category["scene"]
+            )
+            incoming["category"] = {**category, "schema_hash": schema.schema_hash}
+            self.artifacts.write_json(task_id, "review/schema.raw.json", schema_raw)
+            working = WorkingProduct.model_validate(
+                {**review.product.model_dump(mode="json"), **incoming}
+            )
+            self._sync_fields(working, schema)
+            incoming["attributes"], incoming["sale_properties"] = (
+                working.attributes,
+                working.sale_properties,
+            )
+        output = raw.get("output")
+        if output:
+            from auto_listing.domain.attribute_workflows import AttributeWorkflowOutputV2
+            from auto_listing.services.attribute_result_v2_assembler import (
+                _build_sale_properties,
+                _build_sku,
+            )
+            from auto_listing.domain.draft import DraftPricing
+
+            result = AttributeWorkflowOutputV2.model_validate(output)
+            if not schema_raw:
+                for path in ("schema/preflight.raw.json", "schema.raw.json"):
+                    if self.artifacts.exists(task_id, path):
+                        schema_raw = self.artifacts.read_json(task_id, path)
+                        break
+            if not incoming.get("category") and review.product.category is None:
+                incoming["category"] = DraftCategory(
+                    category_id=result.category_id,
+                    name=result.category_name,
+                    scene=result.scene,
+                    schema_hash=result.workflow_schema_fingerprint,
+                )
+            if not schema_raw:
+                from auto_listing.domain.draft import DraftSaleValue
+
+                # 旧任务没有 Schema 快照时只回收已有事实；正式准备仍需获取官方规则。
+                incoming["attributes"] = {
+                    name: DraftAttribute(
+                        name=name,
+                        property_id=int(name.removeprefix("p-")),
+                        label=p.label,
+                        ui_type=p.ui_type,
+                        field_type="string",
+                        required=p.required,
+                        customizable=p.customizable,
+                        value=p.value,
+                        text=p.text,
+                    )
+                    for name, p in result.cat_prop.items()
+                }
+                incoming["sale_properties"] = {
+                    name: DraftSaleProperty(
+                        name=name,
+                        property_id=int(name.removeprefix("p-")),
+                        label=p.label,
+                        required=p.required,
+                        support_img=p.support_img,
+                        customizable=p.customizable,
+                        values=[DraftSaleValue(value=v.value, text=v.text) for v in p.values],
+                    )
+                    for name, p in result.sale_prop.items()
+                }
+                incoming["skus"] = [
+                    DraftSku(
+                        combination_key=s.sku_code,
+                        sale_values={a.name: a.value for a in s.sale_attributes},
+                        sku_code=s.sku_code,
+                        sku_id=s.sku_id,
+                        style_code=s.style_code,
+                        image_binding_key=s.image_binding_key,
+                        stock=s.stock,
+                        price=str(s.publish_price or s.reference_price)
+                        if s.publish_price or s.reference_price
+                        else None,
+                        **{
+                            k: getattr(s, k)
+                            for k in ("weight_g", "length_cm", "width_cm", "height_cm")
+                            if getattr(s, k)
+                        },
+                    )
+                    for s in result.sku_table
+                ]
+            if schema_raw:
+                schema = parse_schema(
+                    schema_raw, category_id=result.category_id, scene=result.scene
+                )
+                sales = _build_sale_properties(schema, result)
+                incoming["sale_properties"] = sales
+                skus = []
+                for sku in result.sku_table:
+                    try:
+                        skus.append(_build_sku(sku, sales, DraftPricing(), result))
+                    except DraftValidationError:
+                        sale_values = {}
+                        for attr in sku.sale_attributes:
+                            prop = sales.get(attr.name)
+                            if prop:
+                                value = next((v for v in prop.values if v.text == attr.text), None)
+                                if value:
+                                    sale_values[attr.name] = value.value
+                        skus.append(
+                            DraftSku(
+                                combination_key=sku.sku_code,
+                                sale_values=sale_values,
+                                sku_code=sku.sku_code,
+                                sku_id=sku.sku_id,
+                                stock=sku.stock,
+                                price=str(sku.reference_price) if sku.reference_price else None,
+                            )
+                        )
+                incoming["skus"] = skus
+            incoming.setdefault("trade", result.component_values)
+            incoming["customization"] = result.customization
+        elif partial.get("jushuitan_facts"):
+            facts = partial["jushuitan_facts"]
+            incoming["skus"] = [
+                DraftSku(
+                    combination_key=s["sku_code"],
+                    sale_values={},
+                    sku_code=s["sku_code"],
+                    sku_id=s["sku_id"],
+                    stock=s.get("stock"),
+                    price=str(s["sale_price"]) if s.get("sale_price") else None,
+                    **{
+                        k: s[k]
+                        for k in ("weight_g", "length_cm", "width_cm", "height_cm")
+                        if s.get(k)
+                    },
+                )
+                for s in facts.get("skus", [])
+            ]
+        attrs = deepcopy(incoming.get("attributes", review.product.attributes))
+        for name, value in (raw.get("selected_attributes") or {}).items():
+            if name in attrs:
+                field = attrs[name]
+                field.value = value
+                field.text = next(
+                    (o.text for o in field.options if str(o.value) == str(value)), str(value)
+                )
+        incoming["attributes"] = attrs
+
+    def get(self, task_id):
+        self.tasks.load(task_id)
+        with self.artifacts.task_lock(task_id):
+            if not self.artifacts.exists(task_id, REVIEW_PATH):
+                raise DraftNotFoundError("自动流程尚未交付工作资料")
+            review = self._load(task_id)
+            if not review.issues and review.prepared_revision is None:
+                review.issues = self._validate(review.product)
+            return review
+
+    def save(self, task_id, revision, changes):
+        if set(changes) - EDITABLE:
+            raise ValueError("包含不可编辑的资料字段")
+        with self.artifacts.task_lock(task_id):
+            review = self._load(task_id)
+            self._check(review, revision)
+            data = review.product.model_dump(mode="json")
+            changed = {key: value for key, value in changes.items() if value != data.get(key)}
+            review.product = WorkingProduct.model_validate({**data, **changed})
+            if "images" in changed:
+                review.product.images.image_urls_id = [
+                    str(len(getattr(review.product.images, key)))
+                    for key in ("main_images", "detail_images", "sku_images")
+                ]
+            if not changed:
+                return review
+            for key in changed:
+                if key not in review.manual_fields:
+                    review.manual_fields.append(key)
+                review.sources[key] = "manual"
+            self._invalidate(review)
+            review.issues = self._validate(review.product)
+            return self._write(review)
+
+    def select_category(self, task_id, revision, category_id):
+        if self.category_service is None:
+            raise PublishPreconditionError("类目服务未配置")
+        category, raw = self.category_service.get_schema_for_category(category_id)
+        schema = parse_schema(raw, category_id=category.category_id, scene=category.scene)
+        with self.artifacts.task_lock(task_id):
+            review = self._load(task_id)
+            self._check(review, revision)
+            changed = (
+                review.product.category is None
+                or review.product.category.category_id != category_id
+            )
+            review.product.category = DraftCategory(
+                **category.model_dump(), schema_hash=schema.schema_hash
+            )
+            if changed:
+                review.product.attributes = {}
+                review.product.sale_properties = {}
+                for sku in review.product.skus:
+                    sku.sale_values = {}
+                review.product.customization = None
+            self._sync_fields(review.product, schema)
+            review.manual_fields = list(
+                dict.fromkeys(
+                    [*review.manual_fields, "category", "attributes", "sale_properties", "skus"]
+                )
+            )
+            review.sources["category"] = "manual"
+            self.artifacts.write_json(task_id, "review/schema.raw.json", raw)
+            self._invalidate(review)
+            review.issues = self._validate(review.product)
+            return self._write(review)
+
+    @staticmethod
+    def _sync_fields(draft, schema):
+        attrs = {}
+        for prop in schema.item_properties:
+            old = draft.attributes.get(prop.name)
+            attrs[prop.name] = DraftAttribute(
+                **{k: v for k, v in prop.model_dump().items() if k in DraftAttribute.model_fields},
+                value=old.value if old else None,
+                text=old.text if old else None,
+            )
+        sales = {}
+        for prop in schema.sale_properties:
+            old = draft.sale_properties.get(prop.name)
+            sales[prop.name] = DraftSaleProperty(
+                **{
+                    k: v
+                    for k, v in prop.model_dump().items()
+                    if k in DraftSaleProperty.model_fields
+                },
+                values=old.values if old else [],
+            )
+        draft.attributes, draft.sale_properties = attrs, sales
+        draft.category.schema_hash = schema.schema_hash
+
+    def _validate(self, draft):
+        issues = []
+
+        def issue(field, message, severity="error"):
+            issues.append(
+                DraftValidationIssue(
+                    code="MATERIALS_INVALID", field=field, message=message, severity=severity
+                )
+            )
+
+        if draft.category is None:
+            issue("category", "请选择官方叶子类目")
+        if not draft.selected_title.strip():
+            issue("selected_title", "请填写商品标题")
+        elif sum(2 if ord(c) > 127 else 1 for c in draft.selected_title) != 60:
+            issue("selected_title", "标题未达到内部自动生成的 60 字单位建议", "warning")
+        if not draft.images.main_images:
+            issue("images.main_images", "请添加商品主图")
+        if not draft.skus:
+            issue("skus", "请填写至少一条 SKU 及价格库存")
+        for kind in ("main", "intro"):
+            url = getattr(draft.videos, f"{kind}_video_url")
+            local = getattr(draft.videos, f"{kind}_video_local_path")
+            if url and local:
+                issue(f"videos.{kind}", "同一视频不能同时选择网络地址和本地文件")
+            if url:
+                from urllib.parse import urlparse
+
+                parsed = urlparse(url)
+                if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                    issue(f"videos.{kind}", "请输入有效的 HTTP 或 HTTPS 视频地址")
+        for name, attribute in draft.attributes.items():
+            value = attribute.value
+            if value is None:
+                continue
+            max_items = attribute.rules.get("maxItems")
+            max_length = attribute.rules.get("maxLength")
+            if isinstance(max_items, int) and isinstance(value, list) and len(value) > max_items:
+                issue(f"attributes.{name}", f"{attribute.label}超过平台允许的选项数量")
+            if isinstance(max_length, int) and isinstance(value, str) and len(value) > max_length:
+                issue(f"attributes.{name}", f"{attribute.label}超过平台允许的长度")
+        required = {name for name, prop in draft.sale_properties.items() if prop.required}
+        seen, codes = set(), set()
+        for index, sku in enumerate(draft.skus):
+            if sku.stock is None:
+                issue(f"skus.{index}.stock", "请填写 SKU 库存")
+            key = json.dumps(sku.sale_values, sort_keys=True, ensure_ascii=False)
+            if key in seen:
+                issue(f"skus.{index}", "SKU 规格组合重复")
+            seen.add(key)
+            if sku.sku_code and sku.sku_code in codes:
+                issue(f"skus.{index}.sku_code", "商家 SKU 编码重复")
+            codes.add(sku.sku_code)
+            if required - sku.sale_values.keys():
+                issue(f"skus.{index}.sale_values", "SKU 缺少必填销售规格")
+            for name, value in sku.sale_values.items():
+                prop = draft.sale_properties.get(name)
+                if prop is None or not any(v.value == value for v in prop.values):
+                    issue(f"skus.{index}.sale_values", "SKU 引用了未选中的规格值")
+            if sku.image_url and sku.image_url not in draft.images.sku_images:
+                issue(f"skus.{index}.image_url", "SKU 图片未包含在 SKU 图中")
+        for name, prop in draft.sale_properties.items():
+            if prop.required and not prop.values:
+                issue(f"sale_properties.{name}", f"请选择{prop.label}")
+            limit = prop.rules.get("maxItems")
+            if isinstance(limit, int) and len(prop.values) > limit:
+                issue(f"sale_properties.{name}", f"{prop.label}超过平台允许的规格数量")
+            serialized = [json.dumps(v.value, sort_keys=True) for v in prop.values]
+            if len(set(serialized)) != len(serialized):
+                issue(f"sale_properties.{name}", f"{prop.label}包含重复规格值")
+            for value in prop.values:
+                if prop.support_img:
+                    urls = {
+                        s.image_url
+                        for s in draft.skus
+                        if s.sale_values.get(name) == value.value and s.image_url
+                    }
+                    if len(urls) > 1:
+                        issue(
+                            f"sale_properties.{name}", f"{prop.label}同一规格值关联了多张不同的图片"
+                        )
+                    elif urls:
+                        value.image_url = next(iter(urls))
+                if value.image_url and value.image_url not in draft.images.sku_images:
+                    issue(f"sale_properties.{name}", "规格图片未包含在 SKU 图中")
+                if (
+                    prop.options
+                    and not prop.customizable
+                    and not any(
+                        o.value == value.value and o.text == value.text for o in prop.options
+                    )
+                ):
+                    issue(f"sale_properties.{name}", f"{prop.label}不在官方选项中")
+        if draft.category:
+            try:
+                formal = ProductDraft.model_validate(draft.model_dump())
+                PricingSkuCompatibilityProtocol().validate(formal, require_skus=True)
+            except DraftValidationError as exc:
+                for item in exc.issues:
+                    if isinstance(item, DraftValidationIssue):
+                        issues.append(item)
+                    else:
+                        issue("pricing", str(item))
+        return issues
+
+    def assemble(self, task_id, revision):
+        return self._prepare(task_id, revision, assemble_only=True)
+
+    def prepare(self, task_id, revision):
+        return self._prepare(task_id, revision, assemble_only=False)
+
+    def _prepare(self, task_id, revision, *, assemble_only):
+        if self.category_service is None or (not assemble_only and self.payload_workflow is None):
+            raise PublishPreconditionError("发布准备服务未配置")
+        with self.artifacts.task_lock(task_id):
+            review = self._load(task_id)
+            task = self._check(review, revision)
+            if not review.collection_complete and task.state not in {
+                TaskState.DRAFT_READY,
+                TaskState.READY_FOR_PUBLISH,
+            }:
+                raise PublishPreconditionError("三路能力尚未全部结束，暂不能组装草稿")
+            self._invalidate(review)
+            try:
+                draft = review.product
+                if draft.category:
+                    category, raw = self.category_service.get_schema_for_category(
+                        draft.category.category_id
+                    )
+                    for _ in range(5):
+                        schema = parse_schema(
+                            raw, category_id=category.category_id, scene=category.scene
+                        )
+                        self._sync_fields(draft, schema)
+                        body = build_preflight_data_body(
+                            ProductDraft.model_validate(draft.model_dump())
+                        )
+                        sub = self.category_service.get_sub_schema(
+                            category.category_id, category.scene, body
+                        )
+                        merged = merge_sub_schema(raw, sub)
+                        next_raw = (
+                            self.category_service.get_schema_for_category(category.category_id)[1]
+                            if merged.requires_full_reload
+                            else merged.merged_schema
+                        )
+                        next_schema = parse_schema(
+                            next_raw, category_id=category.category_id, scene=category.scene
+                        )
+                        raw = next_raw
+                        if next_schema.schema_hash == schema.schema_hash:
+                            break
+                    else:
+                        raise ValueError("动态属性尚未收敛，请保存并补全新增属性后再次校验")
+                    self._sync_fields(draft, next_schema)
+                    for path, value in (
+                        ("schema.raw.json", raw),
+                        ("schema.normalized.json", next_schema.model_dump(mode="json")),
+                        ("schema/preflight.raw.json", raw),
+                        ("schema/preflight.normalized.json", next_schema.model_dump(mode="json")),
+                        ("review/schema.raw.json", raw),
+                    ):
+                        self.artifacts.write_json(task_id, path, value)
+                    review.issues = self._validate(draft) + validate_attribute_values(
+                        draft.attributes, next_schema
+                    )
+                else:
+                    review.issues = self._validate(draft)
+                if any(i.severity == "error" for i in review.issues):
+                    return self._write(review)
+                formal = ProductDraft.model_validate(draft.model_dump())
+                formal.confirmed = True
+                if formal.customization and formal.customization.enabled:
+                    from auto_listing.services.customization_service import (
+                        extract_category_path,
+                        normalize_custom_query,
+                    )
+
+                    gateway = self.category_service.gateway
+                    path = extract_category_path(raw, draft.category.category_id)
+                    query = normalize_custom_query(
+                        gateway.query_custom_services(None, *path),
+                        category_id=draft.category.category_id,
+                        category_path=path,
+                    )
+                    allowed = {p.prop_id: {v.value_id for v in p.values} for p in query.services}
+                    if not formal.customization.selections or any(
+                        not set(s.value_ids) <= allowed.get(s.prop_id, set())
+                        for s in formal.customization.selections
+                    ):
+                        raise ValueError("定制服务选择已失效，请重新查询并选择")
+                    formal.customization.snapshot_id = query.snapshot_id
+                self._check(review, revision)
+                try:
+                    old = self.drafts.load(task_id)
+                    formal = self.drafts.save(formal, old.revision)
+                except DraftNotFoundError:
+                    formal.revision = 0
+                    formal = self.drafts.create(formal)
+                # 手动图片变动后不再读取自动图片的旧槽位清单；已上传引用按摘要复用。
+                self.artifacts.delete(task_id, "images/local_groups.json")
+                task = self._check(review, revision)
+                self.tasks.save(
+                    task.model_copy(update={"state": TaskState.DRAFT_READY, "auto_publish": False}),
+                    task.revision,
+                )
+                review.product = WorkingProduct.model_validate(formal.model_dump())
+                if assemble_only:
+                    review.assembled_revision = review.revision + 1
+                    return self._write(review)
+                self.payload_workflow.prepare_unlocked(task_id)
+                manifest = self.artifacts.read_json(task_id, "publish_manifest.json")
+                review.payload_sha256 = manifest["payload_sha256"]
+                review.prepared_revision = review.revision + 1
+                review.assembled_revision = review.revision + 1
+                review.product = WorkingProduct.model_validate(formal.model_dump())
+            except AssetPendingError as exc:
+                review.issues.append(
+                    DraftValidationIssue(code="ASSET_PENDING", field="assets", message=str(exc))
+                )
+            except Exception as exc:
+                # 错误同样持久保存，不丢弃已编辑的资料。
+                review.failures["preparation"] = str(exc)
+                details = getattr(exc, "issues", None)
+                if details:
+                    for item in details:
+                        review.issues.append(
+                            DraftValidationIssue(
+                                code=getattr(item, "code", "PREPARATION_FAILED"),
+                                field=getattr(item, "field", "preparation"),
+                                message=getattr(item, "message", str(item)),
+                            )
+                        )
+                else:
+                    review.issues.append(
+                        DraftValidationIssue(
+                            code="PREPARATION_FAILED", field="preparation", message=str(exc)
+                        )
+                    )
+                if review.product.category and self.artifacts.exists(
+                    task_id, "schema/final.raw.json"
+                ):
+                    final_raw = self.artifacts.read_json(task_id, "schema/final.raw.json")
+                    category = review.product.category
+                    self._sync_fields(
+                        review.product,
+                        parse_schema(
+                            final_raw, category_id=category.category_id, scene=category.scene
+                        ),
+                    )
+                    self.artifacts.write_json(task_id, "review/schema.raw.json", final_raw)
+                task = self.tasks.load(task_id)
+                if (
+                    task.state not in PROTECTED_STATES
+                    and task.state is not TaskState.REVIEW_REQUIRED
+                ):
+                    self.tasks.save(
+                        task.model_copy(update={"state": TaskState.REVIEW_REQUIRED}), task.revision
+                    )
+            return self._write(review)
+
+    def upload_image(self, task_id, content):
+        from io import BytesIO
+        from PIL import Image
+
+        with Image.open(BytesIO(content)) as image:
+            image.verify()
+            extension = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}.get(image.format)
+        if not extension:
+            raise ValueError("仅支持 JPG、PNG 和 WebP 图片")
+        from auto_listing.services.image_processing_service import fit_image_to_limit
+
+        content, suffix, _ = fit_image_to_limit(content)
+        if suffix:
+            extension = suffix.lstrip(".")
+        digest = sha256(content).hexdigest()
+        relative = f"review/media/{digest}.{extension}"
+        with self.artifacts.task_lock(task_id):
+            self._check(self._load(task_id), self._load(task_id).revision)
+            path = self.artifacts.write_bytes(task_id, relative, content)
+        return {
+            "url": str(path),
+            "preview_url": f"/api/v2/tasks/{task_id}/review/media/{digest}.{extension}",
+            "sha256": digest,
+        }

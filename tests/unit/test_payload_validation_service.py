@@ -5,6 +5,32 @@ from auto_listing.services.payload_validation_service import validate_payload
 from auto_listing.domain.marketplace import NormalizedSchema, SchemaComponent
 
 
+def test_optional_schema_enum_arrays_and_platform_title_length():
+    schema = NormalizedSchema(
+        category_id=1001, scene="popular", context_path="/popular",
+        active_component_ids=["title", "options"], schema_hash="a" * 64,
+        item_properties=[], sale_properties=[], components=[
+            SchemaComponent(component_id="title", component_type="title", ui_type="input",
+                label="标题", max_length=5),
+            SchemaComponent(component_id="options", component_type="options", ui_type="select",
+                label="可选项", required=False),
+        ],
+    )
+    raw = {"data": {"options": {"fields": {"dataSource": [
+        {"value": {"id": 1}}, {"value": "cotton"}, {"value": "red"},
+    ]}}}}
+    values = {"primaryPicture": {"imageList": [{"url": "img/ibank/main.jpg"}]},
+        "title": "符合长度", "options": ["cotton", "red"]}
+    payload = PublishPayload(cat_id=1001, scene="popular", data_body={"formValues": values})
+    assert not validate_payload(payload, schema=schema, raw_schema=raw)
+    values["title"] = "这个标题超过长度"
+    values["options"] = [{"id": 2}]
+    payload = PublishPayload(cat_id=1001, scene="popular", data_body={"formValues": values})
+    assert {i.code for i in validate_payload(payload, schema=schema, raw_schema=raw)} == {
+        "SCHEMA_MAX_LENGTH", "SCHEMA_OPTION_INVALID",
+    }
+
+
 def test_validate_payload_reports_missing_main_image_and_sensitive_value() -> None:
     """验证没有主图或嵌入凭证时会产生可定位的阻断问题。"""
     payload = PublishPayload(

@@ -26,6 +26,8 @@ class AttributeCapabilityResult(BaseModel):
     # 执行状态
     execution_status: ExecutionStatus
     output: AttributeWorkflowOutputV2 | None = None
+    partial_artifacts: dict = Field(default_factory=dict)
+    node_failures: dict[str, str] = Field(default_factory=dict)
     unresolved_fields: list[str] = Field(default_factory=list)
     stop_reason: str = ""
 

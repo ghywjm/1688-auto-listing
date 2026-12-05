@@ -31,20 +31,23 @@ def test_unknown_status_is_not_silently_polled_forever():
             PeerAttributeHttpAdapter("http://peer", "test", client=client).poll("task1")
 
 
-def test_resume_prepares_browser_and_requeues_original_task():
+def test_resume_checks_http_session_and_requeues_original_task():
+    """HTTP 会话就绪时恢复原任务，不再调用浏览器准备接口。"""
     from auto_listing.adapters.peer_attribute_http import PeerAttributeHttpAdapter
     paths = []
 
     def handle(request):
         paths.append((request.method, request.url.path))
-        if request.url.path == "/api/v1/browser/prepare":
+        if request.url.path == "/api/v1/session/status":
+            assert request.method == "GET"
             return httpx.Response(200, json={"state": "ready", "ready": True})
         assert request.url.path == "/api/v1/tasks/task1/resume"
+        assert request.method == "POST"
         return httpx.Response(200, json={"task_id": "task1", "status": "queued"})
 
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
         assert PeerAttributeHttpAdapter("http://peer", "test", client=client).resume("task1")["status"] == "QUEUED"
-    assert paths == [("POST", "/api/v1/browser/prepare"),
+    assert paths == [("GET", "/api/v1/session/status"),
                      ("POST", "/api/v1/tasks/task1/resume")]
 
 
@@ -54,7 +57,7 @@ def test_resume_reconciles_lost_response_by_reading_same_task():
 
     def handle(request):
         paths.append(request.url.path)
-        if request.url.path == "/api/v1/browser/prepare":
+        if request.url.path == "/api/v1/session/status":
             return httpx.Response(200, json={"ready": True})
         if request.method == "POST":
             return httpx.Response(409, json={"detail": "not resumable"})
@@ -71,7 +74,7 @@ def test_resume_transport_disconnect_checks_original_task():
 
     def handle(request):
         paths.append(request.url.path)
-        if request.url.path == "/api/v1/browser/prepare":
+        if request.url.path == "/api/v1/session/status":
             return httpx.Response(200, json={"ready": True})
         if request.method == "POST":
             raise httpx.RemoteProtocolError("response lost")
@@ -82,7 +85,8 @@ def test_resume_transport_disconnect_checks_original_task():
     assert paths.count("/api/v1/tasks/task1/resume") == 1
 
 
-def test_resume_does_not_requeue_before_browser_is_ready():
+def test_resume_does_not_requeue_before_http_session_is_ready():
+    """HTTP 会话需要人工处理时禁止恢复采集。"""
     from auto_listing.adapters.peer_attribute_http import PeerAttributeHttpAdapter
     paths = []
 
@@ -93,4 +97,19 @@ def test_resume_does_not_requeue_before_browser_is_ready():
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
         with pytest.raises(ValueError, match="尚未就绪"):
             PeerAttributeHttpAdapter("http://peer", "test", client=client).resume("task1")
-    assert paths == ["/api/v1/browser/prepare"]
+    assert paths == ["/api/v1/session/status"]
+
+
+def test_resume_session_auth_failure_does_not_requeue():
+    """会话状态接口鉴权失败时不得提交恢复请求。"""
+    from auto_listing.adapters.peer_attribute_http import PeerAttributeHttpAdapter
+    paths = []
+
+    def handle(request):
+        paths.append((request.method, request.url.path))
+        return httpx.Response(401, json={"detail": "unauthorized"})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            PeerAttributeHttpAdapter("http://peer", "test", client=client).resume("task1")
+    assert paths == [("GET", "/api/v1/session/status")]

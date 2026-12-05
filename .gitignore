@@ -20,6 +20,9 @@ frontend/dist/
 .spreadsheet-preview/
 *.inspect.ndjson
 logs/
+docs/audits/**/evidence/
+docs/audits/**/phase2-live/
+docs/audits/**/phase2_full_audit_*/
 data/checkpoints/
 data/audits/
 data/output/

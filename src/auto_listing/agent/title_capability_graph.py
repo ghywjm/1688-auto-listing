@@ -363,27 +363,28 @@ async def collect_keyword_sources_node(state: TitleGraphState) -> dict:
     """
     try:
         settings = Settings()
-        collector = KeywordSourceCollector(
-            image_search_collector=ImageSearchCollectorHttpAdapter(
-                base_url=settings.image_search_base_url,
-                api_token=settings.image_search_api_token.get_secret_value(),
-            ),
-            sycm_collector=SycmCollectorHttpAdapter(
-                base_url=settings.sycm_base_url,
-                api_token=settings.sycm_api_token.get_secret_value(),
-            ),
-            suggest_collector=SuggestCollectorHttpAdapter(
-                base_url=settings.suggest_base_url,
-                api_key=settings.suggest_api_key.get_secret_value(),
-            ),
-        )
+        with SycmCollectorHttpAdapter(
+            base_url=settings.sycm_base_url,
+            api_token=settings.sycm_api_token.get_secret_value(),
+            shop_id=settings.sycm_shop_id or None,
+        ) as sycm_collector:
+            collector = KeywordSourceCollector(
+                image_search_collector=ImageSearchCollectorHttpAdapter(
+                    base_url=settings.image_search_base_url,
+                    api_token=settings.image_search_api_token.get_secret_value(),
+                ),
+                sycm_collector=sycm_collector,
+                suggest_collector=SuggestCollectorHttpAdapter(
+                    base_url=settings.suggest_base_url,
+                    api_key=settings.suggest_api_key.get_secret_value(),
+                ),
+            )
 
-        # 采集所有来源
-        keyword_pool = await collector.collect_all_sources(
-            product_name=state.get("product_name") or "",
-            product_info=state.get('product_info', ''),
-            competitor_parse_result=state['competitor_parse_result'],
-        )
+            keyword_pool = await collector.collect_all_sources(
+                product_name=state.get("product_name") or "",
+                product_info=state.get('product_info', ''),
+                competitor_parse_result=state['competitor_parse_result'],
+            )
         keyword_pool.competitor_cleaning_result = state['competitor_cleaning_result']
         keyword_pool.keyword_parse_raw = state['keyword_parse_raw']
         keyword_pool.image_search_titles = state['competitor_cleaning_result']['clean_titles']
@@ -431,9 +432,7 @@ def standardize_candidate_terms_node(state: TitleGraphState) -> dict:
             "product_info": state.get("product_name", ""),
             "filtered_terms": [
                 {
-                    "keyword": k.get("keyword", "") if isinstance(k, dict) else k.keyword,
-                    "rank": k.get("rank") if isinstance(k, dict) else getattr(k, "rank", None),
-                    "score": k.get("score") if isinstance(k, dict) else getattr(k, "score", None),
+                    **k,
                     "can_enter_title": True
                 }
                 for k in (keyword_pool.sycm_keywords or [])
@@ -1095,6 +1094,16 @@ async def run_title_capability(
         graph,
         session.session_id,
     ) as (app, checkpoint_runtime_config):
+        async def invoke_preserving_candidates(payload):
+            try:
+                return await app.ainvoke(payload, config=checkpoint_runtime_config)
+            except Exception as exc:
+                failed = await app.aget_state(checkpoint_runtime_config)
+                values = dict(failed.values or {})
+                values.update({"error": str(exc), "session_id": session.session_id})
+                exc.title_capability_result = finalize_node(values)["result"]
+                raise
+
         snapshot = await app.aget_state(checkpoint_runtime_config)
         if retry_failed and snapshot.values:
             pending_nodes = set(snapshot.next)
@@ -1107,23 +1116,20 @@ async def run_title_capability(
                 )
             )
             if pending_nodes and not stale_image_search_failure:
-                final_state = await app.ainvoke(None, config=checkpoint_runtime_config)
+                final_state = await invoke_preserving_candidates(None)
             else:
                 await app.aupdate_state(
                     checkpoint_runtime_config,
                     initial_state,
                     as_node=START,
                 )
-                final_state = await app.ainvoke(None, config=checkpoint_runtime_config)
+                final_state = await invoke_preserving_candidates(None)
         elif snapshot.next:
-            final_state = await app.ainvoke(None, config=checkpoint_runtime_config)
+            final_state = await invoke_preserving_candidates(None)
         elif snapshot.values and snapshot.values.get("result") is not None:
             final_state = snapshot.values
         else:
-            final_state = await app.ainvoke(
-                initial_state,
-                config=checkpoint_runtime_config,
-            )
+            final_state = await invoke_preserving_candidates(initial_state)
 
     # 返回结果
     result = final_state["result"]

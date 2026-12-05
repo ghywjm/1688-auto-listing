@@ -18,6 +18,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from pydantic import BaseModel, Field
 
 from auto_listing.application.ports import (
@@ -47,6 +49,10 @@ class KeywordSourceFailure(BaseModel):
     source: str = Field(description="失败来源，例如 sycm 或 suggest")
     query: str = Field(description="触发失败的查询词")
     error: str = Field(description="外部来源返回或抛出的错误信息")
+    status: str | None = None
+    job_id: str | None = None
+    shop_id: str | None = None
+    next_action: str | None = None
 
 
 class KeywordPool(BaseModel):
@@ -86,6 +92,9 @@ class KeywordPool(BaseModel):
     sycm_keywords: list[dict] = Field(
         default_factory=list, description="生意参谋关键词"
     )
+    sycm_job_id: str | None = None
+    sycm_status: str | None = None
+    sycm_warnings: list[str] = Field(default_factory=list)
     suggest_keywords: list[str] = Field(
         default_factory=list, description="搜索下拉词"
     )
@@ -241,10 +250,17 @@ class KeywordSourceCollector:
         # === Step 3: SYCM 查询 ===
         if seed_keywords:
             sycm_query = seed_keywords[0]
+            for keyword in seed_keywords[3:]:
+                pool.source_failures.append(KeywordSourceFailure(
+                    source="sycm", query=keyword, status="query_limit_exceeded",
+                    error="SYCM 每次最多查询 3 个唯一词，已优先查询商品词及前两个核心词",
+                ))
             try:
-                sycm_result = self.sycm_collector.query_batch_async(
+                sycm_result = await asyncio.to_thread(
+                    self.sycm_collector.query_batch_async,
                     product_name=sycm_query,
-                    core_keywords=seed_keywords[1:] if len(seed_keywords) > 1 else None,
+                    core_keywords=seed_keywords[1:3] or None,
+                    date_range="30d",
                     max_wait_seconds=120,
                 )
             except Exception as exc:
@@ -254,19 +270,37 @@ class KeywordSourceCollector:
                     error=str(exc),
                 ))
             else:
-                if sycm_result and sycm_result.status == "failed" and not sycm_result.results:
+                if sycm_result:
+                    pool.sycm_job_id = sycm_result.job_id
+                    pool.sycm_status = sycm_result.status
+                    pool.sycm_warnings = sycm_result.warnings
+                    for skipped in sycm_result.skipped_queries:
+                        pool.source_failures.append(KeywordSourceFailure(
+                            source="sycm", query=skipped.product_name, status="skipped",
+                            error=skipped.reason, job_id=sycm_result.job_id,
+                            shop_id=sycm_result.shop_id,
+                        ))
+                if sycm_result and not sycm_result.results:
                     pool.source_failures.append(KeywordSourceFailure(
                         source="sycm",
                         query=sycm_query,
-                        error=f"批量查询失败（{sycm_result.status}）",
+                        error=sycm_result.message or f"批量查询未返回逐项结果（{sycm_result.status}）",
+                        status=sycm_result.status, job_id=sycm_result.job_id,
+                        shop_id=sycm_result.shop_id,
                     ))
                 elif sycm_result and sycm_result.results:
                     for query_result in sycm_result.results:
-                        if not query_result.success:
+                        incomplete = query_result.success and not query_result.complete
+                        if (not query_result.success or query_result.status != "ok"
+                                or not query_result.complete):
                             pool.source_failures.append(KeywordSourceFailure(
                                 source="sycm",
                                 query=query_result.query_keyword,
-                                error=(query_result.message or query_result.status or "查询失败"),
+                                error=("采集结果未通过完整性检查" if incomplete
+                                       else query_result.message or query_result.status or "查询失败"),
+                                status="incomplete_data" if incomplete else query_result.status,
+                                job_id=sycm_result.job_id,
+                                shop_id=query_result.shop_id, next_action=query_result.next_action,
                             ))
                             continue
                         if query_result.terms:
@@ -275,11 +309,21 @@ class KeywordSourceCollector:
                                 pool.sycm_keywords.append({
                                     "keyword": term.keyword,
                                     "rank": term.rank,
+                                    "score": term.score,
                                     "level": term.level,
-                                    "metrics": {
-                                        "search_index": term.metrics.search_index,
-                                        "click_rate": term.metrics.click_rate,
-                                    }
+                                    "metrics": term.metrics.model_dump(),
+                                    "job_id": sycm_result.job_id,
+                                    "query_keyword": query_result.query_keyword,
+                                    "query_source": query_result.source,
+                                    "shop_id": query_result.shop_id,
+                                    "shop_identity": query_result.shop_identity,
+                                    "date_range": query_result.date_range,
+                                    "data_date_range": query_result.data_date_range,
+                                    "record_count": query_result.record_count,
+                                    "raw_count": query_result.raw_count,
+                                    "page_count": query_result.page_count,
+                                    "complete": query_result.complete,
+                                    "from_cache": query_result.from_cache,
                                 })
 
                                 # ✅ 简单规则：P1 级别是核心词，其他是属性词

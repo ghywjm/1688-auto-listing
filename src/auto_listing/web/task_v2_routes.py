@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Protocol, Self
 
-from fastapi import APIRouter, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, HTTPException, Query, Request, UploadFile, status, Depends
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from auto_listing.application.ports import TaskRepository
@@ -621,7 +621,17 @@ def _prepare_payload(task_id: str, request: Request) -> PublishPayload:
 
 def create_task_v2_router() -> APIRouter:
     """创建新流水线任务、事件和生命周期维护接口。"""
-    router = APIRouter(prefix="/api/v2")
+    def require_review_entry(request: Request):
+        if request.method not in {"POST", "PATCH", "PUT"}:
+            return
+        task_id = request.path_params.get("task_id")
+        current = getattr(request.app.state, "listing_review_service", None)
+        if not task_id or current is None or request.url.path.endswith(("/stop", "/reconcile")):
+            return
+        if current.artifacts.exists(task_id, "listing_review.json"):
+            raise HTTPException(409, "该任务已有工作资料，请使用商品资料审阅入口保存、校验和发布")
+
+    router = APIRouter(prefix="/api/v2", dependencies=[Depends(require_review_entry)])
 
     @router.post("/tasks", response_model=ListingTask, status_code=status.HTTP_201_CREATED)
     def create_task(value: CreateTaskRequest, request: Request) -> ListingTask:

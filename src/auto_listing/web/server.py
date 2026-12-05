@@ -43,6 +43,7 @@ from auto_listing.web.shop_routes import create_shop_router
 from auto_listing.web.oauth_routes import create_oauth_router
 from auto_listing.web.customization_routes import create_customization_router
 from auto_listing.web.agent_routes import router as agent_router
+from auto_listing.web.listing_review_routes import create_listing_review_router
 from auto_listing.storage.session_asset_store import SessionAssetStore
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.application.ports import AgentSessionRepository
@@ -74,6 +75,7 @@ def create_app(
     agent_session_command_service: AgentSessionCommandService | None = None,
     session_assistant_service: SessionAssistantService | None = None,
     capability_state_service: CapabilityStateService | None = None,
+    listing_review_service=None,
 ) -> FastAPI:
     """创建只暴露 Agent 主链、任务读取和业务支撑接口的 API 服务。"""
 
@@ -96,6 +98,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.payload_workflow = payload_workflow
+    app.state.listing_review_service = listing_review_service
     app.state.publish_workflow = publish_workflow
     app.state.workflow_category_service = workflow_category_service
     app.state.workflow_jushuitan_sku_service = workflow_jushuitan_sku_service
@@ -151,6 +154,7 @@ def create_app(
     app.include_router(create_shop_router())
     app.include_router(create_oauth_router())
     app.include_router(agent_router)  # Agent API routes
+    app.include_router(create_listing_review_router())
 
     app.add_middleware(SecurityHeadersMiddleware)
     if api_key:

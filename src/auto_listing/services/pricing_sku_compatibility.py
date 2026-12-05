@@ -56,5 +56,5 @@ class PricingSkuCompatibilityProtocol:
             except (InvalidOperation, ValueError):
                 issues.append(f"规格报价 SKU {sku.sku_code or sku.sku_id} 价格不合法")
                 continue
-            if price <= 0:
+            if not price.is_finite() or price <= 0:
                 issues.append(f"规格报价 SKU {sku.sku_code or sku.sku_id} 价格必须大于零")

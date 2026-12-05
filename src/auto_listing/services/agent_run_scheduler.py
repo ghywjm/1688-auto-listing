@@ -14,6 +14,7 @@ from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
 from auto_listing.domain.agent_session import (
     AgentSessionStatus, PendingInteraction, PendingInteractionType,
 )
+from auto_listing.services.node_event_recorder import record_node_events
 
 GraphExecutor = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 logger = logging.getLogger(__name__)
@@ -234,7 +235,8 @@ class AgentRunScheduler:
         waiting_event_emitted = False
         try:
             while True:
-                run.result = await graph_executor(run.input_data)
+                with record_node_events(self.session_repo, run.session_id, run.run_id):
+                    run.result = await graph_executor(run.input_data)
                 resume_capability = str(
                     run.input_data.get("resume_capability") or ""
                 )
@@ -318,6 +320,11 @@ class AgentRunScheduler:
                 run.session_id,
                 AgentSessionStatus.ERROR,
                 error=str(exc),
+            )
+            self.session_repo.append_event(
+                run.session_id,
+                "AGENT_RUN_FAILED",
+                {"run_id": run.run_id, "error": run.error},
             )
 
     def _set_session_status(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from contextlib import nullcontext
 from collections.abc import Mapping
 from datetime import UTC, datetime
 
@@ -48,6 +49,11 @@ class PublishWorkflow:
 
     def publish(self, job_id: str, confirmation: str) -> dict[str, object]:
         """在确认词精确匹配后提交一次发布，绝不为不确定结果重试。"""
+        with self._task_lock(job_id):
+            self._assert_legacy_entry_allowed(job_id)
+            return self._publish_manual(job_id, confirmation)
+
+    def _publish_manual(self, job_id, confirmation):
         task = self.task_repository.load(job_id)
         if task.auto_publish:
             raise PublishPreconditionError("任务已开启自动发布，禁止人工发布入口并发提交")
@@ -57,10 +63,43 @@ class PublishWorkflow:
 
     def publish_automatically(self, job_id: str) -> dict[str, object]:
         """根据已持久化的任务策略发布，不伪造人工确认词。"""
-        task = self.task_repository.load(job_id)
-        if not task.auto_publish:
-            raise PublishPreconditionError("任务未开启自动发布")
-        return self._publish_once(job_id)
+        with self._task_lock(job_id):
+            self._assert_legacy_entry_allowed(job_id)
+            task = self.task_repository.load(job_id)
+            if not task.auto_publish:
+                raise PublishPreconditionError("任务未开启自动发布")
+            return self._publish_once(job_id)
+
+    def _task_lock(self, job_id):
+        lock = getattr(self.artifacts, "task_lock", None)
+        return lock(job_id) if lock else nullcontext()
+
+    def _assert_legacy_entry_allowed(self, job_id):
+        from auto_listing.services.listing_review_service import REVIEW_PATH, review_needs_confirmation
+        if self.artifacts.exists(job_id, REVIEW_PATH):
+            review = self.artifacts.read_json(job_id, REVIEW_PATH)
+            if review.get("publish_policy") == "DRAFT_ONLY":
+                raise PublishPreconditionError("本任务仅生成草稿，不能发布")
+            if review_needs_confirmation(review):
+                raise PublishPreconditionError("请在商品资料审阅中确认已校验的当前版本")
+
+    def publish_reviewed(self, job_id, expected_revision, payload_sha256):
+        """在同一任务锁中验证审阅版本和参数摘要，再提交一次。"""
+        from auto_listing.services.listing_review_service import REVIEW_PATH
+        with self._task_lock(job_id):
+            review = self.artifacts.read_json(job_id, REVIEW_PATH)
+            if review.get("publish_policy") == "DRAFT_ONLY":
+                raise PublishPreconditionError("本任务仅生成草稿，不能发布")
+            if (review.get("revision") != expected_revision or review.get("prepared_revision") != expected_revision
+                    or not payload_sha256 or review.get("payload_sha256") != payload_sha256):
+                raise PublishPreconditionError("确认版本已过期，请重新保存、校验和审阅")
+            existing = self._load_existing_success(job_id)
+            if existing is not None:
+                return existing
+            _, manifest = self._load_verified_payload(job_id)
+            if manifest.payload_sha256 != payload_sha256:
+                raise PublishPreconditionError("发布参数已变化，请重新校验")
+            return self._publish_once(job_id)
 
     def _publish_once(self, job_id: str) -> dict[str, object]:
         """执行一次共享发布核心，由上层入口决定授权方式。"""

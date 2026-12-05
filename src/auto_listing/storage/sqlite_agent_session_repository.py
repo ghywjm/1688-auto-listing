@@ -614,21 +614,23 @@ class SQLiteAgentSessionRepository:
             created_at=created_at,
         )
 
-    def list_events(self, session_id: str, limit: int = 200) -> list[AgentEvent]:
+    def list_events(self, session_id: str, limit: int = 200, after_event_id: int = 0) -> list[AgentEvent]:
         """按事件序号读取 Session 事件。"""
         if not 1 <= limit <= 1000:
             raise ValueError("事件读取数量必须在 1 到 1000 之间")
+        if after_event_id < 0:
+            raise ValueError("事件游标不能为负数")
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 """
                 SELECT event_id, session_id, event_type, payload_json, created_at
                 FROM agent_events
-                WHERE session_id = ?
+                WHERE session_id = ? AND event_id > ?
                 ORDER BY event_id
                 LIMIT ?
                 """,
-                (session_id, limit),
+                (session_id, after_event_id, limit),
             ).fetchall()
         return [
             AgentEvent(

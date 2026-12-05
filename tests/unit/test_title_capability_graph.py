@@ -34,6 +34,51 @@ def test_keyword_stage_route_stops_on_error():
     assert keyword_stage_route({"error": "采集失败"}) == "failed"
 
 
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.asyncio
+async def test_keyword_node_passes_sycm_shop_and_closes_client(monkeypatch, fails):
+    from types import SimpleNamespace
+    from auto_listing.services.keyword_source_collector import KeywordPool
+
+    seen = {}
+
+    class Adapter:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            seen["closed"] = True
+
+    class Collector:
+        def __init__(self, **kwargs):
+            pass
+
+        async def collect_all_sources(self, **kwargs):
+            if fails:
+                raise RuntimeError("来源采集失败")
+            return KeywordPool()
+
+    secret = SimpleNamespace(get_secret_value=lambda: "test-token")
+    monkeypatch.setattr(graph_module, "Settings", lambda: SimpleNamespace(
+        sycm_base_url="http://sycm", sycm_api_token=secret, sycm_shop_id="shop_a",
+        image_search_base_url="http://image", image_search_api_token=secret,
+        suggest_base_url="http://suggest", suggest_api_key=secret,
+    ))
+    monkeypatch.setattr(graph_module, "SycmCollectorHttpAdapter", Adapter)
+    monkeypatch.setattr(graph_module, "KeywordSourceCollector", Collector)
+    monkeypatch.setattr(graph_module, "ImageSearchCollectorHttpAdapter", lambda **kw: object())
+    monkeypatch.setattr(graph_module, "SuggestCollectorHttpAdapter", lambda **kw: object())
+    result = await graph_module.collect_keyword_sources_node({
+        "product_name": "贝雷帽", "competitor_parse_result": {},
+        "competitor_cleaning_result": {"clean_titles": []}, "keyword_parse_raw": "",
+    })
+    assert seen["shop_id"] == "shop_a" and seen["closed"]
+    assert bool(result["error"]) is fails
+
+
 def test_title_loop_retries_before_limit():
     """验证 test_title_loop_retries_before_limit 对应的业务约束。"""
     state = {

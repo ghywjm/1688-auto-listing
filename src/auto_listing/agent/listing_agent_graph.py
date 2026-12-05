@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import inspect
+import asyncio
+import time
 from collections.abc import Callable
 from typing import Annotated, NotRequired, TypedDict, cast
 
@@ -91,6 +93,9 @@ class ListingGraphState(TypedDict):
     error: Annotated[str | None, _merge_errors]
     waiting_for: str | None  # "USER" | "EXTERNAL" | None
     pending_interaction: NotRequired[dict[str, object] | None]
+    manual_review_required: NotRequired[bool]
+    started_at: NotRequired[float]
+    deadline_at: NotRequired[float]
 
 
 def create_listing_agent_graph(
@@ -105,6 +110,8 @@ def create_listing_agent_graph(
     publisher: Callable | None = None,
     resume_human: bool = False,
     confirm_publish: bool = False,
+    review_handler: Callable | None = None,
+    capability_timeout_seconds: float = 1800,
 ) -> StateGraph:
     """创建 Listing Agent Graph (LangGraph 1.x)。
 
@@ -127,9 +134,33 @@ def create_listing_agent_graph(
     graph.add_node("interpret_goal", interpret_goal_node)
     graph.add_node("load_context", load_context_node)
     graph.add_node("plan_capabilities", plan_capabilities_node)
+    async def persist(state, result):
+        if review_handler is not None:
+            await asyncio.to_thread(review_handler, {**state, **result})
+        return result
+
+    def expired(state):
+        if state.get("deadline_at") is not None:
+            return time.time() > state["deadline_at"]
+        if state.get("started_at") is not None:
+            return time.time() - state["started_at"] > capability_timeout_seconds
+        # 旧断点没有持久化计时依据，直接转人工，避免每次刷新重新计时。
+        return True
+
+    def failed_title(message):
+        from auto_listing.domain.title_capability import BusinessStatus, ExecutionStatus
+        return {"title_result": TitleCapabilityResult(execution_status=ExecutionStatus.FAILED,
+            business_status=BusinessStatus.FAILED, publishable=False, failure_reason=message)}
+
     async def title(state):
         """执行标题分支并等待同步或异步的正式结果读取器。"""
-        result = await execute_title_node(state, title_executor)
+        if expired(state):
+            return await persist(state, failed_title("标题链路已超时，请人工补全最终标题"))
+        try:
+            result = await asyncio.wait_for(execute_title_node(state, title_executor), capability_timeout_seconds)
+        except TimeoutError:
+            return await persist(state, failed_title("标题链路执行超时，请人工补全最终标题"))
+        await persist(state, result)
         capability = result.get("title_result")
         if capability and capability.execution_status in {"WAITING_EXTERNAL", "WAITING_USER"}:
             interrupt(
@@ -138,67 +169,95 @@ def create_listing_agent_graph(
                     "message": capability.failure_reason,
                 }
             )
-            return await execute_title_node(state, title_executor)
+            return await persist(state, failed_title("标题等待已超时") if expired(state) else await execute_title_node(state, title_executor))
         return result
 
     graph.add_node("execute_title", title)
     async def attributes(state):
         """执行属性分支并处理外部等待恢复。"""
-        result = await execute_attributes_node(
+        async def execute():
+            return await execute_attributes_node(
             state,
             attribute_dependencies,
             checkpoint_config,
             executor=attribute_executor,
             resume_human=resume_human,
-        )
+            )
+        if expired(state):
+            return await persist(state, {"error": "属性链路等待已超时，请补全缺失资料"})
+        try:
+            result = await asyncio.wait_for(execute(), capability_timeout_seconds)
+        except TimeoutError:
+            return await persist(state, {"error": "属性链路执行超时，请补全缺失资料"})
+        await persist(state, result)
         capability = result.get("attribute_result")
         if capability and capability.execution_status in {"WAITING_EXTERNAL", "WAITING_USER"}:
             interrupt({"type": "WAITING_FOR_HUMAN" if capability.stop_reason == "WAITING_FOR_HUMAN" else str(capability.execution_status),
                        "message": capability.failure_reason, "peer_task_id": capability.peer_task_id})
-            return await execute_attributes_node(
+            return await persist(state, {"error": "属性等待已超时"} if expired(state) else await execute_attributes_node(
                 state,
                 attribute_dependencies,
                 checkpoint_config,
                 executor=attribute_executor,
                 resume_human=resume_human,
-            )
+            ))
         return result
     graph.add_node("execute_attributes", attributes)
     async def images(state):
         """执行图片分支并兼容同步或异步图片适配器。"""
         try:
-            result = execute_images_node(state, image_executor)
+            if expired(state):
+                return await persist(state, {"error": "图片链路等待已超时，请人工补图"})
+            result = await asyncio.wait_for(asyncio.to_thread(execute_images_node, state, image_executor), capability_timeout_seconds)
             if inspect.isawaitable(result):
-                result = await result
+                result = await asyncio.wait_for(result, capability_timeout_seconds)
         except AssetPendingError as exc:
             interrupt({"type": "WAITING_EXTERNAL", "message": str(exc)})
-            result = execute_images_node(state, image_executor)
+            if expired(state):
+                return await persist(state, {"error": "图片链路等待已超时，请人工补图"})
+            result = await asyncio.to_thread(execute_images_node, state, image_executor)
             if inspect.isawaitable(result):
                 result = await result
-        return result
+        except TimeoutError:
+            result = {"error": "图片链路执行超时，请人工补图"}
+        return await persist(state, result)
     graph.add_node("execute_images", images)
     graph.add_node("join_capabilities", join_capabilities_node)
-    graph.add_node("check_publishable", check_publishable_node)
+    def check(state):
+        result = check_publishable_node(state)
+        if review_handler is not None:
+            manual = review_handler({**state, **result}, force=not result["draft_ready"])
+            result["manual_review_required"] = manual
+        return result
+    graph.add_node("check_publishable", check)
     async def assemble(state):
         """调用正式草稿汇合器并兼容同步或异步实现。"""
-        result = assemble_draft_node(state, draft_assembler)
+        result = await asyncio.to_thread(assemble_draft_node, state, draft_assembler)
         if inspect.isawaitable(result):
             result = await result
+        if review_handler is not None and not result.get("draft_ready"):
+            await asyncio.to_thread(review_handler, {**state, **result}, force=True)
+            result["manual_review_required"] = True
         return result
     graph.add_node("assemble_draft", assemble)
     async def payload(state):
         """准备 Payload，并把仍在处理的资产转换为可恢复外部等待。"""
         try:
-            return prepare_payload_node(state, payload_preparer)
+            return await asyncio.to_thread(prepare_payload_node, state, payload_preparer)
         except AssetPendingError as exc:
             interrupt({"type": "WAITING_EXTERNAL", "message": str(exc)})
-            return prepare_payload_node(state, payload_preparer)
+            return await asyncio.to_thread(prepare_payload_node, state, payload_preparer)
 
     graph.add_node("prepare_payload", payload)
 
     def publish(state):
         """默认策略在远端发布前建立可持久恢复的明确确认点。"""
         policy = state.get("publish_policy", PublishPolicy.DRAFT_ONLY.value)
+        if review_handler is not None:
+            if state.get("error") or not state.get("payload_ready"):
+                review_handler(state, force=True)
+                return {"publish_decision": "REVIEW", "manual_review_required": True}
+            review_handler(state)
         if policy == PublishPolicy.CONFIRM_BEFORE_PUBLISH.value and not confirm_publish:
             interrupt({"type": "CONFIRMATION", "message": "确认发布当前商品？"})
         return publish_decision_node(
@@ -234,17 +293,24 @@ def create_listing_agent_graph(
             "assemble": "assemble_draft",
             "retry": "plan_capabilities",
             "finalize": "finalize",
+            "review": "manual_review",
         },
     )
 
     graph.add_conditional_edges(
         "assemble_draft",
         decide_after_draft_assembly,
-        {"prepare": "prepare_payload", "finalize": "finalize"},
+        {"prepare": "prepare_payload", "finalize": "finalize", "review": "manual_review"},
     )
     graph.add_edge("prepare_payload", "publish_decision")
     graph.add_edge("publish_decision", "finalize")
     graph.add_edge("finalize", END)
+    def manual_review(state):
+        if review_handler is not None:
+            review_handler(state, force=True)
+        return {"manual_review_required": True, "publish_decision": "REVIEW", "waiting_for": None}
+    graph.add_node("manual_review", manual_review)
+    graph.add_edge("manual_review", "finalize")
 
     return graph
 
@@ -360,7 +426,7 @@ async def execute_title_node(
                 retry_failed=retry_failed,
             )
     except Exception as exc:
-        result = TitleCapabilityResult(execution_status=ExecutionStatus.FAILED,
+        result = getattr(exc, "title_capability_result", None) or TitleCapabilityResult(execution_status=ExecutionStatus.FAILED,
             business_status=BusinessStatus.FAILED, publishable=False, failure_reason=str(exc))
     return {"title_result": result, "messages": [AIMessage(content="标题能力状态：" + result.execution_status.value)]}
 
@@ -509,6 +575,8 @@ def decide_after_publishable_check(state: ListingGraphState) -> str:
     """决定可发布性检查后的下一步。"""
     draft_ready = state.get("draft_ready", False)
     waiting_for = state.get("waiting_for")
+    if state.get("manual_review_required"):
+        return "review"
 
     if waiting_for:
         # 需要等待用户或外部系统
@@ -564,6 +632,8 @@ def assemble_draft_node(
 
 def decide_after_draft_assembly(state: ListingGraphState) -> str:
     """Draft 汇合失败时在结构上阻止 Payload 和发布节点。"""
+    if state.get("manual_review_required"):
+        return "review"
     if state.get("draft_ready") and state.get("draft") is not None:
         return "prepare"
     return "finalize"
@@ -633,7 +703,9 @@ def finalize_node(state: ListingGraphState) -> dict:
     waiting_for = state.get("waiting_for")
 
     publish_decision = state.get("publish_decision")
-    if waiting_for == "USER":
+    if state.get("manual_review_required"):
+        session_status = AgentSessionStatus.REVIEW_REQUIRED.value
+    elif waiting_for == "USER":
         session_status = AgentSessionStatus.WAITING_FOR_USER.value
     elif waiting_for == "EXTERNAL":
         session_status = AgentSessionStatus.WAITING_EXTERNAL.value
@@ -663,6 +735,7 @@ async def _ready_external_interrupts(
     checkpoint_config,
     attribute_executor: Callable | None,
     image_executor: Callable | None,
+    capability_timeout_seconds: float = 1800,
 ) -> dict[str, bool]:
     """只读刷新外部能力，仅返回已经可以恢复的 interrupt。"""
     ready: dict[str, bool] = {}
@@ -671,32 +744,41 @@ async def _ready_external_interrupts(
         for item in task.interrupts:
             if item.value.get("type") != "WAITING_EXTERNAL":
                 continue
-            if task.name == "execute_title":
-                result = await execute_title_node(state, title_executor)
-                capability = result.get("title_result")
-                if capability and capability.execution_status in {
-                    "WAITING_EXTERNAL", "WAITING_USER"
-                }:
-                    continue
-            elif task.name == "execute_attributes":
-                result = await execute_attributes_node(
-                    state,
-                    attribute_dependencies,
-                    checkpoint_config,
-                    executor=attribute_executor,
-                )
-                capability = result.get("attribute_result")
-                if capability and capability.execution_status in {
-                    "WAITING_EXTERNAL", "WAITING_USER"
-                }:
-                    continue
-            elif task.name == "execute_images":
-                try:
-                    result = execute_images_node(state, image_executor)
+            deadline = state.get("deadline_at", state.get("started_at", 0) + capability_timeout_seconds)
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                ready[item.id] = True
+                continue
+
+            async def probe():
+                if task.name == "execute_title":
+                    result = await execute_title_node(state, title_executor)
+                    capability = result.get("title_result")
+                elif task.name == "execute_attributes":
+                    result = await execute_attributes_node(
+                        state, attribute_dependencies, checkpoint_config,
+                        executor=attribute_executor,
+                    )
+                    capability = result.get("attribute_result")
+                elif task.name == "execute_images":
+                    result = await asyncio.to_thread(execute_images_node, state, image_executor)
                     if inspect.isawaitable(result):
                         await result
-                except AssetPendingError:
+                    return True
+                else:
+                    return True
+                return not capability or capability.execution_status not in {
+                    "WAITING_EXTERNAL", "WAITING_USER"
+                }
+
+            try:
+                if not await asyncio.wait_for(probe(), timeout=remaining):
                     continue
+            except AssetPendingError:
+                continue
+            except TimeoutError:
+                # 恢复分支后由持久期限转换为人工接管。
+                pass
             ready[item.id] = True
     return ready
 
@@ -724,6 +806,8 @@ async def run_listing_agent(
     recovered_attribute_result: AttributeCapabilityResult | dict | None = None,
     recovered_image_result: ImageGroups | dict | None = None,
     confirm_publish: bool = False,
+    review_handler: Callable | None = None,
+    capability_timeout_seconds: float = 1800,
 ) -> ListingGraphState:
     """运行 Listing Agent。
 
@@ -741,6 +825,8 @@ async def run_listing_agent(
         publisher=publisher,
         resume_human=resume_human,
         confirm_publish=confirm_publish,
+        review_handler=review_handler,
+        capability_timeout_seconds=capability_timeout_seconds,
     )
     shared_images = list(image_urls or [])
     if not shared_images and asset_store is not None:
@@ -788,6 +874,8 @@ async def run_listing_agent(
         ),
         "error": None,
         "waiting_for": None,
+        "started_at": time.time(),
+        "deadline_at": time.time() + capability_timeout_seconds,
     }
 
     async with create_checkpointed_graph(
@@ -904,7 +992,7 @@ async def run_listing_agent(
                 for item in pending_interrupts
             )
             blocked = (
-                (pending_human and not resume_human)
+                (pending_human and not resume_human and not (review_handler and pending_external and resume_external))
                 or (pending_confirmation and not confirm_publish)
                 # 能力分支的外部任务必须由刷新/恢复动作明确推进；Payload
                 # 转码等已完成三路能力的等待仍保留原有自动续跑行为。
@@ -928,6 +1016,7 @@ async def run_listing_agent(
                     checkpoint_config=checkpoint_config,
                     attribute_executor=attribute_executor,
                     image_executor=image_executor,
+                    capability_timeout_seconds=capability_timeout_seconds,
                 )
                 if resume_values:
                     final_state = await app.ainvoke(
@@ -1045,7 +1134,8 @@ async def run_listing_agent(
                 None,
             )
             final_state = dict(final_state)
-            waits_for_user = human is not None or confirmation is not None
+            has_external = any(item.get("type") == "WAITING_EXTERNAL" for item in pending_interrupts)
+            waits_for_user = (human is not None or confirmation is not None) and not (review_handler and has_external)
             final_state["waiting_for"] = "USER" if waits_for_user else "EXTERNAL"
             final_state["session_status"] = (
                 AgentSessionStatus.WAITING_FOR_USER.value

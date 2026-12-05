@@ -866,6 +866,12 @@ class CandidateTermsStandardizer:
                 "origin_type": "sycm_keyword_candidate",
                 "sycm_rank": term.get("rank"),
                 "sycm_score": term.get("score"),
+                "sycm_level": term.get("level"),
+                **{key: term[key] for key in (
+                    "metrics", "query_keyword", "query_source", "job_id", "shop_id",
+                    "shop_identity", "date_range", "data_date_range", "complete",
+                    "record_count", "raw_count", "page_count", "from_cache",
+                ) if key in term},
             })
 
         # 处理 removed_terms

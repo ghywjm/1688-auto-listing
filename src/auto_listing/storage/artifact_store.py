@@ -6,6 +6,8 @@ import json
 import os
 import shutil
 import tempfile
+import fcntl
+from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
 
 from auto_listing.domain.errors import ArtifactPathError
@@ -29,6 +31,18 @@ class ArtifactStore:
         """将可序列化对象以 UTF-8 JSON 原子写入任务目录。"""
         text = json.dumps(value, ensure_ascii=False, indent=2)
         return self._write_text(job_id, relative_path, text)
+
+    @contextmanager
+    def task_lock(self, job_id: str):
+        """编辑、准备与发布共享同一文件锁，覆盖多线程及多进程。"""
+        path = self._resolve_path(job_id, ".listing.lock")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     def read_json(self, job_id: str, relative_path: str) -> object:
         """读取任务目录中的 UTF-8 JSON 产物。"""

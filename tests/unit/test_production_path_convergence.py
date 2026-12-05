@@ -85,8 +85,8 @@ def test_retired_route_modules_and_frontend_tree_are_removed() -> None:
         "src/auto_listing/web/full_pipeline_routes.py",
         "src/auto_listing/web/input_upload_routes.py",
         "frontend/src/pages",
-        "frontend/src/api",
-        "frontend/src/components",
+        "frontend/public/sample-api.js",
+        "frontend/public/sample-nav.js",
         "docs/ui-preview",
     )
 
@@ -118,20 +118,21 @@ def test_frontend_router_has_one_production_page_set() -> None:
 
 def test_current_workbench_can_resolve_publish_confirmation() -> None:
     """移除旧详情页前，现用工作台必须能完成 Agent 发布确认。"""
-    api = (ROOT / "frontend/public/sample-api.js").read_text(encoding="utf-8")
-    page = (ROOT / "frontend/public/workbench-sample.html").read_text(encoding="utf-8")
+    api = (ROOT / "frontend/src/api/client.js").read_text(encoding="utf-8")
+    page = (ROOT / "frontend/src/components/ListingReview.vue").read_text(encoding="utf-8")
+    review = (ROOT / "frontend/src/composables/useListingReview.js").read_text(encoding="utf-8")
 
     assert "getInteractions" in api
     assert "resolveInteraction" in api
-    assert "SampleAPI.getInteractions" in page
-    assert "SampleAPI.resolveInteraction" in page
-    assert "PUBLISH_CONFIRMATION" in page
+    assert '我已审阅当前版本的商品资料' in page
+    assert 'canPublish && !confirm' in page
+    assert '/publish' in review and 'payload_sha256' in review
 
 
 def test_current_create_page_only_uses_session_assistant_api() -> None:
     """助手只能进入 Agent Session 主链，不能重新引入已删除的作业接口。"""
-    api = (ROOT / "frontend/public/sample-api.js").read_text(encoding="utf-8")
-    page = (ROOT / "frontend/public/sample.html").read_text(encoding="utf-8")
+    api = (ROOT / "frontend/src/api/client.js").read_text(encoding="utf-8")
+    page = (ROOT / "frontend/src/composables/useCreateDraft.js").read_text(encoding="utf-8")
 
     for endpoint in (
         "/api/v2/agent/sessions",
