@@ -25,7 +25,7 @@ def test_create_button_and_assistant_share_task_creation():
 def test_required_fields_and_separate_asset_slots_are_preserved():
     for field in ['product-name', 'category', 'sku-colors', 'publish-policy', 'album-name']:
         assert f'id="{field}"' in PAGE
-    for slot in ['main', 'sku', 'detail_image', 'moban', 'main_video', 'intro_video']:
+    for slot in ['main', 'sku', 'detail_image', 'main_video', 'intro_video']:
         assert slot in DRAFT
     assert 'normalizeSkuColors' in DRAFT
     assert 'model.selectFiles(slot, files)' in ASSETS

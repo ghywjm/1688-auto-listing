@@ -90,21 +90,12 @@ def test_settings_load_local_browser_automation_endpoints(tmp_path: Path) -> Non
     assert settings.suggest_api_key.get_secret_value() == "suggest-secret"
 
 
-def test_settings_expose_current_ai_provider_configuration(
-    tmp_path: Path,
-) -> None:
-    """验证代码化模型和 Coze 图片工作流配置同时保留。"""
+def test_settings_expose_current_ai_provider_configuration(tmp_path: Path) -> None:
+    """验证代码化标题和属性模型配置可用。"""
     settings = Settings(project_root=tmp_path)
-
     assert hasattr(settings, "attribute_model_api_key")
     assert hasattr(settings, "attribute_model_base_url")
     assert hasattr(settings, "title_generator_model")
-    assert hasattr(settings, "coze_access_token")
-    assert hasattr(settings, "coze_workflow_id")
-    assert hasattr(settings, "coze_base_url")
-    assert hasattr(settings, "coze_bot_id")
-    assert hasattr(settings, "coze_app_id")
-
 
 def test_settings_expose_operations_workbook_configuration(
     tmp_path: Path,

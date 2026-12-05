@@ -98,7 +98,6 @@ def review_page(tmp_path):
 
     service = ListingReviewService(tasks, drafts, artifacts, Category())
     state = failure_state()
-    state.pop("image_result")
     state["attribute_result"] = AttributeCapabilityResult(
         execution_status=ExecutionStatus.FAILED,
         business_status=BusinessStatus.FAILED,

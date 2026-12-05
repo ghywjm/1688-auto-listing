@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from auto_listing.domain.ai_workflows import ImageGroups
+from auto_listing.domain.draft import DraftImages
 from auto_listing.domain.title_capability import (
     BusinessStatus,
     ExecutionStatus,
@@ -119,22 +119,14 @@ def _profile() -> EffectiveOperationsProfile:
     )
 
 
-def _images() -> ImageGroups:
+def _images() -> DraftImages:
     """创建覆盖三类图片的规范化结果。"""
     sku_bindings = {
         f"ADXPC-00{index}": f"https://example.com/sku-{index}.jpg" for index in range(1, 5)
     }
-    return ImageGroups(
-        image_urls=[
-            "https://example.com/main.jpg",
-            "https://example.com/detail.jpg",
-            *sku_bindings.values(),
-        ],
-        image_urls_id=[
-            "主图1",
-            "详情图1",
-            *[f"SKU图:{key}" for key in sku_bindings],
-        ],
+    return DraftImages(
+
+
         main_images=["https://example.com/main.jpg"],
         detail_images=["https://example.com/detail.jpg"],
         sku_images=list(sku_bindings.values()),
@@ -284,13 +276,9 @@ def test_binds_sku_images_by_code_and_sale_value() -> None:
 def test_rejects_generic_sku_labels_for_multiple_skus() -> None:
     """多 SKU 只有普通序号标签时禁止按数组顺序猜测。"""
     result = _result()
-    generic = ImageGroups(
-        image_urls=[
-            "https://example.com/main.jpg",
-            "https://example.com/sku-1.jpg",
-        ],
-        image_urls_id=["主图1", "SKU图1"],
-        main_images=["https://example.com/main.jpg"],
+    generic = DraftImages(
+
+                main_images=["https://example.com/main.jpg"],
         detail_images=[],
         sku_images=["https://example.com/sku-1.jpg"],
     )

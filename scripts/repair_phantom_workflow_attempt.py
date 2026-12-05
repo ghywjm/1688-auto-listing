@@ -28,7 +28,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--branch",
         required=True,
-        choices=("title", "images", "attributes"),
+        choices=("title", "attributes"),
     )
     parser.add_argument(
         "--apply",

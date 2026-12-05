@@ -87,7 +87,7 @@ def test_query_input_status_does_not_need_model(tmp_path: Path) -> None:
     assert "目标类目" in result.assistant_message.content
     assert "SKU 颜色" in result.assistant_message.content
     assert "主图" in result.assistant_message.content
-    assert "SKU 图" in result.assistant_message.content
+    assert "SKU 图" not in result.assistant_message.content
 
 
 def test_explain_error_uses_persisted_run_error(tmp_path: Path) -> None:

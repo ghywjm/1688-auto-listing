@@ -1,4 +1,4 @@
-"""Listing Agent Graph: 主 Agent 工作流，协调 Title/Attribute/Image 能力。
+"""Listing Agent Graph: 主 Agent 工作流，协调标题、属性与人工商品资料。
 
 这是整个 Agent 系统的核心编排层，使用 LangGraph 1.x StateGraph。
 """
@@ -24,7 +24,6 @@ from auto_listing.domain.agent_session import (
     PublishPolicy,
 )
 from auto_listing.domain.attribute_capability import AttributeCapabilityResult
-from auto_listing.domain.ai_workflows import ImageGroups
 from auto_listing.domain.errors import AssetPendingError
 from auto_listing.domain.title_capability import TitleCapabilityResult
 from auto_listing.agent.checkpoint_config import (
@@ -67,7 +66,6 @@ class ListingGraphState(TypedDict):
     brand_name: str | None
     image_urls: list[str]
     product_info: str
-    image_instruction: str
 
     # 消息历史（使用 add_messages reducer）
     messages: Annotated[list, add_messages]
@@ -75,7 +73,6 @@ class ListingGraphState(TypedDict):
     # Capability 执行结果
     title_result: TitleCapabilityResult | None
     attribute_result: AttributeCapabilityResult | None
-    image_result: ImageGroups | object | None
     draft: object | None
     payload: object | None
     payload_ready: bool
@@ -104,7 +101,6 @@ def create_listing_agent_graph(
     checkpoint_config=None,
     title_executor: Callable | None = None,
     attribute_executor: Callable | None = None,
-    image_executor: Callable | None = None,
     draft_assembler: Callable | None = None,
     payload_preparer: Callable | None = None,
     publisher: Callable | None = None,
@@ -121,7 +117,6 @@ def create_listing_agent_graph(
     3. plan_capabilities: 规划需要执行的能力
     4. execute_title: 执行标题生成（并行）
     5. execute_attributes: 执行属性生成（并行）
-    6. execute_images: 执行图片处理（并行）
     7. join_capabilities: 汇总能力结果
     8. check_publishable: 检查是否可发布
     9. assemble_draft: 组装 ProductDraft
@@ -203,25 +198,6 @@ def create_listing_agent_graph(
             ))
         return result
     graph.add_node("execute_attributes", attributes)
-    async def images(state):
-        """执行图片分支并兼容同步或异步图片适配器。"""
-        try:
-            if expired(state):
-                return await persist(state, {"error": "图片链路等待已超时，请人工补图"})
-            result = await asyncio.wait_for(asyncio.to_thread(execute_images_node, state, image_executor), capability_timeout_seconds)
-            if inspect.isawaitable(result):
-                result = await asyncio.wait_for(result, capability_timeout_seconds)
-        except AssetPendingError as exc:
-            interrupt({"type": "WAITING_EXTERNAL", "message": str(exc)})
-            if expired(state):
-                return await persist(state, {"error": "图片链路等待已超时，请人工补图"})
-            result = await asyncio.to_thread(execute_images_node, state, image_executor)
-            if inspect.isawaitable(result):
-                result = await result
-        except TimeoutError:
-            result = {"error": "图片链路执行超时，请人工补图"}
-        return await persist(state, result)
-    graph.add_node("execute_images", images)
     graph.add_node("join_capabilities", join_capabilities_node)
     def check(state):
         result = check_publishable_node(state)
@@ -274,13 +250,11 @@ def create_listing_agent_graph(
     graph.add_edge("interpret_goal", "load_context")
     graph.add_edge("load_context", "plan_capabilities")
 
-    # 三路能力从同一个规划节点分叉，LangGraph 会等待全部入边后才运行 join。
+    # 标题和属性从同一个规划节点分叉。
     graph.add_edge("plan_capabilities", "execute_title")
     graph.add_edge("plan_capabilities", "execute_attributes")
-    graph.add_edge("plan_capabilities", "execute_images")
     graph.add_edge("execute_title", "join_capabilities")
     graph.add_edge("execute_attributes", "join_capabilities")
-    graph.add_edge("execute_images", "join_capabilities")
 
     # 汇总后检查可发布性
     graph.add_edge("join_capabilities", "check_publishable")
@@ -376,12 +350,11 @@ def plan_capabilities_node(state: ListingGraphState) -> dict:
     根据 Goal 和现有上下文，决定需要执行哪些能力：
     - Title: 需要生成或重新生成标题
     - Attribute: 需要生成属性
-    - Image: 需要处理图片
     """
     # 简单规划（实际应该更复杂）
     messages = state.get("messages", [])
     messages.append(
-        AIMessage(content="规划执行: Title → Attribute → Image")
+        AIMessage(content="规划执行: 标题与属性并行")
     )
 
     return {
@@ -482,29 +455,6 @@ async def execute_attributes_node(
     }
 
 
-def execute_images_node(state: ListingGraphState, executor: Callable | None = None) -> dict:
-    """执行图片能力；没有真实执行器时明确失败，不返回占位图片。"""
-    if executor is None:
-        return {"error": "图片能力真实依赖未注入，拒绝使用模拟结果"}
-    try:
-        result = executor(state)
-        if inspect.isawaitable(result):
-            async def resolve_async():
-                """等待异步图片执行器并转换为图状态更新。"""
-                try:
-                    return {"image_result": await result, "messages": [AIMessage(content="图片能力完成")]}
-                except AssetPendingError:
-                    raise
-                except Exception as exc:
-                    return {"error": f"图片能力执行失败: {exc}"}
-            return resolve_async()
-    except AssetPendingError:
-        raise
-    except Exception as exc:
-        return {"error": f"图片能力执行失败: {exc}"}
-    if result is None:
-        return {"error": "图片能力返回空结果"}
-    return {"image_result": result, "messages": [AIMessage(content="图片能力完成")]}
 
 
 def join_capabilities_node(state: ListingGraphState) -> dict:
@@ -547,8 +497,7 @@ def check_publishable_node(state: ListingGraphState) -> dict:
         draft_issues.append("标题不可发布")
     if not attribute_result or not attribute_result.publishable:
         draft_issues.append("属性不可发布")
-    if not state.get("image_result"):
-        draft_issues.append("图片结果尚未完成")
+    draft_issues.append("请在商品表单核对上架图片并确认资料")
 
     if state.get("error"):
         draft_issues.append(state["error"])
@@ -734,7 +683,6 @@ async def _ready_external_interrupts(
     attribute_dependencies,
     checkpoint_config,
     attribute_executor: Callable | None,
-    image_executor: Callable | None,
     capability_timeout_seconds: float = 1800,
 ) -> dict[str, bool]:
     """只读刷新外部能力，仅返回已经可以恢复的 interrupt。"""
@@ -760,11 +708,6 @@ async def _ready_external_interrupts(
                         executor=attribute_executor,
                     )
                     capability = result.get("attribute_result")
-                elif task.name == "execute_images":
-                    result = await asyncio.to_thread(execute_images_node, state, image_executor)
-                    if inspect.isawaitable(result):
-                        await result
-                    return True
                 else:
                     return True
                 return not capability or capability.execution_status not in {
@@ -793,7 +736,6 @@ async def run_listing_agent(
     image_urls: list[str] | None = None,
     title_executor: Callable | None = None,
     attribute_executor: Callable | None = None,
-    image_executor: Callable | None = None,
     draft_assembler: Callable | None = None,
     payload_preparer: Callable | None = None,
     publisher: Callable | None = None,
@@ -804,7 +746,6 @@ async def run_listing_agent(
     resume_capability: str | None = None,
     recovered_title_result: TitleCapabilityResult | dict | None = None,
     recovered_attribute_result: AttributeCapabilityResult | dict | None = None,
-    recovered_image_result: ImageGroups | dict | None = None,
     confirm_publish: bool = False,
     review_handler: Callable | None = None,
     capability_timeout_seconds: float = 1800,
@@ -819,7 +760,6 @@ async def run_listing_agent(
         checkpoint_config=checkpoint_config,
         title_executor=title_executor,
         attribute_executor=attribute_executor,
-        image_executor=image_executor,
         draft_assembler=draft_assembler,
         payload_preparer=payload_preparer,
         publisher=publisher,
@@ -855,11 +795,9 @@ async def run_listing_agent(
         "brand_name": None,
         "image_urls": shared_images,
         "product_info": "",
-        "image_instruction": ",".join(session.product_context.sku_colors),
         "messages": [],
         "title_result": None,
         "attribute_result": None,
-        "image_result": None,
         "draft": None,
         "payload": None,
         "payload_ready": False,
@@ -894,13 +832,8 @@ async def run_listing_agent(
             if recovered_attribute_result is not None
             else None
         )
-        recovered_image = (
-            ImageGroups.model_validate(recovered_image_result)
-            if recovered_image_result is not None
-            else None
-        )
         if resume_capability is not None:
-            if resume_capability not in {"title", "attributes", "images"}:
+            if resume_capability not in {"title", "attributes"}:
                 raise ValueError(f"{resume_capability} 尚未接入代码化能力断点恢复")
             if resume_capability == "title":
                 current_title = snapshot.values.get("title_result") if snapshot.values else None
@@ -934,47 +867,6 @@ async def run_listing_agent(
                 recovered_attribute = AttributeCapabilityResult.model_validate(
                     retry_update["attribute_result"]
                 )
-            else:
-                image_update = execute_images_node(snapshot.values, image_executor)
-                if inspect.isawaitable(image_update):
-                    image_update = await image_update
-                if not isinstance(image_update, dict) or image_update.get("image_result") is None:
-                    raise ValueError(
-                        "图片能力当前没有可恢复的结果，请先刷新图片外部任务"
-                    )
-                recovered_image = ImageGroups.model_validate(image_update["image_result"])
-
-        if recovered_image is not None:
-            if recovered_title is not None:
-                await app.aupdate_state(
-                    runtime_config,
-                    {
-                        "title_result": recovered_title,
-                        "error": "",
-                        "draft_issues": [],
-                    },
-                    as_node="execute_title",
-                )
-            if recovered_attribute is not None:
-                await app.aupdate_state(
-                    runtime_config,
-                    {
-                        "attribute_result": recovered_attribute,
-                        "error": "",
-                        "draft_issues": [],
-                    },
-                    as_node="execute_attributes",
-                )
-            await app.aupdate_state(
-                runtime_config,
-                {
-                    "image_result": recovered_image,
-                    "error": "",
-                    "draft_issues": [],
-                },
-                as_node="execute_images",
-            )
-            snapshot = await app.aget_state(runtime_config)
         if snapshot.next:
             pending_interrupts = [
                 item
@@ -1015,8 +907,7 @@ async def run_listing_agent(
                     attribute_dependencies=attribute_dependencies,
                     checkpoint_config=checkpoint_config,
                     attribute_executor=attribute_executor,
-                    image_executor=image_executor,
-                    capability_timeout_seconds=capability_timeout_seconds,
+                                capability_timeout_seconds=capability_timeout_seconds,
                 )
                 if resume_values:
                     final_state = await app.ainvoke(

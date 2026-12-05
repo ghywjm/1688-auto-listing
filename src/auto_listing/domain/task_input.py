@@ -13,7 +13,6 @@ from auto_listing.domain.agent_session import ListingExecutionInput
 
 InputSlot = Literal[
     "sku",
-    "moban",
     "detail_image",
     "main",
     "main_video",
@@ -26,7 +25,7 @@ class TaskInputFile(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    slot: InputSlot
+    slot: str  # 历史不可变快照保留原始角色；不作为新增上传的允许列表。
     relative_path: str = Field(min_length=1)
     original_name: str = Field(min_length=1)
     media_type: str = Field(min_length=1)

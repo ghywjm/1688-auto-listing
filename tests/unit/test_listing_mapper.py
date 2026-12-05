@@ -34,7 +34,7 @@ def _mapping_inputs() -> tuple[
         ),
         selected_title="保温杯",
         images=DraftImages(
-            image_urls_id=["1", "0", "0"],
+
             main_images=["https://source/main.jpg"],
         ),
         confirmed=True,

@@ -22,7 +22,6 @@ langgraph-checkpoint-sqlite>=3.1,<4
 aiosqlite>=0.20,<1
 
 # Runtime: external services and file/image processing
-cozepy>=0.20,<1
 Pillow>=10,<12
 openpyxl>=3.1,<4
 

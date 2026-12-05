@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, JsonValue
 from auto_listing.domain.agent_session import AgentMessage
 
 
-AssistantCapability = Literal["title", "attributes", "images"]
+AssistantCapability = Literal["title", "attributes"]
 
 
 class AssistantIntent(StrEnum):

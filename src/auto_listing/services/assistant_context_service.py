@@ -12,14 +12,12 @@ _ASSET_SLOTS = (
     "main",
     "sku",
     "detail_image",
-    "moban",
     "main_video",
     "intro_video",
 )
 _CAPABILITY_RESULT_KEYS = {
     "title": "title_result",
     "attributes": "attribute_result",
-    "images": "image_result",
 }
 
 
@@ -55,8 +53,6 @@ class AssistantContextService:
             missing_inputs.append("SKU 颜色")
         if asset_counts["main"] < 1:
             missing_inputs.append("主图")
-        if asset_counts["sku"] < 1:
-            missing_inputs.append("SKU 图")
 
         run = self.session_repo.latest_agent_run(session_id)
         recent_errors = [

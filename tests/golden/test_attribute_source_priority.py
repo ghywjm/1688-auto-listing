@@ -213,7 +213,7 @@ def test_a003_required_attributes_block_draft_confirmation():
             ),
         ],
         images=DraftImages(
-            image_urls_id=["1"],
+
             main_images=["https://img/main.jpg"],
         ),
         confirmed=False,  # Must be False
@@ -284,7 +284,7 @@ def test_a003_required_attributes_block_draft_confirmation():
             ),
         ],
         images=DraftImages(
-            image_urls_id=["1"],
+
             main_images=["https://img/main.jpg"],
         ),
         confirmed=True,  # Can be True now
@@ -470,7 +470,7 @@ def test_a006_attribute_validation_before_confirmation():
             ),
         },
         skus=[],
-        images=DraftImages(image_urls_id=[], main_images=[]),
+        images=DraftImages( main_images=[]),
         confirmed=False,  # Validation not passed
         created_at=now,
         updated_at=now,
@@ -530,7 +530,7 @@ def test_a006_attribute_validation_before_confirmation():
             ),
         },
         skus=[],
-        images=DraftImages(image_urls_id=[], main_images=[]),
+        images=DraftImages( main_images=[]),
         confirmed=False,
         created_at=now,
         updated_at=now,
@@ -586,7 +586,7 @@ def test_a006_attribute_validation_before_confirmation():
             ),
         },
         skus=[],
-        images=DraftImages(image_urls_id=[], main_images=[]),
+        images=DraftImages( main_images=[]),
         confirmed=True,  # Can be confirmed now
         created_at=now,
         updated_at=now,

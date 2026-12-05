@@ -633,33 +633,6 @@ def list_capabilities(
     return get_capability_state_service(request).get(session_id, run_id=run_id)
 
 
-@router.post(
-    "/sessions/{session_id}/capabilities/{capability}/refresh",
-    response_model=CapabilityActionResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-)
-def refresh_capability(
-    session_id: str,
-    capability: CapabilityName,
-    request: Request,
-) -> CapabilityActionResponse:
-    """只查询已有的外部执行，不创建新的提交。"""
-    try:
-        result = get_agent_session_command_service(request).refresh_capability(
-            session_id, capability
-        )
-    except AgentSessionCommandError as exc:
-        code = 503 if "尚未配置" in str(exc) else 409
-        raise HTTPException(status_code=code, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return CapabilityActionResponse(
-        capability=capability,
-        action="refresh",
-        status=result.status,
-        run_id=result.run_id,
-        detail=result.detail,
-    )
 
 
 @router.post(
@@ -691,33 +664,6 @@ async def resume_capability(
     )
 
 
-@router.post(
-    "/sessions/{session_id}/capabilities/{capability}/retry",
-    response_model=CapabilityActionResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-)
-def retry_capability(
-    session_id: str,
-    capability: CapabilityName,
-    request: Request,
-) -> CapabilityActionResponse:
-    """执行已接入的单能力重试；未接入的能力明确返回不可用。"""
-    try:
-        result = get_agent_session_command_service(request).retry_capability(
-            session_id, capability
-        )
-    except AgentSessionCommandError as exc:
-        code = 503 if "尚未配置" in str(exc) else 409
-        raise HTTPException(status_code=code, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return CapabilityActionResponse(
-        capability=capability,
-        action="retry",
-        status=result.status,
-        run_id=result.run_id,
-        detail=result.detail,
-    )
 
 
 @router.post("/sessions/{session_id}/interactions/{interaction_id}/resolve",

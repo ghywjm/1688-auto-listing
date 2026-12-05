@@ -6,8 +6,6 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from auto_listing.domain.task_input import InputSlot
-
 
 class SessionAsset(BaseModel):
     """描述一份已校验且可在重启后读取的 Session 素材。"""
@@ -16,7 +14,7 @@ class SessionAsset(BaseModel):
 
     asset_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
     session_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
-    slot: InputSlot
+    slot: str  # 已存素材保留原始角色；新增上传在素材入口校验当前槽位。
     original_name: str = Field(min_length=1)
     media_type: str = Field(min_length=1)
     size_bytes: int = Field(gt=0)

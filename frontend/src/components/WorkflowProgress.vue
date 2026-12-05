@@ -58,7 +58,7 @@ function symbol(status) {
 }
 </script>
 <template>
-  <section class="workflow-branches" aria-label="三路执行流程">
+  <section class="workflow-branches" aria-label="标题与属性执行流程">
     <article
       v-for="lane in lanes"
       :key="lane.name"

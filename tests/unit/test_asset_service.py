@@ -52,7 +52,7 @@ def test_build_upload_plan_keeps_fixed_image_roles_and_sha256() -> None:
     plan = build_upload_plan(
         "JOB-1",
         DraftImages(
-            image_urls_id=["1", "1", "1"],
+
             main_images=["https://93.184.216.34/main.jpg"],
             detail_images=["https://93.184.216.34/detail.jpg"],
             sku_images=["https://93.184.216.34/sku.jpg"],
@@ -71,7 +71,7 @@ def test_build_upload_plan_keeps_fixed_image_roles_and_sha256() -> None:
 def test_build_upload_plan_rejects_non_image_response() -> None:
     """验证下载地址返回非图片内容类型时不能进入相册上传阶段。"""
     images = DraftImages(
-        image_urls_id=["1", "0", "0"],
+
         main_images=["https://93.184.216.34/main.jpg"],
     )
 
@@ -92,7 +92,7 @@ def test_build_upload_plan_rejects_non_image_response() -> None:
 def test_build_upload_plan_rejects_private_network_source_before_request() -> None:
     """远程图片不得访问本机、私网或云元数据地址。"""
     images = DraftImages(
-        image_urls_id=["1", "0", "0"],
+
         main_images=["http://127.0.0.1/internal.jpg"],
     )
     client = httpx.Client(
@@ -114,7 +114,7 @@ def test_build_upload_plan_rejects_redirect_to_private_network() -> None:
         return httpx.Response(302, headers={"location": "http://169.254.169.254/latest"})
 
     images = DraftImages(
-        image_urls_id=["1", "0", "0"],
+
         main_images=["http://93.184.216.34/main.jpg"],
     )
 
@@ -138,7 +138,7 @@ def test_build_upload_plan_stops_stream_when_image_exceeds_limit() -> None:
         chunks_read += 1
 
     images = DraftImages(
-        image_urls_id=["1", "0", "0"],
+
         main_images=["http://93.184.216.34/main.jpg"],
     )
     client = httpx.Client(
@@ -163,7 +163,7 @@ def test_upload_missing_images_reuses_existing_sha256_reference() -> None:
     plan = build_upload_plan(
         "JOB-1",
         DraftImages(
-            image_urls_id=["1", "0", "0"],
+
             main_images=["https://93.184.216.34/main.jpg"],
         ),
         httpx.Client(
@@ -202,11 +202,11 @@ def test_upload_plan_and_album_upload_reuse_localized_file(tmp_path: Path) -> No
     image_bytes = b"local-image"
     local_path.write_bytes(image_bytes)
     images = DraftImages(
-        image_urls_id=["1", "0", "0"],
+
         main_images=["https://expired.example/main.png"],
     )
     local_images = DraftImages(
-        image_urls_id=["1", "0", "0"],
+
         main_images=["images/original/main-01.png"],
     )
     client = httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail("不应访问远程 URL")))

@@ -91,7 +91,7 @@ const stats = computed(() => [
     ),
   ).length,
 ]);
-const workflowLabels = { title: "标题", attributes: "属性", images: "图片" };
+const workflowLabels = { title: "标题", attributes: "属性" };
 const states = [
   "READY_FOR_PUBLISH",
   "PUBLISHED",

@@ -72,7 +72,7 @@ def test_build_payload_maps_uploaded_main_detail_and_sku_images() -> None:
             )
         ],
         images=DraftImages(
-            image_urls_id=["1", "1", "1"],
+
             main_images=["https://source/main.jpg"],
             detail_images=["https://source/detail.jpg"],
             sku_images=["https://source/sku.jpg"],
@@ -157,7 +157,7 @@ def test_build_payload_merges_multiple_detail_images_into_single_canvas() -> Non
         ),
         selected_title="不锈钢保温杯",
         images=DraftImages(
-            image_urls_id=["1", "1", "1"],
+
             main_images=["https://source/main.jpg"],
             detail_images=["https://source/detail1.jpg", "https://source/detail2.jpg"],
             sku_images=[],
@@ -237,7 +237,7 @@ def test_build_payload_submits_buyer_protection_service_codes_as_sps_code() -> N
         ),
         selected_title="不锈钢保温杯",
         images=DraftImages(
-            image_urls_id=["1", "0", "0"],
+
             main_images=["https://source/main.jpg"],
         ),
         confirmed=True,
@@ -290,7 +290,7 @@ def test_build_payload_defers_custom_delivery_schedule_until_after_publish() -> 
         ),
         selected_title="贝雷帽",
         images=DraftImages(
-            image_urls_id=["1", "0", "0"],
+
             main_images=["https://source/main.jpg"],
         ),
         customization=CustomizationDraft(
@@ -355,7 +355,7 @@ def test_build_payload_omits_buyer_protection_when_no_codes_selected() -> None:
         ),
         selected_title="不锈钢保温杯",
         images=DraftImages(
-            image_urls_id=["1", "0", "0"],
+
             main_images=["https://source/main.jpg"],
         ),
         confirmed=True,
@@ -406,7 +406,7 @@ def test_build_payload_submits_primary_video_when_main_video_id_provided() -> No
         ),
         selected_title="不锈钢保温杯",
         images=DraftImages(
-            image_urls_id=["1", "0", "0"],
+
             main_images=["https://source/main.jpg"],
         ),
         confirmed=True,
@@ -460,7 +460,7 @@ def test_build_payload_omits_primary_video_when_main_video_id_absent() -> None:
         ),
         selected_title="不锈钢保温杯",
         images=DraftImages(
-            image_urls_id=["1", "0", "0"],
+
             main_images=["https://source/main.jpg"],
         ),
         confirmed=True,
@@ -511,7 +511,7 @@ def test_build_payload_submits_intro_video_when_intro_video_id_provided() -> Non
         ),
         selected_title="不锈钢保温杯",
         images=DraftImages(
-            image_urls_id=["1", "0", "0"],
+
             main_images=["https://source/main.jpg"],
         ),
         confirmed=True,
@@ -565,7 +565,7 @@ def test_build_payload_submits_both_main_and_intro_video_ids() -> None:
         ),
         selected_title="不锈钢保温杯",
         images=DraftImages(
-            image_urls_id=["1", "0", "0"],
+
             main_images=["https://source/main.jpg"],
         ),
         confirmed=True,
@@ -642,7 +642,7 @@ def test_build_payload_maps_live_schema_terms_and_checkbox_values() -> None:
         sale_properties={},
         skus=[],
         images=DraftImages(
-            image_urls_id=["1", "1", "1"],
+
             main_images=["https://source/main.jpg"],
             detail_images=["https://source/detail.jpg"],
             sku_images=[],
@@ -931,7 +931,7 @@ def test_build_dynamic_components_formats_cbucheckbox_as_array_for_multiple() ->
         selected_title="帽",
         trade={"mixBatch": {"value": 17026}},
         images=DraftImages(
-            image_urls_id=["1", "0", "0"],
+
             main_images=["https://source/main.jpg"],
         ),
         confirmed=True,
@@ -981,7 +981,7 @@ def test_build_dynamic_components_formats_cbucheckbox_scalar_for_single() -> Non
         selected_title="帽",
         trade={"privacy": {"value": 18626}},
         images=DraftImages(
-            image_urls_id=["1", "0", "0"],
+
             main_images=["https://source/main.jpg"],
         ),
         confirmed=True,
@@ -1119,7 +1119,7 @@ def test_build_payload_formats_style_multi_select_as_object_array() -> None:
             )
         },
         images=DraftImages(
-            image_urls_id=["1"],
+
             main_images=["https://source/main.jpg"],
             detail_images=[],
             sku_images=[],

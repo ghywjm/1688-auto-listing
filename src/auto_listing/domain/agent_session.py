@@ -262,10 +262,6 @@ class ListingExecutionInput(BaseModel):
     current_title: str | None = None
     brand_name: str | None = None
 
-    # 图片策略/指令
-    image_policy: str | None = None
-    image_instruction: str | None = None
-
     # 用户确认的业务偏好
     preferences: dict[str, JsonValue] = Field(default_factory=dict)
 

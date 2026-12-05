@@ -377,7 +377,7 @@ def test_v2_lists_server_tasks_with_filters_pagination_and_workflow_budget(
         "max_attempts": 3,
         "last_error": None,
     }
-    assert body["items"][0]["workflows"]["images"]["status"] == "NOT_STARTED"
+    assert body["items"][0]["workflows"]["attributes"]["status"] == "NOT_STARTED"
     assert body["items"][0]["workflows"]["attributes"]["attempts_used"] == 0
 
 

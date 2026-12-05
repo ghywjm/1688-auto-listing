@@ -1,4 +1,4 @@
-"""验证 Coze 和代码化模型配置能进入正式运行时。"""
+"""验证代码化模型配置能进入正式运行时。"""
 
 import importlib
 
@@ -10,19 +10,6 @@ from auto_listing.config.model_config import (
 )
 
 
-def test_settings_loads_coze_configuration(
-    monkeypatch,
-) -> None:
-    """Coze 图片环境变量必须进入生产配置。"""
-    monkeypatch.setenv("COZE_ACCESS_TOKEN", "coze-token")
-    monkeypatch.setenv("COZE_WORKFLOW_ID", "coze-workflow")
-
-    settings = Settings(_env_file=None)
-
-    assert settings.coze_access_token is not None
-    assert settings.coze_access_token.get_secret_value() == "coze-token"
-    assert settings.coze_workflow_id is not None
-    assert settings.coze_workflow_id.get_secret_value() == "coze-workflow"
 
 
 def test_settings_loads_per_node_model_configuration(tmp_path, monkeypatch) -> None:

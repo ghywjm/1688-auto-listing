@@ -24,7 +24,7 @@ from auto_listing.services.retry_service import (
     invoke_model_with_fallback,
 )
 
-_CAPABILITIES = {"title", "attributes", "images"}
+_CAPABILITIES = {"title", "attributes"}
 
 
 class _AssistantIntentCandidate(BaseModel):
@@ -135,7 +135,7 @@ class AssistantIntentParser:
             "你是1688商品发布系统的意图解析器。"
             "你没有执行权限，只能根据用户消息和服务端事实选择一个受控意图。"
             f"允许的意图：{intents}。"
-            "能力名称只允许 title、attributes、images。"
+            "能力名称只允许 title、attributes。"
             "不得输出SQL、URL、函数名、凭证、外部任务ID或未注册工具。"
             "无法确定时选择 GENERAL_GUIDANCE，并返回空参数。"
         )

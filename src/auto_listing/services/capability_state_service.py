@@ -1,4 +1,4 @@
-"""聚合工作台、助手与命令层共用的三路能力事实。"""
+"""聚合工作台、助手与命令层共用的标题与属性能力事实。"""
 
 from __future__ import annotations
 
@@ -10,23 +10,20 @@ from auto_listing.application.ports import AgentSessionRepository, ArtifactRepos
 from auto_listing.domain.agent_run import AgentRunStatus
 from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
 
-CapabilityName = Literal["title", "attributes", "images"]
+CapabilityName = Literal["title", "attributes"]
 CapabilityAction = Literal["refresh", "retry", "resume", "view"]
 
 _LABELS: dict[CapabilityName, str] = {
     "title": "标题生成",
     "attributes": "同行属性",
-    "images": "图片处理",
 }
 _RESULT_KEYS: dict[CapabilityName, str] = {
     "title": "title_result",
     "attributes": "attribute_result",
-    "images": "image_result",
 }
 _NORMALIZED_PATHS: dict[CapabilityName, str] = {
     "title": "title/normalized.json",
     "attributes": "attributes/normalized.v2.json",
-    "images": "images/groups.json",
 }
 
 
@@ -47,7 +44,7 @@ class CapabilityState(BaseModel):
 
 
 class CapabilityStates(BaseModel):
-    """同一 Session 的三路能力事实快照。"""
+    """同一 Session 的标题与属性能力事实快照。"""
 
     session_id: str
     task_id: str | None
@@ -56,7 +53,7 @@ class CapabilityStates(BaseModel):
 
     @property
     def available_actions(self) -> list[str]:
-        """汇总三路能力当前允许的全部操作名称。"""
+        """汇总标题与属性能力当前允许的全部操作名称。"""
         return sorted(
             {
                 action
@@ -83,7 +80,7 @@ class CapabilityStateService:
         )
 
     def get(self, session_id: str, run_id: str | None = None) -> CapabilityStates:
-        """聚合指定 Session 和 Run 的三路能力事实。"""
+        """聚合指定 Session 和 Run 的标题与属性能力事实。"""
         session = self.session_repo.load(session_id)
         task_id = session.active_task_id
         run = (
@@ -204,20 +201,9 @@ class CapabilityStateService:
 
         remaining = ledger.remaining_attempts if ledger else 3
         actions: list[CapabilityAction] = []
-        if name == "images" and technical in {
-            "SUBMISSION_STARTED",
-            "QUEUED",
-            "RUNNING",
-            "WAITING_EXTERNAL",
-        }:
-            actions.append("refresh")
-        if name == "images" and technical in {"FAILED", "INVALID"} and remaining > 0:
-            actions.append("retry")
         if name in {"title", "attributes"} and technical == "FAILED" and remaining > 0:
             actions.append("resume")
         if technical in {"WAITING_USER", "WAITING_EXTERNAL"}:
-            actions.append("resume")
-        if name == "images" and normalized is not None and not isinstance(result, dict):
             actions.append("resume")
         if normalized is not None or status_artifact is not None:
             actions.append("view")

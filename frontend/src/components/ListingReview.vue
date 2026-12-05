@@ -1122,7 +1122,7 @@ async function submitPublish() {
           {
             title: "标题处理",
             attributes: "属性处理",
-            images: "图片处理",
+            images: "商品图片",
             workflow: "流程异常",
             assembly: "草稿组装",
             preparation: "发布准备",

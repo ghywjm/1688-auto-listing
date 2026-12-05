@@ -1,4 +1,4 @@
-"""持久化停止三路工作流任务。"""
+"""持久化停止上架工作流任务。"""
 
 from auto_listing.application.ports import TaskRepository
 from auto_listing.domain.task import ListingTask, TaskState, transition_task_state
@@ -12,7 +12,7 @@ class TaskStopService:
         self.task_repository = task_repository
 
     def stop(self, task_id: str, *, expected_revision: int) -> ListingTask:
-        """停止正在进入或执行三路工作流的任务。"""
+        """停止正在进入或执行上架工作流的任务。"""
         task = self.task_repository.load(task_id)
         if task.state is TaskState.WORKFLOW_STOPPED:
             return task

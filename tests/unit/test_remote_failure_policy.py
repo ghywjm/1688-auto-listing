@@ -14,7 +14,7 @@ def _failed(message: str, raw_response: dict[str, object] | None = None):
 
 
 def test_disabled_api_key_is_not_retryable() -> None:
-    """Coze 节点的已禁用 API Key 必须人工修复配置。"""
+    """远程图片服务 节点的已禁用 API Key 必须人工修复配置。"""
     result = _failed(
         "401 Unauthorized",
         {"code": "API_KEY_DISABLED", "message": "API key is disabled"},

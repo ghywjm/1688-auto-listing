@@ -93,7 +93,7 @@ def test_g004_custom_sale_property_negative_ids_consistent():
             ),
         ],
         images=DraftImages(
-            image_urls_id=["1", "0", "0"],
+
             main_images=["https://source/main.jpg"],
         ),
         confirmed=True,
@@ -241,7 +241,7 @@ def test_g005_sku_image_explicit_binding_required():
             ),
         ],
         images=DraftImages(
-            image_urls_id=["1", "2", "3"],
+
             main_images=["https://img/white.jpg", "https://img/black.jpg", "https://img/red.jpg"],
         ),
         confirmed=True,

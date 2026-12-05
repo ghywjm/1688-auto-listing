@@ -57,7 +57,7 @@ function scrollToSection(id) {
           <div>
             <h2>快速开始：先理解完整流程</h2>
             <p>
-              一次任务由商品输入开始，标题、属性和图片三路能力分别执行，结果汇合后再按创建任务时选择的发布策略继续。
+              一次任务由商品输入开始，标题和属性分别执行。完成后在商品表单核对资料、添加上架图片，再确认下一步。
             </p>
           </div>
         </header>
@@ -71,8 +71,8 @@ function scrollToSection(id) {
             ><span>补齐字段并选择本次发布策略</span>
           </div>
           <div class="workflow-step">
-            <b>03</b><strong>三路执行</strong
-            ><span>标题、属性、图片分别处理</span>
+            <b>03</b><strong>生成资料</strong
+            ><span>标题和属性分别处理</span>
           </div>
           <div class="workflow-step">
             <b>04</b><strong>检查结果</strong
@@ -180,7 +180,7 @@ function scrollToSection(id) {
           <div>
             <h2>执行与恢复：看清每一路真实状态</h2>
             <p>
-              标题、属性与图片三路能力相互独立。工作台展示流式执行节点、每路能力状态和可用恢复动作，不会把等待或失败显示成完成。
+              标题和属性独立执行。工作台展示流式执行节点、每路能力状态和可用恢复动作；图片在商品表单中添加、修改和绑定 SKU。
             </p>
           </div>
         </header>
@@ -207,7 +207,7 @@ function scrollToSection(id) {
             </article>
             <article class="manual-step">
               <div>
-                <h3>再看三路能力与最近事件</h3>
+                <h3>再看标题、属性与最近事件</h3>
                 <p>
                   核对标题、属性、图片各自的技术状态、尝试次数和最近错误，判断影响范围。
                 </p>
@@ -235,7 +235,7 @@ function scrollToSection(id) {
           <div class="chapter-note">
             <strong>完成标志</strong>
             <p>
-              三路能力已经得到明确结果，草稿所需字段汇合完成，页面进入与所选发布策略对应的下一阶段。
+              标题和属性已经得到明确结果，页面进入商品表单。补齐资料和图片并确认后继续组装草稿。
             </p>
           </div>
           <div class="chapter-note issue">

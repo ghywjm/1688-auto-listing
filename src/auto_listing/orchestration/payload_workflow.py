@@ -267,7 +267,7 @@ class PayloadWorkflow:
         """每张图片独立落盘，后续图片失败不丢弃已下载的成果。"""
         from hashlib import sha256
         from pathlib import Path
-        groups = {"image_urls_id": images.image_urls_id}
+        groups = {}
         cache_path = "images/download_cache.json"
         cache = self.artifact_store.read_json(job_id, cache_path) if self.artifact_store.exists(job_id, cache_path) else {}
         for role in ("main_images", "detail_images", "sku_images"):

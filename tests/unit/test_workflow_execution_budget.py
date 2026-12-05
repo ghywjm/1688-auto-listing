@@ -36,11 +36,11 @@ def test_fourth_remote_execution_is_rejected_after_restart(tmp_path: Path) -> No
     """服务重建后也不能创建第四次远端执行。"""
     budget = _budget(tmp_path)
     for _ in range(3):
-        budget.reserve("TASK-1", "images")
+        budget.reserve("TASK-1", "attributes")
 
     restored = _budget(tmp_path)
     with pytest.raises(WorkflowExecutionLimitError, match="3/3"):
-        restored.reserve("TASK-1", "images")
+        restored.reserve("TASK-1", "attributes")
 
 
 def test_submission_result_updates_reserved_attempt_without_consuming_another(

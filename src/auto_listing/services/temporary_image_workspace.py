@@ -73,7 +73,6 @@ class TemporaryImageWorkspace:
                 paths.append(relative_path)
             groups[prefix] = paths
         return DraftImages(
-            image_urls_id=images.image_urls_id,
             main_images=groups["main"],
             detail_images=groups["detail"],
             sku_images=groups["sku"],

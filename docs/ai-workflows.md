@@ -2,13 +2,12 @@
 
 ## 总体结构
 
-Agent Run 同时启动三路能力：
+Agent Run 同时启动标题和属性能力，图片资料由人工表单管理：
 
 - `title`：本地代码化标题图，调用图搜、生意参谋、搜索建议和模型节点。
 - `attributes`：本地代码化属性图，调用同行属性服务、聚水潭、1688 类目和 Schema。
-- `images`：Coze 图片工作流，由内部适配器提交、查询并验证输出。
 
-三路能力独立保存执行账本和 checkpoint。任一能力等待外部服务或人工处理时，其他能力可以继续；
+标题和属性能力独立保存执行账本和 checkpoint。任一能力等待外部服务或人工处理时，另一能力可以继续；
 恢复操作不得再次提交已经获得远端 ID 的任务。
 
 ## 标题能力
@@ -65,14 +64,9 @@ HTTP 客户端在节点退出时关闭。该改动不涉及图搜或搜索下拉
 
 同行属性不能覆盖 SKU、库存、价格或官方 ID；没有证据的必填项必须明确阻断，不能虚构。
 
-## 图片能力
+## 图片资料
 
-图片输入按 Session 素材槽位上传：`main`、`sku`、`detail_image`、`moban`、`main_video` 和
-`intro_video`。Coze 内部执行器上传所需文件并提交工作流，完成后必须返回有效图片分组；平台
-状态为成功但图片字段为空仍按本地失败处理。
-
-图片能力支持单独刷新、恢复和重试。标题或属性完成后无需等待图片才能展示结果；最终草稿汇合
-仍要求三个分支都达到可用状态。
+本项目只负责管理用户上传的商品原图、详情图、SKU 图和发布素材。自动生图服务已移除；创建页上传的图片经过 Session 素材校验后，在发布前确认表单中编辑和复用。图片处理只做格式、尺寸和安全路径校验，不创建外部图片生成任务。
 
 ## 状态与操作
 
@@ -87,9 +81,7 @@ GET /api/v2/agent/sessions/{session_id}/capabilities
 快照和命令权限读取同一结果，前端不复制恢复规则。
 
 ```text
-POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/refresh
 POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/resume
-POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/retry
 ```
 
 验证码、登录态或人工确认通过 pending interaction 暴露。用户完成外部操作后，工作台提交
@@ -104,6 +96,6 @@ Session、素材、最新 Run、能力状态、事件和 pending interaction，�
 重试策略解析为白名单意图；主模型超时、无额度或返回无效结构时切换备用模型，再失败则降级为
 通用指导，不能阻断创建页。
 
-副作用动作包含修改草稿、创建任务、重试能力、恢复能力和停止任务。动作携带 Session revision、
+副作用动作包含修改草稿、创建任务、恢复能力和停止任务。动作携带 Session revision、
 任务 revision、参数摘要和十分钟有效期；相同参数的重复确认幂等，不同参数不会误复用旧动作。
 发布、删除任务和运营配置不在第一版助手权限内。

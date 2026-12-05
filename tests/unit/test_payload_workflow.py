@@ -38,7 +38,7 @@ class FakeDraftReader:
             ),
             selected_title="保温杯",
             images=DraftImages(
-                image_urls_id=["1", "0", "0"],
+
                 main_images=["https://93.184.216.34/main.jpg"],
             ),
             skus=[

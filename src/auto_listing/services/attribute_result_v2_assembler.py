@@ -6,7 +6,6 @@ from decimal import Decimal
 
 from pydantic import JsonValue
 
-from auto_listing.domain.ai_workflows import ImageGroups
 from auto_listing.domain.title_capability import TitleCapabilityResult
 from auto_listing.domain.attribute_workflows import (
     AttributeSkuResultV2,
@@ -35,7 +34,7 @@ def assemble_attribute_result_v2(
     attribute_result: AttributeWorkflowOutputV2,
     schema: NormalizedSchema,
     title_result: TitleCapabilityResult,
-    image_groups: ImageGroups,
+    image_groups: DraftImages,
     operations_profile: EffectiveOperationsProfile,
     *,
     job_id: str,
@@ -76,7 +75,6 @@ def assemble_attribute_result_v2(
         sale_properties=sale_properties,
         skus=skus,
         images=DraftImages(
-            image_urls_id=image_groups.image_urls_id,
             main_images=image_groups.main_images,
             detail_images=image_groups.detail_images,
             sku_images=image_groups.sku_images,
@@ -96,7 +94,7 @@ def build_partial_attribute_result_v2(
     attribute_result: AttributeWorkflowOutputV2,
     schema: NormalizedSchema,
     title_result: TitleCapabilityResult,
-    image_groups: ImageGroups,
+    image_groups: DraftImages,
     *,
     job_id: str,
     videos: DraftVideos | None = None,
@@ -138,7 +136,6 @@ def build_partial_attribute_result_v2(
         selected_title=title_result.selected_title or "",
         attributes=attributes,
         images=DraftImages(
-            image_urls_id=image_groups.image_urls_id,
             main_images=image_groups.main_images,
             detail_images=image_groups.detail_images,
             sku_images=image_groups.sku_images,
@@ -498,7 +495,7 @@ def _build_dynamic_values(
 def _bind_sku_images(
     skus: list[DraftSku],
     sale_properties: dict[str, DraftSaleProperty],
-    images: ImageGroups,
+    images: DraftImages,
 ) -> tuple[list[DraftSku], dict[str, DraftSaleProperty]]:
     """按 sku_code 或 image_binding_key 精确绑定 SKU 图及销售属性图。"""
     bindings = images.sku_image_bindings

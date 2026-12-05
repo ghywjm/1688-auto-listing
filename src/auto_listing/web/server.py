@@ -20,7 +20,6 @@ from auto_listing.web.security import ApiKeyMiddleware, SecurityHeadersMiddlewar
 from auto_listing.web.task_v2_routes import (
     DraftAssemblyProtocol,
     DraftVideoWorkflowProtocol,
-    ImageOptimizationProtocol,
     IntelligentDetailProtocol,
     PayloadPreparationProtocol,
     PublishWorkflowProtocol,
@@ -62,7 +61,6 @@ def create_app(
     draft_assembly_workflow: DraftAssemblyProtocol | None = None,
     draft_video_workflow: DraftVideoWorkflowProtocol | None = None,
     intelligent_detail_workflow: IntelligentDetailProtocol | None = None,
-    image_optimization_workflow: ImageOptimizationProtocol | None = None,
     shop_credential_manager: object | None = None,
     settings: object | None = None,
     api_key: str | None = None,
@@ -71,7 +69,6 @@ def create_app(
     session_asset_store: SessionAssetStore | None = None,
     task_commit_service: TaskCommitService | None = None,
     agent_run_scheduler: AgentRunScheduler | None = None,
-    ai_workflow: object | None = None,
     agent_session_command_service: AgentSessionCommandService | None = None,
     session_assistant_service: SessionAssistantService | None = None,
     capability_state_service: CapabilityStateService | None = None,
@@ -111,14 +108,12 @@ def create_app(
     app.state.draft_assembly_workflow = draft_assembly_workflow
     app.state.draft_video_workflow = draft_video_workflow
     app.state.intelligent_detail_workflow = intelligent_detail_workflow
-    app.state.image_optimization_workflow = image_optimization_workflow
     app.state.shop_credential_manager = shop_credential_manager
     app.state.settings = settings
     app.state.agent_session_repository = agent_session_repository
     app.state.session_asset_store = session_asset_store
     app.state.task_commit_service = task_commit_service
     app.state.agent_run_scheduler = agent_run_scheduler
-    app.state.ai_workflow = ai_workflow
     if capability_state_service is None and agent_session_repository is not None:
         output_dir = getattr(settings, "resolved_output_dir", None)
         capability_state_service = CapabilityStateService(
@@ -135,7 +130,6 @@ def create_app(
             task_commit_service=task_commit_service,
             agent_run_scheduler=agent_run_scheduler,
             task_stop_service=task_stop_service,
-            ai_workflow=ai_workflow,
             available_actions_provider=(
                 capability_state_service.available_actions
                 if capability_state_service is not None

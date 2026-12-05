@@ -1,4 +1,4 @@
-"""定义百炼标题和 Coze 图片工作流的输入、输出与远程状态模型。"""
+"""定义标题输入、候选结果与远程任务状态模型。"""
 
 from __future__ import annotations
 
@@ -90,28 +90,3 @@ class TitleResult(BaseModel):
 
     raw_text: str
     candidates: list[str] = Field(default_factory=list)
-
-
-class ImageWorkflowInput(BaseModel):
-    """表示 Coze 图片工作流开始节点的全部正式输入字段。"""
-
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
-
-    main_image: list[str] = Field(default_factory=list)
-    moban: str = Field(min_length=1)
-    detail_image: list[str] = Field(default_factory=list)
-    platform: str = "1688"
-    parameters: str = ""
-    product_name: str = Field(default="", alias="Product_Name")
-    filename: str = ""
-
-
-class ImageGroups(BaseModel):
-    """保存 Coze 返回的标签以及切分后的三类图片 URL。"""
-
-    image_urls: list[str]
-    image_urls_id: list[str]
-    main_images: list[str] = Field(min_length=1)
-    detail_images: list[str]
-    sku_images: list[str]
-    sku_image_bindings: dict[str, str] = Field(default_factory=dict)

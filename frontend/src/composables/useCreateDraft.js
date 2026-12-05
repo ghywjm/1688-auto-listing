@@ -17,7 +17,6 @@ export const assetSlots = {
   main: ["主图", 1],
   sku: ["SKU 图片", 30],
   detail_image: ["详情图", 30],
-  moban: ["模板图", 1],
   main_video: ["主图视频", 1],
   intro_video: ["介绍视频", 1],
 };
@@ -110,8 +109,7 @@ export function useCreateDraft() {
       Number(Boolean(form.categoryIntent.trim())) +
       Number(Boolean(normalizeSkuColors(form.skuColors).length)) +
       Number(
-        assets.value.some((a) => a.slot === "main") &&
-          assets.value.some((a) => a.slot === "sku"),
+        assets.value.some((a) => a.slot === "main"),
       ),
   );
   function count(slot) {
@@ -411,11 +409,10 @@ export function useCreateDraft() {
       !form.productName.trim() ||
       !form.categoryIntent.trim() ||
       !normalizeSkuColors(form.skuColors).length ||
-      !count("main") ||
-      !count("sku")
+      !count("main")
     )
       return notify(
-        "请填写商品名称、类目和 SKU 颜色，并上传主图和至少一张 SKU 图片",
+        "请填写商品名称、类目和 SKU 颜色，并上传商品主图",
         true,
       );
     creating.value = true;

@@ -1,7 +1,6 @@
 # 1688 商品自动上架服务
 
-当前生产主链以 Agent Session 为唯一创建入口。标题和属性由本地代码化能力执行，图片由
-Coze 工作流执行；三路能力独立保存状态、支持单能力刷新、恢复和重试，汇合后生成草稿并
+当前生产主链以 Agent Session 为唯一创建入口。标题和属性由本地代码化能力执行，商品图片由用户在表单中管理；标题和属性能力独立保存状态，汇合后生成草稿并
 进入发布确认。
 
 浏览器使用一套 Web 工作区：任务列表、创建任务、执行工作台和运营配置。旧 `/api/jobs/*`、
@@ -48,7 +47,7 @@ cp .env.example .env
 - 服务：`AUTO_LISTING_API_KEY`、输出目录、输入目录和请求体上限。
 - 代码化标题：图搜、生意参谋、搜索建议服务以及模型配置。
 - 代码化属性：同行属性异步服务、聚水潭、1688 类目与 Schema 凭证、相关性模型。
-- 图片：`COZE_ACCESS_TOKEN`、`COZE_WORKFLOW_ID`。
+- 图片：由创建页和发布前确认表单管理，不接入自动生图服务。
 - 发布：1688 App Key、App Secret、Access Token、相册和运营工作簿。
 - 模型重试：统一超时、指数退避和备用 OpenAI 兼容中转站。
 
@@ -65,10 +64,10 @@ cp .env.example .env
 
 1. `POST /api/v2/agent/sessions` 创建 Session。
 2. `PATCH /api/v2/agent/sessions/{session_id}/draft` 同步商品事实和发布策略。
-3. `POST /api/v2/agent/sessions/{session_id}/assets` 分槽位上传主图、SKU 图、详情图、模板图和视频。
+3. `POST /api/v2/agent/sessions/{session_id}/assets` 分槽位上传主图、SKU 图、详情图和视频。
 4. `POST /api/v2/agent/sessions/{session_id}/commit` 固化输入并创建 v2 任务。
 5. `POST /api/v2/agent/sessions/{session_id}/runs` 启动 Agent Run。
-6. 工作台读取任务、Run、事件、三路能力和待处理交互。
+6. 工作台读取任务、Run、事件、标题与属性能力和待处理交互；图片在商品表单管理。
 7. 单能力失败或等待人工处理时，只恢复对应能力，不重跑已完成分支。
 8. 发布前确认通过 interaction 解析接口恢复同一个 Run。
 
@@ -108,9 +107,7 @@ GET  /api/v2/agent/runs/{run_id}
 GET  /api/v2/agent/sessions/{session_id}/events
 GET  /api/v2/agent/sessions/{session_id}/interactions
 GET  /api/v2/agent/sessions/{session_id}/capabilities
-POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/refresh
 POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/resume
-POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/retry
 POST /api/v2/agent/sessions/{session_id}/interactions/{interaction_id}/resolve
 ```
 
@@ -165,7 +162,7 @@ git diff --check
 ```
 
 单元测试和构建成功只证明代码契约；真实发布验收仍需要可用的本地自动化登录态、模型额度、
-1688 Token 和 Coze 输出。
+1688 Token 和商品素材。
 
 ## 云端部署
 
@@ -180,7 +177,7 @@ docker compose ps
 
 详细设计：
 
-- [生产链路迁移说明](docs/migration-v2.md)
+- [图片生成回退与清理记录](docs/audits/2026-12-05-image-generation-cleanup.md)
 - [标题、属性与图片能力](docs/ai-workflows.md)
 - [代码化属性工作流](docs/attribute-workflow-v2.md)
 - [任务与产物保留策略](docs/retention-policy.md)

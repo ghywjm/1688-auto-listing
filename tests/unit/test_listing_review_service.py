@@ -54,11 +54,6 @@ def failure_state(policy=PublishPolicy.AUTO):
             all_candidates=["未审核候选"],
             failure_reason="图搜达到最大重试",
         ),
-        "image_result": {
-            "main_images": ["https://example.test/main.jpg"],
-            "detail_images": [],
-            "sku_images": [],
-        },
     }
 
 
@@ -66,7 +61,7 @@ def test_failed_branch_keeps_images_and_latches_manual_review_across_restart(ser
     assert service.capture(failure_state(), force=True)
     review = service.get("recover")
     assert review.manual_required
-    assert review.product.images.main_images
+    assert review.product.images.main_images == []
     assert review.product.selected_title == ""
     assert {i.field for i in review.issues} >= {"category", "selected_title", "skus"}
     assert service.tasks.load("recover").state is TaskState.REVIEW_REQUIRED
@@ -97,7 +92,7 @@ def test_incomplete_save_and_late_results_do_not_overwrite_manual_fields(service
     assert latest.product.selected_title == "人工短标题"
     assert latest.product.images.main_images == []
     assert latest.sources["selected_title"] == "manual"
-    assert latest.candidates["images"]["main_images"]
+    assert set(latest.candidates) == {"title"}
     with pytest.raises(RevisionConflictError):
         service.save("recover", first.revision, {"selected_title": "旧页面覆盖"})
 
@@ -220,7 +215,6 @@ async def test_external_probe_has_deadline_and_old_checkpoint_never_restarts_tim
         attribute_dependencies=None,
         checkpoint_config=None,
         attribute_executor=None,
-        image_executor=None,
     )
     assert await asyncio.wait_for(_ready_external_interrupts(snapshot, **args), 1) == {
         "external": True
@@ -343,10 +337,6 @@ async def test_multiple_failed_branches_join_review_without_running_publish(serv
             partial_artifacts={"peer_evidence": {"peer_count": 2}},
         )
 
-    def images(_):
-        calls.append("images")
-        raise RuntimeError("Coze失败")
-
     session = AgentSession(
         session_id="session-recovery",
         active_task_id="recover",
@@ -358,12 +348,11 @@ async def test_multiple_failed_branches_join_review_without_running_publish(serv
         checkpoint_config=CheckpointConfig(tmp_path / "checkpoint.db"),
         title_executor=bad_title,
         attribute_executor=attributes,
-        image_executor=images,
         review_handler=service.capture,
         publisher=lambda _: pytest.fail("异常任务不得自动发布"),
     )
     assert result["session_status"] == "REVIEW_REQUIRED"
-    assert set(calls) == {"attributes", "images"}
+    assert set(calls) == {"attributes"}
     assert (
         service.get("recover").candidates["attributes"]["partial_artifacts"]["peer_evidence"][
             "peer_count"

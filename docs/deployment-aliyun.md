@@ -36,9 +36,7 @@ TITLE_SEMANTIC_REVIEWER_MODEL=qwen3.6-plus-2026-04-02
 TITLE_SLOT_REPAIR_MODEL=qwen3.6-plus
 IMAGE_KEYWORD_FILTER_MODEL=qwen3.6-plus
 
-# Coze 只负责图片能力。
-COZE_ACCESS_TOKEN=
-COZE_WORKFLOW_ID=
+# 图片由用户素材表单管理，不配置自动生图服务。
 ALIBABA_APP_KEY=
 ALIBABA_APP_SECRET=
 ALIBABA_ACCESS_TOKEN=
@@ -99,7 +97,7 @@ curl --fail http://127.0.0.1/health
 
 1. `/health` 返回 `200`，任务列表可打开且浏览器请求中看不到 API Key。
 2. 创建测试任务，四类图片与两个视频都能形成同一份输入快照。
-3. 三路工作流各自最多执行三次，状态和最后错误可见。
+3. 标题、属性的状态和最后错误可见，商品图片通过人工表单管理。
 4. 组装草稿后确认运营配置摘要已锁定。
 5. 智能详情页主动降级一次，确认仍可准备发布参数。
 6. 检查结构化校验结果，但不要在验收环境输入正式发布确认词。

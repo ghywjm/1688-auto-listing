@@ -2,7 +2,6 @@ export const labels = {
   main: "主流程",
   title: "标题生成",
   attributes: "属性填写",
-  images: "图片处理",
 };
 export const statuses = {
   DONE: "已完成",
@@ -41,10 +40,9 @@ export const statuses = {
 export const nodeLabels = {
   interpret_goal: "解析任务目标",
   load_context: "加载商品信息",
-  plan_capabilities: "调度三路能力",
+  plan_capabilities: "调度标题与属性",
   execute_title: "执行标题工作流",
   execute_attributes: "执行属性工作流",
-  execute_images: "执行图片工作流",
   join_capabilities: "汇合能力结果",
   check_publishable: "检查发布条件",
   assemble_draft: "组装商品草稿",

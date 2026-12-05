@@ -69,52 +69,6 @@ def test_human_interaction_requires_matching_peer_task_and_resumes_agent(tmp_pat
     assert client.get(uri).json() == []
 
 
-def test_capabilities_distinguish_remote_completed_from_invalid_output(tmp_path: Path):
-    """工作台必须把远端完成但缺少规范化结果显示为 INVALID。"""
-    session_repo = SQLiteAgentSessionRepository(tmp_path / "sessions.db")
-    session_repo.save(AgentSession(
-        session_id="SESSION-CAPABILITIES",
-        status=AgentSessionStatus.ERROR,
-        active_task_id="TASK-CAPABILITIES",
-        product_context=ProductContext(product_name="商品"),
-    ))
-    artifact_store = ArtifactStore(tmp_path / "output")
-    artifact_store.write_json(
-        "TASK-CAPABILITIES",
-        "images/execution_attempts.v1.json",
-        {
-            "version": 1,
-            "branch": "images",
-            "max_attempts": 3,
-            "attempts": [{
-                "number": 1,
-                "status": "COMPLETED",
-                "started_at": datetime.now(UTC).isoformat(),
-                "remote_id": "coze-1",
-                "retry_of_remote_id": None,
-                "error_message": None,
-            }],
-        },
-    )
-    artifact_store.write_json(
-        "TASK-CAPABILITIES",
-        "images/status.json",
-        {"remote_id": "coze-1", "status": RemoteRunStatus.COMPLETED.value},
-    )
-    client = TestClient(create_app(
-        task_repository=SQLiteTaskRepository(tmp_path / "tasks.db"),
-        agent_session_repository=session_repo,
-        settings=SimpleNamespace(resolved_output_dir=tmp_path / "output"),
-    ))
-
-    response = client.get("/api/v2/agent/sessions/SESSION-CAPABILITIES/capabilities")
-
-    assert response.status_code == 200
-    images = next(item for item in response.json()["capabilities"] if item["name"] == "images")
-    assert images["technical_status"] == "COMPLETED"
-    assert images["business_status"] == "INVALID"
-    assert "远端执行完成" in images["detail"]
-    assert images["remote_id"] == "coze-1"
 
 
 def test_capabilities_mark_code_capabilities_success_when_agent_result_is_publishable(tmp_path: Path):

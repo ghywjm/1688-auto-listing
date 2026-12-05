@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from auto_listing.domain.ai_workflows import RemoteRunStatus
 
-WorkflowBranch = Literal["title", "images", "attributes"]
+WorkflowBranch = Literal["title", "attributes"]
 WorkflowAttemptStatus = Literal[
     "SUBMISSION_STARTED",
     "QUEUED",

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Protocol, Self
 
-from fastapi import APIRouter, HTTPException, Query, Request, UploadFile, status, Depends
+from fastapi import APIRouter, HTTPException, Query, Request, status, Depends
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from auto_listing.application.ports import TaskRepository
@@ -93,19 +93,8 @@ class DowngradeIntelligentDetailRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=1000)
 
 
-class ImageOptimizationTargetRequest(BaseModel):
-    """声明一个需要优化的图片槽位及其原因。"""
-
-    slot: str = Field(min_length=1)
-    reason_tags: list[str] = Field(default_factory=list)
-    reason_text: str = ""
-    reference_images: list[str] = Field(default_factory=list)
 
 
-class SubmitImageOptimizationRequest(BaseModel):
-    """声明提交图片优化请求所需的输入。"""
-
-    targets: list[ImageOptimizationTargetRequest] = Field(min_length=1)
 
 
 class DraftVideoWorkflowProtocol(Protocol):
@@ -146,20 +135,6 @@ class IntelligentDetailProtocol(Protocol):
         ...
 
 
-class ImageOptimizationProtocol(Protocol):
-    """声明 v2 路由需要的图片审核优化能力。"""
-
-    def submit_optimization(
-        self,
-        job_id: str,
-        targets: list,
-    ) -> ProductDraft:
-        """提交图片优化请求并标记目标槽位。"""
-        ...
-
-    def approve_images(self, job_id: str) -> ProductDraft:
-        """审核通过，标记图片已确认。"""
-        ...
 
 
 class PayloadPreparationProtocol(Protocol):
@@ -394,12 +369,6 @@ def _intelligent_detail_workflow(request: Request) -> IntelligentDetailProtocol:
     return service
 
 
-def _image_optimization_workflow(request: Request) -> ImageOptimizationProtocol:
-    """取得图片优化服务，未配置时返回服务不可用。"""
-    service = request.app.state.image_optimization_workflow
-    if service is None:
-        raise HTTPException(status_code=503, detail="图片优化服务尚未配置")
-    return service
 
 
 def _publish_workflow(request: Request) -> PublishWorkflowProtocol:
@@ -433,9 +402,9 @@ def _workflow_summaries(
     task_id: str,
     budget: WorkflowExecutionBudget | None,
 ) -> dict[str, WorkflowExecutionSummary]:
-    """把三路持久化执行账本转换为前端可直接展示的摘要。"""
+    """把标题与属性持久化执行账本转换为前端可直接展示的摘要。"""
     summaries: dict[str, WorkflowExecutionSummary] = {}
-    for branch in ("title", "images", "attributes"):
+    for branch in ("title", "attributes"):
         typed_branch: WorkflowBranch = branch
         if budget is None:
             summaries[branch] = WorkflowExecutionSummary(
@@ -496,7 +465,7 @@ def _merge_agent_workflow_summaries(
     if run is None:
         return summaries
     result_map = run.result if isinstance(run.result, dict) else {}
-    result_keys = {"title": "title_result", "attributes": "attribute_result", "images": "image_result"}
+    result_keys = {"title": "title_result", "attributes": "attribute_result"}
     for branch, result_key in result_keys.items():
         result = result_map.get(result_key)
         current = summaries[branch]
@@ -941,97 +910,8 @@ def create_task_v2_router() -> APIRouter:
         except InvalidStateTransitionError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    @router.post(
-        "/tasks/{task_id}/images/optimize",
-        response_model=ProductDraft,
-    )
-    def submit_image_optimization(
-        task_id: str,
-        value: SubmitImageOptimizationRequest,
-        request: Request,
-    ) -> ProductDraft:
-        """提交图片优化请求，标记需要重新生成的槽位。"""
-        try:
-            from auto_listing.domain.draft import ImageOptimizationTarget
 
-            targets = [
-                ImageOptimizationTarget(
-                    slot=t.slot,
-                    reason_tags=t.reason_tags,
-                    reason_text=t.reason_text,
-                    reference_images=t.reference_images,
-                )
-                for t in value.targets
-            ]
-            return _image_optimization_workflow(request).submit_optimization(
-                task_id,
-                targets,
-            )
-        except TaskNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except DraftNotFoundError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @router.post(
-        "/tasks/{task_id}/images/approve",
-        response_model=ProductDraft,
-    )
-    def approve_images(
-        task_id: str,
-        request: Request,
-    ) -> ProductDraft:
-        """审核通过，标记图片已确认可进入下一阶段。"""
-        try:
-            return _image_optimization_workflow(request).approve_images(task_id)
-        except TaskNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except DraftNotFoundError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-    @router.post(
-        "/tasks/{task_id}/images/upload-reference",
-        response_model=dict[str, str],
-    )
-    async def upload_reference_image(
-        task_id: str,
-        file: UploadFile,
-        request: Request,
-    ) -> dict[str, str]:
-        """上传图片优化的参考图到临时目录。"""
-        from pathlib import Path
-        import uuid
-
-        try:
-            # 验证任务存在
-            _task_repository(request).load(task_id)
-
-            # 创建临时目录
-            settings = request.app.state.settings
-            if settings is None:
-                raise HTTPException(status_code=503, detail="服务配置未初始化")
-
-            temp_dir = Path(settings.resolved_output_dir) / task_id / "temp_references"
-            temp_dir.mkdir(parents=True, exist_ok=True)
-
-            # 生成唯一文件名
-            file_ext = Path(file.filename or "image.jpg").suffix
-            unique_filename = f"{uuid.uuid4().hex}{file_ext}"
-            file_path = temp_dir / unique_filename
-
-            # 保存文件
-            content = await file.read()
-            with file_path.open("wb") as f:
-                f.write(content)
-
-            # 返回相对路径（可以被后续流程访问）
-            relative_path = f"{task_id}/temp_references/{unique_filename}"
-            return {"url": relative_path, "filename": unique_filename}
-        except TaskNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"文件上传失败: {str(exc)}") from exc
 
     @router.post(
         "/tasks/{task_id}/prepare-payload",

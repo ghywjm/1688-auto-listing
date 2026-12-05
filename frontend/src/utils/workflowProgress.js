@@ -3,7 +3,6 @@ import { executionState } from "./format.js";
 const parentBranch = {
   execute_title: "title",
   execute_attributes: "attributes",
-  execute_images: "images",
 };
 
 export function branchNodes(rows, branch, runId) {
@@ -24,10 +23,6 @@ export function branchNodes(rows, branch, runId) {
 
 export function branchState(branch, review, original, settled) {
   if (!settled) return original;
-  if (branch === "images")
-    return review?.product?.images?.main_images?.length
-      ? "COMPLETED"
-      : "NEEDS_INPUT";
   const result = review?.candidates?.[branch];
   if (result) return result.publishable ? "COMPLETED" : "NEEDS_INPUT";
   return executionState(original) === "COMPLETED" ? "COMPLETED" : "NEEDS_INPUT";

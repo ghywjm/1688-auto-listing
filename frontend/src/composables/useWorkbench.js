@@ -90,7 +90,7 @@ export function useWorkbench() {
       ),
     );
     const events = [...eventCache.values()];
-    return ["title", "attributes", "images"].map((name) => {
+    return ["title", "attributes"].map((name) => {
       const item = map[name] || { technical_status: "NOT_STARTED" };
       const branch = events.filter(
         (e) =>
@@ -111,7 +111,6 @@ export function useWorkbench() {
               {
                 title: "execute_title",
                 attributes: "execute_attributes",
-                images: "execute_images",
               }[name],
         )
         .at(-1);
@@ -352,9 +351,7 @@ export function useWorkbench() {
     if (!sessionId.value) return;
     return perform(() =>
       ({
-        retry: api.retryCapability,
         resume: api.resumeCapability,
-        refresh: api.refreshCapability,
       })[action](sessionId.value, name),
     );
   }

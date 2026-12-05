@@ -7,17 +7,15 @@ from pathlib import Path
 from typing import Protocol
 
 from auto_listing.application.ports import (
-    AiWorkflowResultReader,
     ArtifactRepository,
     DraftRepository,
     TaskRepository,
 )
 from auto_listing.domain.attribute_workflows import AttributeWorkflowOutputV2
-from auto_listing.domain.ai_workflows import ImageGroups
+from auto_listing.domain.draft import DraftImages
 from auto_listing.domain.attribute_capability import AttributeCapabilityResult
 from auto_listing.domain.title_capability import (
     TitleCapabilityResult,
-    evaluate_title_result,
 )
 from auto_listing.domain.draft import DraftPricingMode, DraftVideos, IntelligentDetailPage, ProductDraft
 from auto_listing.domain.errors import (
@@ -48,16 +46,6 @@ SCHEMA_PREFLIGHT_NORMALIZED_PATH = "schema/preflight.normalized.json"
 DRAFT_ISSUES_PATH = "draft/validation.v1.json"
 
 
-class AttributeResultReader(Protocol):
-    """声明草稿汇合所需的属性结果读取能力。"""
-
-    def has_result(self, job_id: str) -> bool:
-        """属性结果是否完成规范化。"""
-        ...
-
-    def load_result(self, job_id: str) -> AttributeWorkflowOutputV2:
-        """读取规范化属性结果。"""
-        ...
 
 
 class DraftSchemaGateway(Protocol):
@@ -109,8 +97,6 @@ class DraftAssemblyWorkflow:
         task_repository: TaskRepository,
         draft_repository: DraftRepository,
         artifact_repository: ArtifactRepository,
-        attribute_reader: AttributeResultReader,
-        ai_reader: AiWorkflowResultReader,
         schema_gateway: DraftSchemaGateway,
         operations_workbook: Path,
         *,
@@ -120,8 +106,6 @@ class DraftAssemblyWorkflow:
         self.task_repository = task_repository
         self.draft_repository = draft_repository
         self.artifact_repository = artifact_repository
-        self.attribute_reader = attribute_reader
-        self.ai_reader = ai_reader
         self.schema_gateway = schema_gateway
         self.operations_workbook = operations_workbook
         self.operations_resolver = operations_resolver or OperationsProfileResolver()
@@ -133,7 +117,7 @@ class DraftAssemblyWorkflow:
         operations_profile_id: str | None = None,
         title_capability: TitleCapabilityResult | None = None,
         attribute_capability: AttributeCapabilityResult | None = None,
-        image_groups: ImageGroups | None = None,
+        image_groups: DraftImages | None = None,
     ) -> ProductDraft:
         """汇合全部分支；相同锁定输入可从任一中断点恢复。"""
         task = self.task_repository.load(job_id)
@@ -286,7 +270,7 @@ class DraftAssemblyWorkflow:
         job_id: str,
         attribute: AttributeWorkflowOutputV2,
         title: TitleCapabilityResult,
-        images: ImageGroups,
+        images: DraftImages,
         schema: NormalizedSchema,
     ) -> None:
         """首次汇合校验失败时保存可编辑的部分草稿，不覆盖人工修改。"""
@@ -312,47 +296,19 @@ class DraftAssemblyWorkflow:
         *,
         title_capability: TitleCapabilityResult | None,
         attribute_capability: AttributeCapabilityResult | None,
-        image_groups: ImageGroups | None,
+        image_groups: DraftImages | None,
     ):
-        """优先消费主 Agent typed 结果；无显式输入时兼容旧读取器。"""
-        supplied = (title_capability, attribute_capability, image_groups)
-        if any(item is not None for item in supplied):
-            issues: list[str] = []
-            if title_capability is None:
-                issues.append("标题能力结果缺失")
-            elif not title_capability.publishable or not title_capability.selected_title:
-                issues.append("标题能力结果不可发布")
-            if attribute_capability is None:
-                issues.append("属性能力结果缺失")
-            elif not attribute_capability.publishable or attribute_capability.output is None:
-                issues.append("属性能力结果不可发布或缺少完整 V2 输出")
-            if image_groups is None:
-                issues.append("图片能力结果缺失")
-            if issues:
-                raise DraftValidationError(issues)
-            assert title_capability is not None
-            assert attribute_capability is not None
-            assert attribute_capability.output is not None
-            assert image_groups is not None
-            return attribute_capability.output, title_capability, image_groups
-
-        issues: list[str] = []
-        if self.attribute_reader is None or not self.attribute_reader.has_result(job_id):
-            issues.append("百炼属性工作流尚未完成")
-        if self.ai_reader is None or not self.ai_reader.has_title_result(job_id):
-            issues.append("百炼标题工作流尚未完成")
-        if self.ai_reader is None or not self.ai_reader.has_image_groups(job_id):
-            issues.append("Coze 图片工作流尚未完成")
+        """只消费主图提供的类型化结果。"""
+        issues = []
+        if title_capability is None or not title_capability.publishable or not title_capability.selected_title:
+            issues.append("标题能力结果缺失或不可发布")
+        if attribute_capability is None or not attribute_capability.publishable or attribute_capability.output is None:
+            issues.append("属性能力结果缺失或不完整")
+        if image_groups is None or not image_groups.main_images:
+            issues.append("商品主图缺失")
         if issues:
             raise DraftValidationError(issues)
-        assert self.attribute_reader is not None
-        assert self.ai_reader is not None
-        legacy_title = self.ai_reader.load_title_result(job_id)
-        return (
-            self.attribute_reader.load_result(job_id),
-            evaluate_title_result(legacy_title.candidates),
-            self.ai_reader.load_image_groups(job_id),
-        )
+        return attribute_capability.output, title_capability, image_groups
 
     def _load_videos_config(self, job_id: str) -> DraftVideos | None:
         """从当前任务快照读取视频，并兼容旧标题工作流的输入引用。"""

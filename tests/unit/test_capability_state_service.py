@@ -31,10 +31,10 @@ def test_assistant_snapshot_reuses_workbench_capability_facts(tmp_path) -> None:
     )
     artifacts = ArtifactStore(tmp_path / "output")
     budget = WorkflowExecutionBudget(artifacts)
-    budget.reserve("TASK-CAPABILITY", "images")
+    budget.reserve("TASK-CAPABILITY", "attributes")
     budget.mark_result(
         "TASK-CAPABILITY",
-        "images",
+        "attributes",
         RemoteRunResult(
             remote_id="IMAGE-FAILED",
             status=RemoteRunStatus.FAILED,
@@ -69,7 +69,7 @@ def test_available_actions_provider_comes_from_same_capability_result(tmp_path) 
 
     states = service.get("SESSION-ACTIONS")
 
-    for capability in ("title", "attributes", "images"):
+    for capability in ("title", "attributes"):
         expected = next(
             item.available_actions
             for item in states.capabilities
@@ -111,53 +111,6 @@ def test_failed_code_capability_exposes_checkpoint_resume(tmp_path) -> None:
     assert state.available_actions == ["resume"]
 
 
-def test_completed_image_exposes_resume_until_latest_run_absorbs_result(tmp_path) -> None:
-    """图片已有规范化产物但主 Run 尚未吸收时应允许恢复汇合。"""
-    repository = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
-    repository.save(
-        AgentSession(session_id="SESSION-IMAGE-READY", active_task_id="TASK-IMAGE")
-    )
-    repository.save_agent_run(
-        AgentRun(
-            run_id="RUN-IMAGE-MISSING",
-            session_id="SESSION-IMAGE-READY",
-            status=AgentRunStatus.FAILED,
-            started_at=datetime.now(UTC),
-            result={"image_result": None},
-        )
-    )
-    artifacts = ArtifactStore(tmp_path / "output")
-    artifacts.write_json(
-        "TASK-IMAGE",
-        "images/status.json",
-        {"status": "COMPLETED", "remote_id": "IMAGE-READY"},
-    )
-    artifacts.write_json(
-        "TASK-IMAGE",
-        "images/groups.json",
-        {
-            "image_urls": ["https://img.example/main.jpg"],
-            "image_urls_id": ["主图1"],
-            "main_images": ["https://img.example/main.jpg"],
-            "detail_images": [],
-            "sku_images": [],
-            "sku_image_bindings": {},
-        },
-    )
-    service = CapabilityStateService(
-        session_repo=repository,
-        artifact_store=artifacts,
-    )
-
-    state = next(
-        item
-        for item in service.get("SESSION-IMAGE-READY").capabilities
-        if item.name == "images"
-    )
-
-    assert state.technical_status == "COMPLETED"
-    assert state.business_status == "SUCCESS"
-    assert state.available_actions == ["resume", "view"]
 
 
 def test_capability_state_backfills_latest_nonempty_result_from_session_history(

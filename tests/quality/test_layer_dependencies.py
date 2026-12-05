@@ -49,19 +49,23 @@ def test_inner_layers_do_not_import_infrastructure_or_web() -> None:
 
 
 def test_obsolete_runtime_stays_removed_and_core_workflows_remain() -> None:
-    """旧审核/YAML 层保持删除，但标题和图片核心能力必须存在。"""
+    """退役执行路径保持删除，标题、属性及人工图片管理保持可用。"""
     removed_paths = {
         "domain/states.py",
         "storage/job_store.py",
         "orchestration/yaml_job_runner.py",
         "web/page_routes.py",
         "web/draft_routes.py",
+        "orchestration/ai_workflow.py",
+        "adapters/coze_client.py",
+        "services/image_agent_integration.py",
     }
     required_core_paths = {
         "domain/ai_workflows.py",
-        "orchestration/ai_workflow.py",
+        "agent/title_capability_graph.py",
+        "agent/attribute_capability_graph.py",
+        "services/listing_review_service.py",
         "adapters/bailian_client.py",
-        "adapters/coze_client.py",
     }
 
     assert all(not (SOURCE_ROOT / relative_path).exists() for relative_path in removed_paths)
@@ -74,5 +78,5 @@ def test_obsolete_runtime_stays_removed_and_core_workflows_remain() -> None:
         re.split(r"[<>=!~\s\[]", str(value), maxsplit=1)[0].lower() for value in dependencies
     }
     assert "pyyaml" not in normalized
-    assert "cozepy" in normalized
+    assert "cozepy" not in normalized
     assert "pillow" in normalized

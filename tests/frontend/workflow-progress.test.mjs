@@ -50,26 +50,4 @@ test("汇流后以真实产物判定完成或待补全，不继续显示旧排�
     branchState("attributes", review, "QUEUED", true),
     "NEEDS_INPUT",
   );
-  assert.equal(branchState("images", review, "QUEUED", true), "NEEDS_INPUT");
-  assert.equal(branchState("images", review, "RUNNING", false), "RUNNING");
-});
-
-test("外部图片流程没有内部节点时展示工作流本身的真实状态", () => {
-  const rows = [
-    {
-      capability: "main",
-      node: "execute_images",
-      run_id: "current",
-      status: "WAITING_EXTERNAL",
-      message: "图片任务等待外部完成",
-    },
-  ];
-  assert.equal(branchNodes(rows, "images", "current")[0].node, "execute_images");
-  const inner = {
-    capability: "images",
-    node: "upload_images",
-    run_id: "current",
-    status: "FAILED",
-  };
-  assert.deepEqual(branchNodes([...rows, inner], "images", "current"), [inner]);
 });

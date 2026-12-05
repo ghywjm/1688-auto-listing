@@ -68,7 +68,7 @@ def test_help_page_covers_real_operator_workflow() -> None:
     for text in (
         "创建任务",
         "准备商品素材",
-        "标题、属性与图片",
+        "标题和属性独立执行",
         "查看执行状态",
         "从断点恢复",
         "运营配置",

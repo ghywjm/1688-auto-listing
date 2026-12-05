@@ -140,10 +140,6 @@ class ListingReviewService:
                     else goal.publish_policy
                 )
             incoming = {}
-            if state.get("image_result") is None and self.artifacts.exists(
-                task_id, "images/groups.json"
-            ):
-                incoming["images"] = self.artifacts.read_json(task_id, "images/groups.json")
             draft = state.get("draft")
             if draft is None:
                 try:
@@ -157,7 +153,6 @@ class ListingReviewService:
             for branch, key in (
                 ("title", "title_result"),
                 ("attributes", "attribute_result"),
-                ("images", "image_result"),
             ):
                 result = state.get(key)
                 if result is None:
@@ -167,8 +162,7 @@ class ListingReviewService:
                     continue
                 review.candidates[branch] = raw
                 if (
-                    branch != "images"
-                    and not raw.get("publishable")
+                    not raw.get("publishable")
                     and raw.get("execution_status") not in {"WAITING_EXTERNAL", "WAITING_USER"}
                 ):
                     review.manual_required = True
@@ -177,8 +171,6 @@ class ListingReviewService:
                     incoming["title_candidates"] = raw.get("all_candidates", [])
                     if raw.get("selected_title"):
                         incoming["selected_title"] = raw["selected_title"]
-                elif branch == "images":
-                    incoming["images"] = raw
                 else:
                     try:
                         self._collect_attributes(task_id, review, raw, incoming)
@@ -202,21 +194,6 @@ class ListingReviewService:
                     before[field] = value
                     review.sources[field] = "automatic"
             review.product = WorkingProduct.model_validate(before)
-            if (
-                state.get("image_result") is not None
-                and review.product.skus
-                and not set(review.manual_fields) & {"skus", "images", "sale_properties"}
-            ):
-                from auto_listing.domain.ai_workflows import ImageGroups
-                from auto_listing.services.attribute_result_v2_assembler import _bind_sku_images
-
-                try:
-                    groups = ImageGroups.model_validate(state["image_result"])
-                    review.product.skus, review.product.sale_properties = _bind_sku_images(
-                        review.product.skus, review.product.sale_properties, groups
-                    )
-                except (DraftValidationError, ValueError):
-                    pass
             needs_review = review.manual_required or bool(review.manual_fields)
             # 仅在汇合/最终失败时切换任务状态，分支仍运行时只落盘锁定要求。
             if needs_review and force:
@@ -474,11 +451,6 @@ class ListingReviewService:
             data = review.product.model_dump(mode="json")
             changed = {key: value for key, value in changes.items() if value != data.get(key)}
             review.product = WorkingProduct.model_validate({**data, **changed})
-            if "images" in changed:
-                review.product.images.image_urls_id = [
-                    str(len(getattr(review.product.images, key)))
-                    for key in ("main_images", "detail_images", "sku_images")
-                ]
             if not changed:
                 return review
             for key in changed:

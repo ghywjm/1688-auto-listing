@@ -182,7 +182,7 @@ class SessionAssistantService:
         if parsed.intent is AssistantIntent.QUERY_INPUT_STATUS:
             if snapshot.missing_inputs:
                 return "当前还缺少：" + "、".join(snapshot.missing_inputs) + "。"
-            return "创建任务所需的商品信息、主图和 SKU 图已经齐全。"
+            return "创建任务所需的商品信息和主图已经齐全，SKU 图片可在商品表单补充。"
         if parsed.intent is AssistantIntent.QUERY_TASK_STATUS:
             if snapshot.run_status:
                 return f"当前任务状态为 {snapshot.run_status}，Run ID 为 {snapshot.run_id}。"
