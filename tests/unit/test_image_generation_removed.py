@@ -1,4 +1,4 @@
-"""清理后的主流程只生成标题和属性，图片通过商品表单管理。"""
+"""旧供应商与同进程接入保持删除；独立生图 API 不改变主图发布门禁。"""
 
 from pathlib import Path
 
@@ -17,7 +17,7 @@ from auto_listing.web.server import create_app
 
 
 def test_no_automatic_image_node_or_provider_configuration(tmp_path):
-    """当前主图和配置中没有新旧生图入口。"""
+    """主图无嵌入生图节点，配置不恢复供应商或源码导入字段。"""
     graph = create_listing_agent_graph()
     assert {"execute_title", "execute_attributes"} <= graph.nodes.keys()
     assert "execute_images" not in graph.nodes
@@ -36,11 +36,14 @@ def test_no_automatic_image_node_or_provider_configuration(tmp_path):
 
 
 def test_image_generation_routes_are_absent(tmp_path):
-    """新旧生图、优化、终审和参考图上传路由均不存在。"""
-    app = create_app(task_repository=SQLiteTaskRepository(tmp_path / "tasks.db"))
+    """退役的生图、优化和错误子图接口保持删除，使用新 API 版本入口。"""
+    tasks = SQLiteTaskRepository(tmp_path / "tasks.db")
+    tasks.create("task")
+    app = create_app(task_repository=tasks)
     paths = {route.path for route in app.routes if hasattr(route, "path")}
     assert not any("image-agent" in path or "/capabilities/{capability}/refresh" in path or "/capabilities/{capability}/retry" in path for path in paths)
     client = TestClient(app)
+    assert client.get("/api/v2/tasks/task/image-generations").json() == []
     for path in (
         "/api/v2/tasks/task/images/optimize",
         "/api/v2/tasks/task/images/approve",

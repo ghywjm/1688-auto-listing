@@ -17,6 +17,7 @@ class ListingReview(BaseModel):
     publish_policy: str = "CONFIRM_BEFORE_PUBLISH"
     manual_required: bool = False
     collection_complete: bool = False
+    image_generation: dict[str, JsonValue] = Field(default_factory=dict)
     input_context: dict[str, JsonValue] = Field(default_factory=dict)
     category_resolution: dict[str, JsonValue] = Field(default_factory=dict)
     assembled_revision: int | None = None

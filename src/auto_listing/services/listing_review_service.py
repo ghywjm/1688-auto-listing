@@ -12,6 +12,7 @@ from auto_listing.domain.draft import (
     DraftSku,
     DraftValidationIssue,
     ProductDraft,
+    DraftImages,
 )
 from auto_listing.domain.errors import (
     AssetPendingError,
@@ -74,6 +75,7 @@ class ListingReviewService:
         self.category_service = category_service
         self.payload_workflow, self.publish_workflow = payload_workflow, publish_workflow
         self.input_dir = input_dir
+        self.image_generation_repository = None
 
     def _load(self, task_id):
         if self.artifacts.exists(task_id, REVIEW_PATH):
@@ -461,6 +463,82 @@ class ListingReviewService:
             review.issues = self._validate(review.product)
             return self._write(review)
 
+    def set_image_generation(self, task_id, generation_revision, status, *, failure=None):
+        """图片独立推进，组装前必须有成品或明确转人工。"""
+        with self.artifacts.task_lock(task_id):
+            if self.tasks.load(task_id).state in PROTECTED_STATES:
+                return
+            review = self._load(task_id)
+            if review.image_generation.get("generation_revision", 0) > generation_revision:
+                return
+            value = {"generation_revision": generation_revision, "status": status}
+            if review.image_generation == value and (not failure or review.failures.get("images") == failure):
+                return
+            review.image_generation = value
+            if failure:
+                review.manual_required = True
+                review.failures["images"] = failure
+            self._invalidate(review)
+            self._write(review)
+
+    def adopt_image_delivery(self, task_id, generation, *, explicit, expected_revision=None):
+        """按整组保护采用成品；规格只按用户保存的稳定关联映射。"""
+        with self.artifacts.task_lock(task_id):
+            review = self._load(task_id)
+            self._check(review, expected_revision if explicit else review.revision)
+            delivery = generation.delivery
+            candidate = {
+                "generation_revision": generation.generation_revision,
+                "delivery_revision": delivery.delivery_revision,
+                "images": [i.model_dump(mode="json") for i in delivery.images],
+                "dropped": [i.model_dump(mode="json") for i in delivery.dropped],
+            }
+            review.candidates["images"] = candidate
+            if not explicit and ({"images", "skus"} & set(review.manual_fields) or
+                not generation.selected or generation.manual_takeover):
+                review.image_generation = {"generation_revision": generation.generation_revision,
+                    "status": "awaiting_adoption"}
+                self._write(review)
+                return False
+            images = DraftImages()
+            sku_images = {}
+            for image in sorted(delivery.images, key=lambda i: (i.role, i.position)):
+                url = generation.imported_files[image.image_id]["url"]
+                getattr(images, {"main": "main_images", "detail": "detail_images", "sku": "sku_images"}[image.role]).append(url)
+                if image.role == "sku":
+                    if image.client_variant_id in sku_images:
+                        raise ValueError("同一视觉规格交付了多张 SKU 图，请明确选择")
+                    sku_images[image.client_variant_id] = url
+            bound = {key: variant for variant, keys in generation.sku_bindings.items() for key in keys}
+            known = {sku.combination_key for sku in review.product.skus}
+            if set(bound) - known:
+                raise ValueError("SKU 关联已失效，请按当前商品规格重新绑定")
+            missing = [sku.combination_key for sku in review.product.skus
+                if sku.combination_key not in bound or bound[sku.combination_key] not in sku_images]
+            for sku in review.product.skus:
+                # 清除上一组来源的图片，禁止依颜色文本猜配。
+                sku.image_url = sku_images.get(bound.get(sku.combination_key))
+                if sku.image_url:
+                    images.sku_image_bindings[sku.combination_key] = sku.image_url
+            review.product.images = images
+            review.sources["images"] = "manual_image_delivery" if explicit else "image_api"
+            review.sources["skus"] = "manual_image_binding"
+            if explicit:
+                for key in ("images", "skus"):
+                    if key not in review.manual_fields:
+                        review.manual_fields.append(key)
+            incomplete = bool(delivery.dropped or missing or sku_images and not review.product.skus)
+            if incomplete:
+                review.manual_required = True
+                review.failures["images"] = "存在放弃图位或尚未关联的 SKU，请补全图片与规格对应"
+            review.image_generation = {"generation_revision": generation.generation_revision,
+                "status": "manual" if incomplete else "adopted",
+                "delivery_revision": delivery.delivery_revision}
+            self._invalidate(review)
+            review.issues = self._validate(review.product)
+            self._write(review)
+            return True
+
     def select_category(self, task_id, revision, category_id):
         if self.category_service is None:
             raise PublishPreconditionError("类目服务未配置")
@@ -635,6 +713,13 @@ class ListingReviewService:
         with self.artifacts.task_lock(task_id):
             review = self._load(task_id)
             task = self._check(review, revision)
+            generation = self.image_generation_repository.get(task_id) if self.image_generation_repository else None
+            if generation and not generation.manual_takeover and generation.phase not in {"stopped", "create_failed"} and (
+                generation.remote is None or generation.remote.status not in {"failed", "blocked", "stopped"}
+            ) and generation.import_status != "adopted":
+                raise PublishPreconditionError("生图尚未完成审核或成品采用，请先处理图片区，或明确转为人工补图")
+            if generation is None and review.image_generation.get("status") in {"pending", "ready", "awaiting_adoption"}:
+                raise PublishPreconditionError("生图尚未完成审核或成品采用，请先处理图片区，或明确转为人工补图")
             if not review.collection_complete and task.state not in {
                 TaskState.DRAFT_READY,
                 TaskState.READY_FOR_PUBLISH,

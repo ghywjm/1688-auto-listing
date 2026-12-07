@@ -3,6 +3,7 @@ import { reactive } from "vue";
 import { useCreateDraft } from "../composables/useCreateDraft.js";
 import AssetManager from "../components/AssetManager.vue";
 import AssistantPanel from "../components/AssistantPanel.vue";
+import ImageGenerationInput from "../components/ImageGenerationInput.vue";
 const draft = reactive(useCreateDraft());
 </script>
 <template>
@@ -107,6 +108,18 @@ const draft = reactive(useCreateDraft());
               <span class="section-endnote">点击添加，也可拖入文件</span>
             </div>
             <AssetManager :model="draft" />
+          </section>
+          <section class="editor-section advanced-section">
+            <div class="numbered-heading">
+              <span>03</span>
+              <h2>图片制作</h2>
+            </div>
+            <ImageGenerationInput
+              :form="draft.form.imageGeneration"
+              :assets="draft.assets"
+              :disabled="draft.blocked"
+              :colors="draft.form.skuColors"
+            />
           </section>
           <section class="editor-section advanced-section">
             <details class="advanced-settings">

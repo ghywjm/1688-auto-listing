@@ -1,6 +1,6 @@
 # 上架侧生图 API 2.0 接入实施
 
-状态：实施中。依据生图项目 `docs/2026-12-07-上架生图API接入契约.md` 与 OpenAPI；生图目录只读，8080 保持停止，不运行真实模型或发布。
+状态：上架侧代码和隔离验收已完成，等待部署后真实联调。依据生图项目 `docs/2026-12-07-上架生图API接入契约.md` 与 OpenAPI；生图目录只读，8080 保持停止，未运行真实模型或发布。
 
 ## 已确认边界
 
@@ -25,3 +25,47 @@
 服务端 MockTransport / ASGI 隔离生图与平台，验证原键重放、审核旧 token、一次命令重复提交、停止意图恢复、待审与返工、交付顺序与摘要、同色多尺码映射、人工整组保护和发布确认失效。
 
 真实部署地址／令牌、业务库迁移、付费成图、图片质量及平台上传发布均需后续独立验收。生图既有 43 项扩展回归失败仍按其报告保留，不以本项目测试替代。
+
+## 实现落点
+
+| 文件 | 职责 |
+|---|---|
+| `domain/image_generation.py` | 本地完整输入、稳定视觉规格、审核命令、远端快照和交付 DTO |
+| `adapters/image_generation_http.py` | 固定源站 HTTP、鉴权、原键查询与提交、原始文件下载核验 |
+| `storage/image_generation_repository.py` | Session SQLite 中的生成版本、选择状态和发送命令 |
+| `services/image_generation_service.py` | 原图冻结、编号转换、后台同步、审核命令、停止恢复、原始成品及平台副本 |
+| `services/listing_review_service.py` | 组装前生图门禁、明确 SKU 对应、整组人工保护、采用后确认失效 |
+| `web/image_generation_routes.py` | 上架侧版本、审核、命令、图片预览和原图下载入口 |
+| `app.py`、`web/server.py` | 执行入口准备意图、后台生命周期与服务装配 |
+| `task_stop_service.py`、`task_cleanup_service.py` | 整任务停止传递，删除前确认远端不再执行 |
+| `ImageGenerationInput.vue` | 原图用途、正面图、视觉规格、参数与宣称边界输入 |
+| `ImageGenerationWorkbench.vue` | 整轮审核、历史候选、停止恢复、成品下载和 SKU 采用 |
+
+未启用生图时，执行输入序列化不增加空字段，保持旧提交意图和素材快照的摘要语义。
+当前选择版本保存在 SQLite 的唯一索引中；旧版本只能明确采用。创建请求的未知响应，
+包括 HTTP 成功但内容不符合协议，始终保留原键；停止时只找回原创建，不补发新的创建。
+
+操作记录中的 `pending/accepted/rejected/cancelled` 表示本地发送状态；
+远端 `command.status` 表示生图服务执行状态，二者不能混用。转人工后不自动采用晚到成品。
+
+## 配置与启动边界
+
+在上架 `.env` 中成对配置：
+
+```dotenv
+AUTO_LISTING_IMAGE_SERVICE_BASE_URL=http://生图源站:8765
+AUTO_LISTING_IMAGE_SERVICE_API_TOKEN=通过部署环境填写服务令牌
+AUTO_LISTING_IMAGE_SERVICE_POLL_SECONDS=10
+```
+
+地址填源站，不带 `/v2`、查询或凭证，且必须能从上架后端实际运行环境访问。
+若上架运行在容器内，`127.0.0.1` 指向该容器自身；应使用双方可达的容器服务名或私网地址。
+示例不是已部署地址，真实凭证不进 Git。上架无需安装 image-agent 或其 PostgreSQL／模型依赖。
+上架本地两张表通过增量建表初始化，不删除旧数据；生图侧业务库迁移及单执行进程部署按其交接文档执行。
+
+创建页勾选图片制作并完成输入后，执行入口准备持久意图；工作台也支持用原 Session 素材建立新版本。
+后台在服务生命周期内运行，关闭浏览器不停止任务。发布前仍需完整商品资料确认。
+
+## 本轮验证
+
+详细证据与未验证范围见 [隔离验收记录](../audits/2026-12-07-listing-image-api-acceptance.md)。

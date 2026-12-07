@@ -541,4 +541,5 @@ class AgentSessionCommandService:
                 else PublishPolicy.CONFIRM_BEFORE_PUBLISH
             ),
             preferences=context.listing_preferences,
+            image_generation=context.image_generation,
         )

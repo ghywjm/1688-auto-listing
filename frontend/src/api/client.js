@@ -51,6 +51,8 @@ async function request(method, path, options) {
       const message =
         typeof detail === "string"
           ? detail
+          : detail?.message
+            ? detail.message
           : Array.isArray(detail)
             ? "请求数据校验失败"
             : "请求失败（HTTP " + response.status + "）";

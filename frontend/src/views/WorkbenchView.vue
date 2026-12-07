@@ -6,6 +6,7 @@ import StatusBadge from "../components/StatusBadge.vue";
 import ExecutionStream from "../components/ExecutionStream.vue";
 import WorkflowProgress from "../components/WorkflowProgress.vue";
 import ListingReview from "../components/ListingReview.vue";
+import ImageGenerationWorkbench from "../components/ImageGenerationWorkbench.vue";
 import { compactHistory } from "../utils/workflowProgress.js";
 import { friendly, safeUrl } from "../utils/format.js";
 import "../assets/styles/workflow.css";
@@ -169,6 +170,16 @@ const taskError = computed(() =>
           :review="review"
           :settled="settled"
           @action="capabilityAction"
+        />
+        <ImageGenerationWorkbench
+          v-if="taskId"
+          :key="'images-' + taskId"
+          :task-id="taskId"
+          :session-id="sessionId"
+          :state="task?.state"
+          :product-name="session?.product_context?.product_name"
+          :colors="session?.product_context?.sku_colors?.join('、')"
+          @changed="refresh"
         />
         <ListingReview
           v-if="taskId"

@@ -35,6 +35,7 @@ from auto_listing.domain.agent_session import (
 from auto_listing.domain.errors import InvalidStateTransitionError, WorkflowInputError
 from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
 from auto_listing.domain.session_asset import SessionAsset
+from auto_listing.domain.image_generation import ImageGenerationInput
 from auto_listing.domain.task_input import InputSlot
 from auto_listing.services.task_commit_service import TaskCommitService
 from auto_listing.services.agent_run_scheduler import AgentRunAlreadyActiveError
@@ -67,6 +68,7 @@ class CreateSessionRequest(BaseModel):
     category_id: int | None = None
     category_intent: str = ""
     pricing_intent: str = "specification"
+    image_generation: ImageGenerationInput | None = None
 
 
 class CreateSessionResponse(BaseModel):
@@ -121,6 +123,7 @@ class UpdateSessionDraftRequest(BaseModel):
     publish_policy: PublishPolicy | None = None
     album_name: str | None = None
     instruction: str | None = None
+    image_generation: ImageGenerationInput | None = None
 
 
 class CommitSessionRequest(BaseModel):
@@ -297,6 +300,7 @@ def create_session(value: CreateSessionRequest, request: Request) -> CreateSessi
             category_id=value.category_id,
             category_intent=value.category_intent,
             pricing_intent=value.pricing_intent,
+            image_generation=value.image_generation,
         ),
     )
     repository.save(session)
@@ -353,6 +357,7 @@ def update_session_draft(
         "category_id",
         "sku_colors",
         "pricing_intent",
+        "image_generation",
     ):
         if field_name not in supplied:
             continue

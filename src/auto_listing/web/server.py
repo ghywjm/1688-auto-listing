@@ -1,6 +1,7 @@
 """创建只暴露 Agent 主链、v2 任务和业务支撑接口的 FastAPI 应用。"""
 
 from contextlib import asynccontextmanager
+import asyncio
 
 from fastapi import FastAPI
 
@@ -43,6 +44,7 @@ from auto_listing.web.oauth_routes import create_oauth_router
 from auto_listing.web.customization_routes import create_customization_router
 from auto_listing.web.agent_routes import router as agent_router
 from auto_listing.web.listing_review_routes import create_listing_review_router
+from auto_listing.web.image_generation_routes import create_image_generation_router
 from auto_listing.storage.session_asset_store import SessionAssetStore
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.application.ports import AgentSessionRepository
@@ -73,6 +75,7 @@ def create_app(
     session_assistant_service: SessionAssistantService | None = None,
     capability_state_service: CapabilityStateService | None = None,
     listing_review_service=None,
+    image_generation_service=None,
 ) -> FastAPI:
     """创建只暴露 Agent 主链、任务读取和业务支撑接口的 API 服务。"""
 
@@ -81,11 +84,18 @@ def create_app(
         """恢复提交意图和主 Agent run；业务推进由主图决定。"""
         commit_service = application.state.task_commit_service
         scheduler = application.state.agent_run_scheduler
+        image_service = application.state.image_generation_service
+        image_worker = asyncio.create_task(image_service.run()) if image_service is not None else None
         if commit_service is not None:
             await commit_service.recover_pending_intents()
         if scheduler is not None:
             await scheduler.recover_runs()
-        yield
+        try:
+            yield
+        finally:
+            if image_worker is not None:
+                image_service.shutdown()
+                await image_worker
 
     app = FastAPI(
         title="1688 商品自动上架准备工具",
@@ -96,6 +106,7 @@ def create_app(
     )
     app.state.payload_workflow = payload_workflow
     app.state.listing_review_service = listing_review_service
+    app.state.image_generation_service = image_generation_service
     app.state.publish_workflow = publish_workflow
     app.state.workflow_category_service = workflow_category_service
     app.state.workflow_jushuitan_sku_service = workflow_jushuitan_sku_service
@@ -103,7 +114,7 @@ def create_app(
     app.state.workflow_customization_service = workflow_customization_service
     app.state.task_repository = task_repository
     app.state.task_cleanup_service = task_cleanup_service
-    task_stop_service = TaskStopService(task_repository)
+    task_stop_service = TaskStopService(task_repository, image_generation_service)
     app.state.task_stop_service = task_stop_service
     app.state.draft_assembly_workflow = draft_assembly_workflow
     app.state.draft_video_workflow = draft_video_workflow
@@ -149,6 +160,7 @@ def create_app(
     app.include_router(create_oauth_router())
     app.include_router(agent_router)  # Agent API routes
     app.include_router(create_listing_review_router())
+    app.include_router(create_image_generation_router())
 
     app.add_middleware(SecurityHeadersMiddleware)
     if api_key:

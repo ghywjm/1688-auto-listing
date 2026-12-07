@@ -10,7 +10,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 import re
 
-from pydantic import BaseModel, Field, JsonValue, field_validator
+from pydantic import BaseModel, Field, JsonValue, field_validator, model_serializer
+from auto_listing.domain.image_generation import ImageGenerationInput
 
 
 def normalize_sku_colors(value: object) -> list[str]:
@@ -115,6 +116,7 @@ class ProductContext(BaseModel):
     # 基本信息
     product_name: str | None = None
     product_code: str | None = None
+    image_generation: ImageGenerationInput | None = None
     sku_colors: list[str] = Field(default_factory=list)
 
     _normalize_sku_colors = field_validator("sku_colors", mode="before")(
@@ -242,6 +244,7 @@ class ListingExecutionInput(BaseModel):
     # 商品基本信息
     product_name: str
     product_code: str
+    image_generation: ImageGenerationInput | None = None
     sku_colors: list[str] = Field(default_factory=list)
 
     _normalize_sku_colors = field_validator("sku_colors", mode="before")(
@@ -264,6 +267,14 @@ class ListingExecutionInput(BaseModel):
 
     # 用户确认的业务偏好
     preferences: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def stable_snapshot(self, handler):
+        """未启用生图时保持既有执行快照，避免旧提交恢复出现摘要冲突。"""
+        value = handler(self)
+        if self.image_generation is None:
+            value.pop("image_generation", None)
+        return value
 
 
 class TaskCommitIntent(BaseModel):

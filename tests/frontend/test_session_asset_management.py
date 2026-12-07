@@ -131,9 +131,9 @@ def test_delete_persists_after_refresh_and_allows_reupload(asset_page, tmp_path)
     page.locator("#category").fill("成人帽")
     page.locator("#sku-colors").fill("黑色")
     with page.expect_file_chooser() as chooser:
-        page.get_by_role("button", name="添加主图", exact=True).click()
+        page.get_by_role("button", name="添加商品原图", exact=True).click()
     chooser.value.set_files(str(ROOT / "frontend/public/sample-beret.jpg"))
-    expect(page.locator("#asset-main-meta")).to_have_text("1 / 1 · 必填")
+    expect(page.locator("#asset-main-meta")).to_have_text("1 / 6 · 必填")
     expect(page.locator("#file-sku")).to_be_enabled()
     first, second = _image("red"), _image("blue")
     assert len(first["buffer"]) == len(second["buffer"])
@@ -170,14 +170,14 @@ def test_delete_persists_after_refresh_and_allows_reupload(asset_page, tmp_path)
     page.locator("#file-sku").set_input_files(first)
     expect(page.locator("#asset-sku-meta")).to_have_text("2 / 30 · 可选")
     expect(page.locator("#file-main")).to_be_enabled()
-    page.get_by_role("button", name="管理主图", exact=True).click()
+    page.get_by_role("button", name="管理商品原图", exact=True).click()
     page.locator(".asset-remove").click()
-    expect(page.locator("#asset-main-meta")).to_have_text("0 / 1 · 必填")
+    expect(page.locator("#asset-main-meta")).to_have_text("0 / 6 · 必填")
     expect(page.locator("#main-preview-empty")).to_be_visible()
     expect(page.locator(".product-visual img")).to_be_hidden()
     expect(page.locator("#completion-count")).to_have_text("输入完整度 3 / 4")
     page.reload()
-    expect(page.locator("#asset-main-meta")).to_have_text("0 / 1 · 必填")
+    expect(page.locator("#asset-main-meta")).to_have_text("0 / 6 · 必填")
     expect(page.locator("#file-main")).to_be_enabled()
     page.locator("#file-main").set_input_files(str(ROOT / "frontend/public/sample-beret.jpg"))
     expect(page.locator("#file-main")).to_be_enabled()
@@ -238,8 +238,37 @@ def test_commit_failure_after_task_creation_opens_persisted_workbench(asset_page
     expect(page.locator('#identity-name')).to_have_text('提交恢复商品')
     page.locator('.topnav a[href="#/create"]').click()
     expect(page.locator('#product-name')).to_have_value('')
-    expect(page.locator('#asset-main-meta')).to_have_text('0 / 1 · 必填')
-    assert not errors
+    expect(page.locator('#asset-main-meta')).to_have_text('0 / 6 · 必填')
+
+
+def test_complete_image_input_survives_create_page_reload(asset_page):
+    """验证完整生图原图与规格输入同步服务端，刷新后仍保留。"""
+    page, client, expect, errors = asset_page
+    page.locator("#product-name").fill("生图输入商品")
+    page.locator("#category").fill("帽子")
+    page.locator("#sku-colors").fill("黑色、白色")
+    page.locator("#file-main").set_input_files([_image("black", "black.png"), _image("white", "white.png")])
+    expect(page.locator("#asset-main-meta")).to_have_text("2 / 6 · 必填")
+    panel = page.locator(".image-input")
+    panel.get_by_label("使用生图服务制作商品图片").check()
+    panel.locator(".image-input-grid input[type='checkbox']").nth(0).check()
+    panel.locator(".image-input-grid input[type='checkbox']").nth(1).check()
+    assets = _assets(page, client)
+    black = next(a["asset_id"] for a in assets if a["original_name"] == "black.png")
+    white = next(a["asset_id"] for a in assets if a["original_name"] == "white.png")
+    panel.get_by_label("正面图", exact=True).select_option(black)
+    panel.get_by_role("button", name="从 SKU 颜色添加").click()
+    panel.locator(".image-variant").nth(1).get_by_label("同规格依据").select_option(white)
+    page.wait_for_timeout(900)
+    session_id = page.evaluate("JSON.parse(localStorage.getItem('listing_command_create_draft_v1')).sessionId")
+    generation = client.get(f"/api/v2/agent/sessions/{session_id}").json()["product_context"]["image_generation"]
+    assert generation["variants"][1]["reference_asset_id"] == white
+    assert generation["product_asset_ids"] == [black, white]
+    page.reload()
+    expect(panel.get_by_label("使用生图服务制作商品图片")).to_be_checked()
+    expect(panel.locator(".image-variant")).to_have_count(2)
+    expect(panel.locator(".image-variant").nth(1).get_by_label("同规格依据")).to_have_value(white)
+    assert errors == []
 
 
 def test_task_delete_enforces_typed_id_and_server_revision(asset_page):

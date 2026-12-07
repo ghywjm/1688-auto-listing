@@ -96,6 +96,9 @@ class Settings(BaseSettings):
     task_rejected_retention_days: int = Field(default=14, ge=1, le=3650)
     workflow_poll_interval_seconds: float = Field(default=10.0, ge=2.0, le=300.0)
     token_auto_refresh_enabled: bool = False
+    image_service_base_url: str = ""
+    image_service_api_token: SecretStr | None = None
+    image_service_poll_seconds: float = Field(default=10, ge=2, le=300)
     image_search_base_url: str = Field(
         default="http://127.0.0.1:3000",
         validation_alias=AliasChoices(

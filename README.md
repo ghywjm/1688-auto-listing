@@ -1,7 +1,8 @@
 # 1688 商品自动上架服务
 
-当前生产主链以 Agent Session 为唯一创建入口。标题和属性由本地代码化能力执行，商品图片由用户在表单中管理；标题和属性能力独立保存状态，汇合后生成草稿并
-进入发布确认。
+当前生产主链以 Agent Session 为唯一创建入口。标题和属性由本地代码化能力执行；
+商品图片可手动管理，也可通过独立生图 API 2.0 制作。生图任务单独持久化与后台查询，
+在工作台整轮审核后导入成品，再确认商品资料、组装草稿和发布。
 
 浏览器使用一套 Web 工作区：任务列表、创建任务、执行工作台和运营配置。旧 `/api/jobs/*`、
 目录提交、同步属性、full-pipeline、旧 Vue 页面和静态预览均已下线。
@@ -47,7 +48,7 @@ cp .env.example .env
 - 服务：`AUTO_LISTING_API_KEY`、输出目录、输入目录和请求体上限。
 - 代码化标题：图搜、生意参谋、搜索建议服务以及模型配置。
 - 代码化属性：同行属性异步服务、聚水潭、1688 类目与 Schema 凭证、相关性模型。
-- 图片：由创建页和发布前确认表单管理，不接入自动生图服务。
+- 图片：`AUTO_LISTING_IMAGE_SERVICE_BASE_URL` 与 `AUTO_LISTING_IMAGE_SERVICE_API_TOKEN` 成对配置独立生图服务；后台间隔由 `AUTO_LISTING_IMAGE_SERVICE_POLL_SECONDS` 配置。留空时手动管理图片。
 - 发布：1688 App Key、App Secret、Access Token、相册和运营工作簿。
 - 模型重试：统一超时、指数退避和备用 OpenAI 兼容中转站。
 
@@ -64,12 +65,12 @@ cp .env.example .env
 
 1. `POST /api/v2/agent/sessions` 创建 Session。
 2. `PATCH /api/v2/agent/sessions/{session_id}/draft` 同步商品事实和发布策略。
-3. `POST /api/v2/agent/sessions/{session_id}/assets` 分槽位上传主图、SKU 图、详情图和视频。
+3. `POST /api/v2/agent/sessions/{session_id}/assets` 分槽位上传商品原图、SKU 图、细节图和视频；选择生图时确认正面图、原图用途及逐视觉规格依据。
 4. `POST /api/v2/agent/sessions/{session_id}/commit` 固化输入并创建 v2 任务。
 5. `POST /api/v2/agent/sessions/{session_id}/runs` 启动 Agent Run。
-6. 工作台读取任务、Run、事件、标题与属性能力和待处理交互；图片在商品表单管理。
+6. 工作台读取任务、Run、事件、标题与属性能力和待处理交互；独立生图任务在工作台审核、返工并导入成品，图片待审不阻断标题和属性。
 7. 单能力失败或等待人工处理时，只恢复对应能力，不重跑已完成分支。
-8. 发布前确认通过 interaction 解析接口恢复同一个 Run。
+8. 自动处理后在商品表单确认完整资料并组装草稿，准备发布参数后明确发布。生图审核不等于商品发布。
 
 AI 助手第一版可以检查输入缺口、查询任务进度和错误、修改草稿、创建任务，以及在服务端允许时
 恢复或重试单能力、停止任务。查询直接返回；修改、创建、恢复、重试和停止会先持久化为待确认
@@ -111,8 +112,34 @@ POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/resume
 POST /api/v2/agent/sessions/{session_id}/interactions/{interaction_id}/resolve
 ```
 
-`capability` 只接受 `title`、`attributes` 或 `images`。恢复操作复用已保存的远端任务 ID 和
-checkpoint，禁止重复提交同一外部任务。
+`capability` 只接受 `title`、`attributes`。生图使用独立版本与命令接口，查询不能代替恢复命令。
+
+## 独立生图 API 2.0
+
+```text
+GET  /api/v2/image-service/capabilities
+GET / POST /api/v2/tasks/{task_id}/image-generations
+GET / POST /api/v2/tasks/{task_id}/image-generations/{revision}/review
+POST /api/v2/tasks/{task_id}/image-generations/{revision}/stop
+POST /api/v2/tasks/{task_id}/image-generations/{revision}/resume
+POST /api/v2/tasks/{task_id}/image-generations/{revision}/manual
+PUT  /api/v2/tasks/{task_id}/image-generations/{revision}/bindings
+POST /api/v2/tasks/{task_id}/image-generations/{revision}/adopt
+GET  /api/v2/tasks/{task_id}/image-generations/{revision}/images/{image_id}
+GET  /api/v2/tasks/{task_id}/image-generations/{revision}/originals/{image_id}
+```
+
+创建意图和命令写入 Session SQLite；原始输入、成品及平台上传副本进入任务产物目录。
+审核绑定当前 token、轮次与候选版本，一次提交覆盖全部未定稿图。SKU 映射明确选择稳定视觉规格，
+支持一个视觉规格对应多个尺码，不能按颜色文本猜配。人工修改过的 images／skus 采用整组保护。
+停止后的旧版本或历史成品保留查看，历史版本必须明确采用；新版本创建前旧任务需结束或停止确认。
+
+生图内部允许未决请求切备用服务；同端点重发需要用户勾选费用确认。
+网络重连只查询原任务，已持久接受的原命令按原键重提，不自动生成新的恢复命令。
+原图下载和转换失败只重做本地导入。删除任务前必须确认远端生图不再执行。
+品牌卡、Coze、嵌入源码和生图模型配置不在上架侧恢复。
+
+接入与验证范围见 [上架侧实施记录](docs/plans/2026-12-07-image-api-listing-implementation.md)。
 
 ## 任务和发布接口
 
@@ -127,8 +154,7 @@ DELETE /api/v2/tasks/{task_id}
 GET    /api/v2/tasks/{task_id}/events
 ```
 
-Agent 正常运行会自动完成草稿汇合、发布参数准备和发布确认。下列 v2 接口保留给人工维护和
-故障排查：
+商品资料工作表单负责确认、草稿组装、参数准备及明确发布。下列 v2 接口保留给人工维护和故障排查：
 
 ```text
 POST /api/v2/tasks/{task_id}/assemble-draft

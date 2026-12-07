@@ -12,9 +12,10 @@ import { useRoute, useRouter } from "vue-router";
 import { api } from "../api/client.js";
 import { notify } from "./useToast.js";
 import { rememberTask, taskLocation } from "../utils/taskLocation.js";
+import { imageGenerationForm, buildImageGenerationInput } from "../utils/imageGenerationInput.js";
 
 export const assetSlots = {
-  main: ["主图", 1],
+  main: ["商品原图", 6],
   sku: ["SKU 图片", 30],
   detail_image: ["详情图", 30],
   main_video: ["主图视频", 1],
@@ -70,6 +71,7 @@ export function useCreateDraft() {
     skuColors: cached?.skuColors || "",
     publishPolicy: policy(cached?.publishPolicy),
     albumName: cached?.albumName ?? "1688自动上架",
+    imageGeneration: cached?.imageGeneration || imageGenerationForm(),
   });
   const sessionId = ref(linkedSessionId || cached?.sessionId || ""),
     revision = ref(Number(cached?.sessionRevision || 0));
@@ -168,6 +170,12 @@ export function useCreateDraft() {
     }
   }
   function payload(values = form) {
+    let generation = null;
+    try {
+      generation = buildImageGenerationInput(values.imageGeneration, values.productName, assets.value);
+    } catch {
+      // 创建草稿可暂存未完成表单；提交任务前完整校验。
+    }
     return {
       revision: revision.value,
       product_name: values.productName.trim() || null,
@@ -176,6 +184,7 @@ export function useCreateDraft() {
       pricing_intent: "specification",
       publish_policy: values.publishPolicy,
       album_name: values.albumName.trim() || null,
+      image_generation: generation,
     };
   }
   async function ensureSession() {
@@ -260,6 +269,7 @@ export function useCreateDraft() {
       skuColors: (context.sku_colors || []).join("、"),
       publishPolicy: policy(session.goal?.publish_policy),
       albumName: session.album_name ?? "1688自动上架",
+      imageGeneration: imageGenerationForm(context.image_generation),
     };
   }
   function applySession(session) {
@@ -415,6 +425,11 @@ export function useCreateDraft() {
         "请填写商品名称、类目和 SKU 颜色，并上传商品主图",
         true,
       );
+    try {
+      buildImageGenerationInput(form.imageGeneration, form.productName, assets.value);
+    } catch (e) {
+      return notify(e.message, true);
+    }
     creating.value = true;
     clearTimeout(syncTimer);
     let committedId = "";
@@ -528,6 +543,7 @@ export function useCreateDraft() {
       skuColors: "",
       publishPolicy: "CONFIRM_BEFORE_PUBLISH",
       albumName: "1688自动上架",
+      imageGeneration: imageGenerationForm(),
     });
     cleanupUrls();
     preserveLocalCache = false;

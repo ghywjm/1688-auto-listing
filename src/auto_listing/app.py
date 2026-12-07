@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 import os
+import asyncio
 from collections.abc import Sequence
 from datetime import timedelta
 
@@ -15,6 +16,9 @@ from pydantic import SecretStr
 from auto_listing.adapters.alibaba1688_client import Alibaba1688Client
 from auto_listing.adapters.alibaba_listing_mapper import AlibabaListingMapper
 from auto_listing.adapters.jushuitan_client import JushuitanClient
+from auto_listing.adapters.image_generation_http import ImageGenerationClient
+from auto_listing.storage.image_generation_repository import ImageGenerationRepository
+from auto_listing.services.image_generation_service import ImageGenerationService
 from auto_listing.agent.checkpoint_config import CheckpointConfig
 from auto_listing.agent.listing_agent_graph import run_listing_agent
 from auto_listing.config import Settings
@@ -330,6 +334,7 @@ def run_cleanup(
         repository,
         ArtifactStore(settings.resolved_output_dir),
         ArtifactStore(settings.resolved_input_dir),
+        ImageGenerationRepository(settings.resolved_agent_session_database),
     ).run(dry_run=not execute, limit=limit)
     return report.model_dump_json(indent=2)
 
@@ -368,6 +373,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     payload_workflow = None
     publish_workflow = None
     listing_review_service = None
+    image_generation_service = None
 
     async def execute_agent_run(input_data: dict[str, object]) -> dict[str, object]:
         """从持久化 run 输入重新加载 Session 并调用 checkpoint 主图。"""
@@ -380,6 +386,16 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             current_task = task_repository.load(session.active_task_id)
             if current_task.state in {TaskState.WORKFLOW_STOPPED, TaskState.PUBLISHED, TaskState.PUBLISH_UNKNOWN}:
                 return {"session_status": "COMPLETED" if current_task.state is TaskState.PUBLISHED else "CANCELLED" if current_task.state is TaskState.WORKFLOW_STOPPED else "REVIEW_REQUIRED"}
+        if session.product_context.image_generation is not None and session.active_task_id:
+            if image_generation_service is None:
+                listing_review_service.set_image_generation(session.active_task_id, 1, "manual",
+                    failure="生图服务未配置，请人工补图")
+            else:
+                try:
+                    await asyncio.to_thread(image_generation_service.ensure_session, session)
+                except (ValueError, KeyError, OSError) as exc:
+                    listing_review_service.set_image_generation(session.active_task_id, 1, "manual",
+                        failure=f"生图入参准备失败：{exc}")
         resume_human = bool(input_data.get("resume_human", False))
         resume_external = bool(input_data.get("resume_external", False))
         resume_capability = str(input_data.get("resume_capability") or "").strip() or None
@@ -482,6 +498,17 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         listing_review_service = ListingReviewService(task_repository, draft_store,
             ArtifactStore(settings.resolved_output_dir), category_service, payload_workflow,
             publish_workflow, settings.resolved_input_dir)
+        image_base = settings.image_service_base_url.strip()
+        image_token = _secret_value(settings.image_service_api_token)
+        if bool(image_base) != bool(image_token):
+            raise ExternalConfigurationError("生图服务需要同时配置地址和服务令牌")
+        if image_base:
+            image_generation_service = ImageGenerationService(
+                ImageGenerationRepository(settings.resolved_agent_session_database),
+                ImageGenerationClient(image_base, image_token, client=http_client),
+                session_repository, session_asset_store, task_repository, listing_review_service,
+                poll_seconds=settings.image_service_poll_seconds,
+            )
         capability_state_service = CapabilityStateService(
             session_repo=session_repository,
             artifact_store=ArtifactStore(settings.resolved_output_dir),
@@ -515,6 +542,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
                 task_repository,
                 ArtifactStore(settings.resolved_output_dir),
                 ArtifactStore(settings.resolved_input_dir),
+                ImageGenerationRepository(settings.resolved_agent_session_database),
             ),
             shop_credential_manager=shop_credential_manager,
             settings=settings,
@@ -527,6 +555,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             session_assistant_service=session_assistant_service,
             capability_state_service=capability_state_service,
             listing_review_service=listing_review_service,
+            image_generation_service=image_generation_service,
         )
         uvicorn.run(app, host=host or settings.host, port=port or settings.port)
     finally:
