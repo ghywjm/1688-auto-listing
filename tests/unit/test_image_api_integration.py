@@ -4,7 +4,9 @@ from email.parser import BytesParser
 from email.policy import default
 from hashlib import sha256
 from io import BytesIO
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from threading import Thread
 
 import httpx
 from fastapi.testclient import TestClient
@@ -27,6 +29,42 @@ from auto_listing.storage.session_asset_store import SessionAssetStore
 from auto_listing.storage.sqlite_agent_session_repository import SQLiteAgentSessionRepository
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 from auto_listing.web.server import create_app
+
+
+@pytest.mark.parametrize("no_proxy", ["", "::1"])
+def test_image_client_connects_directly_despite_environment_proxies(monkeypatch, no_proxy):
+    """本机代理不可达或绕过列表无效时，仍通过直连调用生图服务。"""
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:1")
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, no_proxy)
+    received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        """提供真实本地 HTTP 边界，验证请求没有经过环境代理。"""
+
+        def do_GET(self):
+            """记录实际请求并返回协议版本。"""
+            received.append((self.path, self.headers.get("Authorization")))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"protocol_version":"2.0"}')
+
+        def log_message(self, *_args):
+            """关闭测试服务的访问日志。"""
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            client = ImageGenerationClient(f"http://127.0.0.1:{server.server_port}", "test-token")
+            with client.client:
+                assert client.capabilities()["protocol_version"] == "2.0"
+            assert received == [("/v2/capabilities", "Bearer test-token")]
+        finally:
+            server.shutdown()
+            worker.join()
 
 
 def png(color):

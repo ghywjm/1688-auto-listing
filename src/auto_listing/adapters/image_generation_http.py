@@ -33,7 +33,7 @@ class ImageGenerationClient:
             raise ValueError("生图地址必须是完整的 HTTP(S) 源站，不能含凭证、路径或查询")
         self.base_url = base_url.rstrip("/")
         self.token = token
-        self.client = client or httpx.Client(timeout=60, follow_redirects=False)
+        self.client = client or httpx.Client(timeout=60, follow_redirects=False, trust_env=False)
         self.max_download_bytes = max_download_bytes
 
     def request(self, method, path, **kwargs):
