@@ -47,11 +47,13 @@ API 审核只收 decision，校验任务处于 waiting_review 后再排队。没
 
 离线使用该生产投影调用当前终审函数，复现 `KeyError: 'copy_layout'`。现有 `tests/test_review_version_binding.py` 直接给终审完整字典，不能覆盖包装器丢字段的路径。此处应在生图仓库修复并增加通过真实包装器的回归，而非由上架补造历史数据。
 
-### D. 当前前端与后端 Schema 不一致
+### D. 审查快照中的品牌卡残留（用户已确认废弃）
 
 `frontend/src/pages/CreatePage.tsx:82–90` 发送 `brand_design_card_md`，但 `schemas/inputs.py:25–42` 没有该字段并禁止 extra。
 
-离线校验结果：基本新品入参通过；加该品牌字段后得到 extra_forbidden。不能照抄现有前端请求作为新 API 协议。内部设计 Skill 当前由生图选择，上架不凭空增加“指定 Skill／品牌卡”的参数。
+离线校验结果：基本新品入参通过；加该品牌字段后得到 extra_forbidden。这是本次读取快照的结果，不代表品牌卡属于当前业务需求。
+
+用户随后确认生图已移除品牌卡，本项从接入需求与阻塞清单中排除；不增加品牌卡参数、页面或兼容逻辑。实施时以最新代码核对残留是否已清理，不能照抄旧前端请求。内部设计 Skill 仍由生图自身管理。
 
 ### E. 未决生图恢复存在再次发送语义
 
