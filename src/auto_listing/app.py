@@ -465,6 +465,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         external_poll_interval_seconds=settings.workflow_poll_interval_seconds,
     )
     http_client = httpx.Client(timeout=30.0)
+    image_client = None
     token_refresh_service = None
     try:
         alibaba_client = build_alibaba_client(settings, http_client)
@@ -503,9 +504,10 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         if bool(image_base) != bool(image_token):
             raise ExternalConfigurationError("生图服务需要同时配置地址和服务令牌")
         if image_base:
+            image_client = ImageGenerationClient(image_base, image_token)
             image_generation_service = ImageGenerationService(
                 ImageGenerationRepository(settings.resolved_agent_session_database),
-                ImageGenerationClient(image_base, image_token, client=http_client),
+                image_client,
                 session_repository, session_asset_store, task_repository, listing_review_service,
                 poll_seconds=settings.image_service_poll_seconds,
             )
@@ -561,6 +563,8 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     finally:
         if token_refresh_service is not None:
             token_refresh_service.stop()
+        if image_client is not None:
+            image_client.client.close()
         http_client.close()
 
 

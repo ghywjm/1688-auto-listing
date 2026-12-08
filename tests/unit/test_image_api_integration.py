@@ -32,7 +32,10 @@ from auto_listing.web.server import create_app
 
 
 @pytest.mark.parametrize("no_proxy", ["", "::1"])
-def test_image_client_connects_directly_despite_environment_proxies(monkeypatch, no_proxy):
+@pytest.mark.parametrize("through_server", [False, True])
+def test_image_client_connects_directly_despite_environment_proxies(
+    monkeypatch, tmp_path, no_proxy, through_server
+):
     """本机代理不可达或绕过列表无效时，仍通过直连调用生图服务。"""
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         monkeypatch.setenv(name, "http://127.0.0.1:1")
@@ -58,9 +61,42 @@ def test_image_client_connects_directly_despite_environment_proxies(monkeypatch,
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            client = ImageGenerationClient(f"http://127.0.0.1:{server.server_port}", "test-token")
-            with client.client:
-                assert client.capabilities()["protocol_version"] == "2.0"
+            base_url = f"http://127.0.0.1:{server.server_port}"
+            if through_server:
+                from auto_listing import app as application
+                from auto_listing.config import Settings
+
+                # 共享平台客户端仍读取代理；此处用合法但不可达的代理验证生图独立直连。
+                monkeypatch.setenv("NO_PROXY", "")
+                monkeypatch.setenv("no_proxy", "")
+                clients = []
+
+                def inspect_application(**dependencies):
+                    """捕获正式服务装配的生图客户端，不启动任何任务。"""
+                    clients.append(dependencies["image_generation_service"].client)
+                    return clients[-1]
+
+                def serve(client, **_kwargs):
+                    """代替监听服务，只通过实际装配的客户端发出能力查询。"""
+                    assert client.capabilities()["protocol_version"] == "2.0"
+
+                monkeypatch.setattr(application, "create_app", inspect_application)
+                monkeypatch.setattr(application.uvicorn, "run", serve)
+                monkeypatch.setattr(application, "AssistantIntentParser", lambda: object())
+                settings = Settings(
+                    project_root=tmp_path,
+                    _env_file=None,
+                    api_key="local-test",
+                    image_service_base_url=base_url,
+                    image_service_api_token="test-token",
+                    token_auto_refresh_enabled=False,
+                )
+                application.run_server(settings, host=None, port=None)
+                assert clients[-1].client.is_closed
+            else:
+                client = ImageGenerationClient(base_url, "test-token")
+                with client.client:
+                    assert client.capabilities()["protocol_version"] == "2.0"
             assert received == [("/v2/capabilities", "Bearer test-token")]
         finally:
             server.shutdown()
