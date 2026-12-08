@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import inspect
+import asyncio
+import time
 from functools import wraps
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
@@ -15,7 +17,6 @@ from urllib.parse import quote, urlparse
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
-from auto_listing.domain.agent_session import AgentSession
 from auto_listing.domain.keyword_planning import NormalizedKeywordPlan
 from auto_listing.domain.title_capability import (
     TitleCapabilityResult,
@@ -48,21 +49,34 @@ from auto_listing.adapters.sycm_collector_http import SycmCollectorHttpAdapter
 from auto_listing.config import Settings
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.services.competitor_result_cleaner import clean_competitor_result, _items
-from auto_listing.services.keyword_parser_service import KeywordParserService, parse_keyword_response
-from auto_listing.agent.checkpoint_config import create_checkpointed_graph
+from auto_listing.services.keyword_parser_service import (
+    KeywordParserService,
+    parse_keyword_response,
+)
 
 
-class TitleGraphState(TypedDict):
+class TitleGraphInput(TypedDict):
+    """标题子图从父图接收的固定商品输入和重试轮次。"""
+
+    session_id: str
+    task_id: str | None
+    product_name: str | None
+    image_urls: list[str]
+    product_info: str
+    title_retry_count: int
+
+
+class TitleGraphOutput(TypedDict):
+    """标题子图只向父图交付规范化结果。"""
+
+    title_result: TitleCapabilityResult
+
+
+class TitleGraphState(TitleGraphInput):
     """Title Graph 的状态定义。
 
     LangGraph 1.x 使用 TypedDict 定义状态，支持 Annotated reducer。
     """
-
-    # 基础上下文
-    session_id: str
-    product_name: str | None
-    image_urls: list[str]
-    product_info: str
 
     # 消息历史（使用 add_messages reducer）
     messages: Annotated[list, add_messages]
@@ -105,35 +119,52 @@ class TitleGraphState(TypedDict):
     candidates: list[str]
 
     # 最终结果
-    result: TitleCapabilityResult | None
 
     # 错误信息
     error: str | None
+    title_result: TitleCapabilityResult
+    failed_node: str | None
+    completed_nodes: list[str]
+    resume_until: str | None
+    last_retry_count: int
+    deadline_at: float
 
 
 def _checkpointable_node(name, handler):
-    """让技术错误终止当前节点，使 checkpoint 保留在该节点之前。"""
-
-    def ensure_success(result):
-        """执行 ensure_success 对应的处理逻辑。"""
-        if isinstance(result, dict) and result.get("error"):
-            raise RuntimeError(f"{name}: {result['error']}")
-        return result
-
-    if inspect.iscoroutinefunction(handler):
-        @wraps(handler)
-        async def async_wrapper(state):
-            """执行 async_wrapper 对应的处理逻辑。"""
-            return ensure_success(await handler(state))
-
-        return async_wrapper
+    """保存节点成功边界，失败返回结果供父图汇流，重试复用成功前缀。"""
 
     @wraps(handler)
-    def sync_wrapper(state):
-        """执行 sync_wrapper 对应的处理逻辑。"""
-        return ensure_success(handler(state))
+    async def run(state):
+        """执行当前步骤，人工重试时只跳过失败位置之前的成功步骤。"""
+        resume_until = state.get("resume_until")
+        if resume_until and resume_until != name and name in state.get("completed_nodes", []):
+            return {}
+        try:
+            remaining = state.get("deadline_at", time.time() + 1800) - time.time()
+            if remaining <= 0:
+                raise TimeoutError("标题自动处理已超时")
+            operation = (
+                handler(state)
+                if inspect.iscoroutinefunction(handler)
+                else asyncio.to_thread(handler, state)
+            )
+            result = await asyncio.wait_for(operation, remaining)
+            if result.get("error"):
+                raise RuntimeError(str(result["error"]))
+            return {
+                **result,
+                "completed_nodes": [*state.get("completed_nodes", []), name],
+                "resume_until": None,
+                "failed_node": None,
+            }
+        except Exception as exc:
+            return {
+                "error": f"{name}: {str(exc) or '节点超时'}",
+                "failed_node": name,
+                "resume_until": None,
+            }
 
-    return sync_wrapper
+    return run
 
 
 def create_title_capability_graph() -> StateGraph:
@@ -156,11 +187,15 @@ def create_title_capability_graph() -> StateGraph:
     14. finalize: 评估最终结果
     """
     # 创建 StateGraph (LangGraph 1.x API)
-    graph = StateGraph(TitleGraphState)
+    graph = StateGraph(
+        TitleGraphState, input_schema=TitleGraphInput, output_schema=TitleGraphOutput
+    )
 
     def add_node(name, handler):
         """执行 add_node 对应的处理逻辑。"""
-        graph.add_node(name, _checkpointable_node(name, handler))
+        graph.add_node(
+            name, _checkpointable_node(name, handler), metadata={"listing_scope": "title"}
+        )
 
     # 技术错误不提交当前节点，恢复时会从该节点重新执行。
     add_node("collect_keyword_sources", collect_keyword_sources_node)
@@ -176,38 +211,83 @@ def create_title_capability_graph() -> StateGraph:
     add_node("semantic_review", semantic_review_node)
     add_node("identify_issues", identify_issues_node)
     add_node("repair_slots", repair_slots_node)
-    add_node("finalize", finalize_node)
+    graph.add_node("finalize", finalize_node, metadata={"listing_scope": "title"})
 
     # 定义边
     stages = [
-        ('collect_image_search', collect_image_search_node),
-        ('parse_image_search_result', parse_image_search_result_node),
-        ('clean_competitor_items', clean_competitor_items_node),
-        ('build_keyword_parse_request', build_keyword_parse_request_node),
-        ('infer_competitor_keywords', infer_competitor_keywords_node),
-        ('parse_competitor_keywords', parse_competitor_keywords_node),
-        ('validate_competitor_keywords', validate_competitor_keywords_node),
+        ("collect_image_search", collect_image_search_node),
+        ("parse_image_search_result", parse_image_search_result_node),
+        ("clean_competitor_items", clean_competitor_items_node),
+        ("build_keyword_parse_request", build_keyword_parse_request_node),
+        ("infer_competitor_keywords", infer_competitor_keywords_node),
+        ("parse_competitor_keywords", parse_competitor_keywords_node),
+        ("validate_competitor_keywords", validate_competitor_keywords_node),
     ]
     for name, handler in stages:
         add_node(name, handler)
-    graph.add_edge(START, stages[0][0])
+    graph.add_node("initialize", initialize_title_node, metadata={"listing_scope": "title"})
+    graph.add_edge(START, "initialize")
+    graph.add_edge("initialize", stages[0][0])
     for index, (name, _) in enumerate(stages):
-        next_node = stages[index + 1][0] if index + 1 < len(stages) else 'collect_keyword_sources'
-        graph.add_conditional_edges(name, keyword_stage_route,
-                                    {'continue': next_node, 'failed': 'finalize'})
-    graph.add_conditional_edges('collect_keyword_sources', keyword_stage_route,
-                                {'continue': 'standardize_candidate_terms', 'failed': 'finalize'})
-    graph.add_conditional_edges('standardize_candidate_terms', keyword_stage_route,
-                                {'continue': 'image_keyword_filter', 'failed': 'finalize'})
-    graph.add_edge("image_keyword_filter", "standardized_filter")
-    graph.add_edge("standardized_filter", "load_keyword_planning_rules")
-    graph.add_edge("load_keyword_planning_rules", "plan_keywords")
-    graph.add_edge("plan_keywords", "normalize_keyword_plan")
-    graph.add_edge("normalize_keyword_plan", "load_title_writing_rules")
-    graph.add_edge("load_title_writing_rules", "generate_titles")
-    graph.add_edge("generate_titles", "validate_titles")
-    graph.add_edge("validate_titles", "semantic_review")
-    graph.add_edge("semantic_review", "identify_issues")
+        next_node = stages[index + 1][0] if index + 1 < len(stages) else "collect_keyword_sources"
+        graph.add_conditional_edges(
+            name, keyword_stage_route, {"continue": next_node, "failed": "finalize"}
+        )
+    graph.add_conditional_edges(
+        "collect_keyword_sources",
+        keyword_stage_route,
+        {"continue": "standardize_candidate_terms", "failed": "finalize"},
+    )
+    graph.add_conditional_edges(
+        "standardize_candidate_terms",
+        keyword_stage_route,
+        {"continue": "image_keyword_filter", "failed": "finalize"},
+    )
+    graph.add_conditional_edges(
+        "image_keyword_filter",
+        keyword_stage_route,
+        {"continue": "standardized_filter", "failed": "finalize"},
+    )
+    graph.add_conditional_edges(
+        "standardized_filter",
+        keyword_stage_route,
+        {"continue": "load_keyword_planning_rules", "failed": "finalize"},
+    )
+    graph.add_conditional_edges(
+        "load_keyword_planning_rules",
+        keyword_stage_route,
+        {"continue": "plan_keywords", "failed": "finalize"},
+    )
+    graph.add_conditional_edges(
+        "plan_keywords",
+        keyword_stage_route,
+        {"continue": "normalize_keyword_plan", "failed": "finalize"},
+    )
+    graph.add_conditional_edges(
+        "normalize_keyword_plan",
+        keyword_stage_route,
+        {"continue": "load_title_writing_rules", "failed": "finalize"},
+    )
+    graph.add_conditional_edges(
+        "load_title_writing_rules",
+        keyword_stage_route,
+        {"continue": "generate_titles", "failed": "finalize"},
+    )
+    graph.add_conditional_edges(
+        "generate_titles",
+        keyword_stage_route,
+        {"continue": "validate_titles", "failed": "finalize"},
+    )
+    graph.add_conditional_edges(
+        "validate_titles",
+        keyword_stage_route,
+        {"continue": "semantic_review", "failed": "finalize"},
+    )
+    graph.add_conditional_edges(
+        "semantic_review",
+        keyword_stage_route,
+        {"continue": "identify_issues", "failed": "finalize"},
+    )
 
     # 条件边：根据是否有问题决定修复或结束
     graph.add_conditional_edges(
@@ -236,118 +316,155 @@ def create_title_capability_graph() -> StateGraph:
 
 def keyword_stage_route(state):
     """执行 keyword_stage_route 对应的处理逻辑。"""
-    return 'failed' if state.get('error') else 'continue'
+    return "failed" if state.get("error") else "continue"
 
 
 def _keyword_stage(name, operation):
     """执行 _keyword_stage 对应的处理逻辑。"""
     try:
-        return {**operation(), 'error': None}
+        return {**operation(), "error": None}
     except Exception as exc:
-        return {'error': f'{name}: {exc}'}
+        return {"error": f"{name}: {exc}"}
 
 
 def collect_image_search_node(state):
     """执行 collect_image_search_node 对应的处理逻辑。"""
+
     def run():
         """执行 run 对应的处理逻辑。"""
-        value = (state.get('image_urls') or [''])[0]
+        value = (state.get("image_urls") or [""])[0]
         if not value:
-            raise ValueError('缺少图搜图片')
+            raise ValueError("缺少图搜图片")
         settings = Settings()
         parsed = urlparse(str(value))
-        public_base_url = str(getattr(settings, 'public_base_url', '') or '').strip()
-        if parsed.scheme not in {'http', 'https'} and public_base_url:
-            session_id = str(state.get('session_id') or '').strip()
+        public_base_url = str(getattr(settings, "public_base_url", "") or "").strip()
+        if parsed.scheme not in {"http", "https"} and public_base_url:
+            session_id = str(state.get("session_id") or "").strip()
             asset_id = Path(str(value)).stem
-            if not session_id or not asset_id.startswith('main_'):
-                raise ValueError('云部署标题图搜只能使用已上传的 Session 主图素材')
+            if not session_id or not asset_id.startswith("main_"):
+                raise ValueError("云部署标题图搜只能使用已上传的 Session 主图素材")
             value = (
-                public_base_url.rstrip('/')
-                + '/api/v2/agent/sessions/'
-                + quote(session_id, safe='')
-                + '/assets/'
-                + quote(asset_id, safe='')
-                + '/content'
+                public_base_url.rstrip("/")
+                + "/api/v2/agent/sessions/"
+                + quote(session_id, safe="")
+                + "/assets/"
+                + quote(asset_id, safe="")
+                + "/content"
             )
         with ImageSearchCollectorHttpAdapter(
             base_url=settings.image_search_base_url,
             api_token=settings.image_search_api_token.get_secret_value(),
         ) as adapter:
-            remote = str(value).startswith(('https://', 'http://'))
-            raw = adapter.collect_raw(image_url=value if remote else None,
-                                      local_image_path=None if remote else value)
-        return {'image_search_raw': raw}
-    return _keyword_stage('图搜采集', run)
+            remote = str(value).startswith(("https://", "http://"))
+            raw = adapter.collect_raw(
+                image_url=value if remote else None, local_image_path=None if remote else value
+            )
+        return {"image_search_raw": raw}
+
+    return _keyword_stage("图搜采集", run)
 
 
 def parse_image_search_result_node(state):
     """执行 parse_image_search_result_node 对应的处理逻辑。"""
+
     def run():
         """执行 run 对应的处理逻辑。"""
-        raw = state['image_search_raw']
-        if raw.get('success') is False or raw.get('collection_success') is False:
-            raise ValueError(raw.get('failure_reason') or '图搜采集失败')
+        raw = state["image_search_raw"]
+        if raw.get("success") is False or raw.get("collection_success") is False:
+            raise ValueError(raw.get("failure_reason") or "图搜采集失败")
         items = _items(raw)
         if not items:
-            raise ValueError('图搜响应中没有商品')
-        return {'competitor_items': items}
-    return _keyword_stage('解析图搜结果', run)
+            raise ValueError("图搜响应中没有商品")
+        return {"competitor_items": items}
+
+    return _keyword_stage("解析图搜结果", run)
 
 
 def clean_competitor_items_node(state):
     """执行 clean_competitor_items_node 对应的处理逻辑。"""
-    return _keyword_stage('竞品数据清洗', lambda: {
-        'competitor_cleaning_result': clean_competitor_result(state['competitor_items'])})
+    return _keyword_stage(
+        "竞品数据清洗",
+        lambda: {"competitor_cleaning_result": clean_competitor_result(state["competitor_items"])},
+    )
 
 
 def build_keyword_parse_request_node(state):
     """执行 build_keyword_parse_request_node 对应的处理逻辑。"""
+
     def run():
         """执行 run 对应的处理逻辑。"""
-        info = state.get('product_info') or state.get('product_name')
+        info = state.get("product_info") or state.get("product_name")
         if not info:
-            raise ValueError('缺少商品信息')
-        return {'keyword_parse_request': {
-            'product_info': info, 'current_title': '', 'task_type': 'new_listing',
-            'clean_titles': state['competitor_cleaning_result']['clean_titles_text']}}
-    return _keyword_stage('组装关键词请求', run)
+            raise ValueError("缺少商品信息")
+        return {
+            "keyword_parse_request": {
+                "product_info": info,
+                "current_title": "",
+                "task_type": "new_listing",
+                "clean_titles": state["competitor_cleaning_result"]["clean_titles_text"],
+            }
+        }
+
+    return _keyword_stage("组装关键词请求", run)
 
 
 def infer_competitor_keywords_node(state):
     """执行 infer_competitor_keywords_node 对应的处理逻辑。"""
-    return _keyword_stage('关键词模型推理', lambda: {
-        'keyword_parse_raw': KeywordParserService().generate_raw(state['keyword_parse_request'])})
+    return _keyword_stage(
+        "关键词模型推理",
+        lambda: {
+            "keyword_parse_raw": KeywordParserService().generate_raw(state["keyword_parse_request"])
+        },
+    )
 
 
 def parse_competitor_keywords_node(state):
     """执行 parse_competitor_keywords_node 对应的处理逻辑。"""
-    return _keyword_stage('解析模型响应', lambda: {
-        'competitor_parse_result': parse_keyword_response(state['keyword_parse_raw']).model_dump()})
+    return _keyword_stage(
+        "解析模型响应",
+        lambda: {
+            "competitor_parse_result": parse_keyword_response(
+                state["keyword_parse_raw"]
+            ).model_dump()
+        },
+    )
 
 
 def validate_competitor_keywords_node(state):
     """执行 validate_competitor_keywords_node 对应的处理逻辑。"""
+
     def run():
         """执行 run 对应的处理逻辑。"""
-        result = state['competitor_parse_result']
-        groups = result['keyword_groups']
-        titles = state['competitor_cleaning_result']['clean_titles']
+        result = state["competitor_parse_result"]
+        groups = result["keyword_groups"]
+        titles = state["competitor_cleaning_result"]["clean_titles"]
         records = []
         for category, values in groups.items():
             subgroups = values if isinstance(values, dict) else {category: values}
             for name, words in subgroups.items():
                 for word in words:
                     indexes = [i + 1 for i, title in enumerate(titles) if word in title]
-                    records.append({'term_text': word, 'category': name,
-                                    'source': 'image_search_competitor',
-                                    'frequency': len(indexes), 'evidence_indexes': indexes})
+                    records.append(
+                        {
+                            "term_text": word,
+                            "category": name,
+                            "source": "image_search_competitor",
+                            "frequency": len(indexes),
+                            "evidence_indexes": indexes,
+                        }
+                    )
         if not records:
-            raise ValueError('同行解析没有任何关键词')
-        return {'keyword_parse_stats': {'input_titles': len(titles),
-                'classified_terms': len(records),
-                'unique_terms': len({r['term_text'] for r in records}), 'records': records}}
-    return _keyword_stage('检查解析完整性', run)
+            raise ValueError("同行解析没有任何关键词")
+        return {
+            "keyword_parse_stats": {
+                "input_titles": len(titles),
+                "classified_terms": len(records),
+                "unique_terms": len({r["term_text"] for r in records}),
+                "records": records,
+            }
+        }
+
+    return _keyword_stage("检查解析完整性", run)
 
 
 async def collect_keyword_sources_node(state: TitleGraphState) -> dict:
@@ -382,12 +499,12 @@ async def collect_keyword_sources_node(state: TitleGraphState) -> dict:
 
             keyword_pool = await collector.collect_all_sources(
                 product_name=state.get("product_name") or "",
-                product_info=state.get('product_info', ''),
-                competitor_parse_result=state['competitor_parse_result'],
+                product_info=state.get("product_info", ""),
+                competitor_parse_result=state["competitor_parse_result"],
             )
-        keyword_pool.competitor_cleaning_result = state['competitor_cleaning_result']
-        keyword_pool.keyword_parse_raw = state['keyword_parse_raw']
-        keyword_pool.image_search_titles = state['competitor_cleaning_result']['clean_titles']
+        keyword_pool.competitor_cleaning_result = state["competitor_cleaning_result"]
+        keyword_pool.keyword_parse_raw = state["keyword_parse_raw"]
+        keyword_pool.image_search_titles = state["competitor_cleaning_result"]["clean_titles"]
 
         return {
             "keyword_pool": keyword_pool,
@@ -419,25 +536,29 @@ def standardize_candidate_terms_node(state: TitleGraphState) -> dict:
         # 1. 高频词结果
         high_freq_result = keyword_pool.competitor_parse_result
         if not high_freq_result:
-            raise ValueError('缺少同行模型解析结果，不能用其他来源冒充同行词')
+            raise ValueError("缺少同行模型解析结果，不能用其他来源冒充同行词")
 
         # 2. 下拉词结果
-        dropdown_result = {
-            "product_name": state.get("product_name", ""),
-            "suggestions": keyword_pool.suggest_keywords or []
-        } if keyword_pool.suggest_keywords else None
+        dropdown_result = (
+            {
+                "product_name": state.get("product_name", ""),
+                "suggestions": keyword_pool.suggest_keywords or [],
+            }
+            if keyword_pool.suggest_keywords
+            else None
+        )
 
         # 3. 生意参谋结果
-        sycm_result = {
-            "product_info": state.get("product_name", ""),
-            "filtered_terms": [
-                {
-                    **k,
-                    "can_enter_title": True
-                }
-                for k in (keyword_pool.sycm_keywords or [])
-            ]
-        } if keyword_pool.sycm_keywords else None
+        sycm_result = (
+            {
+                "product_info": state.get("product_name", ""),
+                "filtered_terms": [
+                    {**k, "can_enter_title": True} for k in (keyword_pool.sycm_keywords or [])
+                ],
+            }
+            if keyword_pool.sycm_keywords
+            else None
+        )
 
         # 执行标准化
         standardized_result = standardizer.standardize(
@@ -491,7 +612,11 @@ def image_keyword_filter_node(state: TitleGraphState) -> dict:
         image_value = (state.get("image_urls") or [""])[0]
         if image_value and not str(image_value).startswith(("http://", "https://", "data:")):
             import base64
-            image_value = "data:image/jpeg;base64," + base64.b64encode(open(image_value, "rb").read()).decode()
+
+            image_value = (
+                "data:image/jpeg;base64,"
+                + base64.b64encode(open(image_value, "rb").read()).decode()
+            )
         result = filter_service.filter_candidate_terms(
             image_url=image_value,
             product_info=state.get("product_info", ""),
@@ -548,6 +673,8 @@ def standardized_filter_node(state: TitleGraphState) -> dict:
             "filtered_standardized_result": standardized_result,  # 失败时使用原始结果
             "error": f"标准化过滤失败: {str(e)}",
         }
+
+
 def load_keyword_planning_rules_node(state: TitleGraphState) -> dict:
     """加载关键词规划规则节点（确定性）。
 
@@ -560,10 +687,7 @@ def load_keyword_planning_rules_node(state: TitleGraphState) -> dict:
         planning_rules = rule_service.get_keyword_planning_rules()
 
         # 格式化规则为文本
-        rules_text = "\n\n".join([
-            f"[{rule.rule_type}] {rule.content}"
-            for rule in planning_rules
-        ])
+        rules_text = "\n\n".join([f"[{rule.rule_type}] {rule.content}" for rule in planning_rules])
 
         return {
             "keyword_planning_rules": rules_text,
@@ -655,20 +779,21 @@ def load_title_writing_rules_node(state: TitleGraphState) -> dict:
         platform_rules = rule_service.get_platform_title_rules()
 
         # 格式化模板规则
-        template_rules_text = "\n\n".join([
-            f"【优先级{rule.priority}】{rule.description}\n"
-            f"模板：{rule.template}\n"
-            f"格式说明：{rule.format_detail}\n"
-            f"适用场景：{rule.applicable_scenarios}\n"
-            f"示例：{rule.examples[0] if rule.examples else '无'}"
-            for rule in template_rules
-        ])
+        template_rules_text = "\n\n".join(
+            [
+                f"【优先级{rule.priority}】{rule.description}\n"
+                f"模板：{rule.template}\n"
+                f"格式说明：{rule.format_detail}\n"
+                f"适用场景：{rule.applicable_scenarios}\n"
+                f"示例：{rule.examples[0] if rule.examples else '无'}"
+                for rule in template_rules
+            ]
+        )
 
         # 格式化平台规则
-        platform_rules_text = "\n".join([
-            f"{i+1}. [{rule.rule_type}] {rule.content}"
-            for i, rule in enumerate(platform_rules)
-        ])
+        platform_rules_text = "\n".join(
+            [f"{i + 1}. [{rule.rule_type}] {rule.content}" for i, rule in enumerate(platform_rules)]
+        )
 
         return {
             "title_template_rules": template_rules_text,
@@ -711,14 +836,18 @@ def generate_titles_node(state: TitleGraphState) -> dict:
             iteration=iteration,
             target_count=target_count,
             title_planning_json=normalized_keyword_plan,
-            title_generation_context=json.dumps({
-                "product_name": state.get("product_name"),
-                "fallback_mode": state.get("fallback_mode", False),
-                "fallback_instruction": (
-                    "使用完整可用词池集中生成至少一条严格合格标题"
-                    if state.get("fallback_mode") else ""
-                ),
-            }, ensure_ascii=False),
+            title_generation_context=json.dumps(
+                {
+                    "product_name": state.get("product_name"),
+                    "fallback_mode": state.get("fallback_mode", False),
+                    "fallback_instruction": (
+                        "使用完整可用词池集中生成至少一条严格合格标题"
+                        if state.get("fallback_mode")
+                        else ""
+                    ),
+                },
+                ensure_ascii=False,
+            ),
             title_template_rules_text=title_template_rules or "",
             platform_rules_text=platform_rules or "",
             locked_valid_candidates_json=locked,
@@ -732,7 +861,8 @@ def generate_titles_node(state: TitleGraphState) -> dict:
         if iteration > 0:
             allowed_indexes = {slot.get("candidate_index") for slot in failed_slots}
             candidates = [
-                candidate for candidate in candidates
+                candidate
+                for candidate in candidates
                 if candidate.candidate_index in allowed_indexes
             ]
         candidate_texts = [candidate.title for candidate in candidates]
@@ -825,8 +955,7 @@ def identify_issues_node(state: TitleGraphState) -> dict:
     locked_by_index: dict[int, dict[str, Any]] = {
         int(item["candidate_index"]): dict(item)
         for item in state.get("locked_valid_candidates", [])
-        if isinstance(item, dict)
-        and isinstance(item.get("candidate_index"), int)
+        if isinstance(item, dict) and isinstance(item.get("candidate_index"), int)
     }
     failed_slots: list[dict] = []
     current_indexes: set[int] = set()
@@ -854,39 +983,45 @@ def identify_issues_node(state: TitleGraphState) -> dict:
                 failure_reasons.append("标题与已锁定标题重复")
 
         if failure_codes:
-            failed_slots.append({
-                "candidate_index": index,
-                "previous_title": candidate.title,
-                "failure_codes": list(dict.fromkeys(failure_codes)),
-                "failure_reasons": list(dict.fromkeys(failure_reasons)),
-            })
+            failed_slots.append(
+                {
+                    "candidate_index": index,
+                    "previous_title": candidate.title,
+                    "failure_codes": list(dict.fromkeys(failure_codes)),
+                    "failure_reasons": list(dict.fromkeys(failure_reasons)),
+                }
+            )
         else:
             locked_candidate = candidate.model_dump(mode="json")
             locked_candidate["semantic_score"] = int(
-                semantic_check.get("semantic_score", 0)
+                (semantic_check or {}).get("semantic_score", 0)
             )
             locked_by_index[index] = locked_candidate
             locked_titles.add(candidate.title)
 
     for index in range(1, target_count + 1):
         if index not in locked_by_index and index not in current_indexes:
-            failed_slots.append({
-                "candidate_index": index,
-                "previous_title": "",
-                "failure_codes": ["CANDIDATE_MISSING"],
-                "failure_reasons": ["模型没有返回该候选槽位"],
-            })
+            failed_slots.append(
+                {
+                    "candidate_index": index,
+                    "previous_title": "",
+                    "failure_codes": ["CANDIDATE_MISSING"],
+                    "failure_reasons": ["模型没有返回该候选槽位"],
+                }
+            )
 
     failed_slots.sort(key=lambda item: int(item.get("candidate_index") or 0))
     locked = [locked_by_index[index] for index in sorted(locked_by_index)]
     identified_issues = []
     if len(locked) < target_count:
-        identified_issues.append(SlotIssue(
-            slot_type="主体词",
-            issue_description=f"仍缺少 {target_count - len(locked)} 条双重审核合格标题",
-            affected_candidates=[item["candidate_index"] for item in failed_slots],
-            repair_strategy="按失败码只重新生成失败或缺失槽位",
-        ))
+        identified_issues.append(
+            SlotIssue(
+                slot_type="主体词",
+                issue_description=f"仍缺少 {target_count - len(locked)} 条双重审核合格标题",
+                affected_candidates=[item["candidate_index"] for item in failed_slots],
+                repair_strategy="按失败码只重新生成失败或缺失槽位",
+            )
+        )
     return {
         "locked_valid_candidates": locked,
         "failed_candidate_slots": failed_slots,
@@ -922,15 +1057,17 @@ def repair_slots_node(state: TitleGraphState) -> dict:
             failed_slots = []
         else:
             previous = failed_slots[0] if failed_slots else {}
-            failed_slots = [{
-                "candidate_index": 1,
-                "previous_title": previous.get("previous_title", ""),
-                "failure_codes": previous.get("failure_codes", ["NO_VALID_TITLE"]),
-                "failure_reasons": previous.get(
-                    "failure_reasons",
-                    ["前三轮没有生成合格标题"],
-                ),
-            }]
+            failed_slots = [
+                {
+                    "candidate_index": 1,
+                    "previous_title": previous.get("previous_title", ""),
+                    "failure_codes": previous.get("failure_codes", ["NO_VALID_TITLE"]),
+                    "failure_reasons": previous.get(
+                        "failure_reasons",
+                        ["前三轮没有生成合格标题"],
+                    ),
+                }
+            ]
 
     return {
         "iteration": next_iteration,
@@ -945,7 +1082,8 @@ def repair_slots_node(state: TitleGraphState) -> dict:
             "fallback_mode": fallback_mode,
             "instruction": (
                 "目标降级为一条；从完整可用词池选择自然组合并严格满足全部硬规则"
-                if fallback_mode else "只修复失败或缺失槽位，保留已锁定标题"
+                if fallback_mode
+                else "只修复失败或缺失槽位，保留已锁定标题"
             ),
         },
     }
@@ -975,16 +1113,10 @@ def decide_continue_repair(state: TitleGraphState) -> str:
 def finalize_node(state: TitleGraphState) -> dict:
     """最终评估结果并持久化。"""
     candidates = state.get("seen_titles") or state.get("candidates", [])
-    ranked_locked = _rank_locked_candidates([
-        item
-        for item in state.get("locked_valid_candidates", [])
-        if isinstance(item, dict)
-    ])
-    approved = [
-        item.get("title", "")
-        for item in ranked_locked
-        if item.get("title")
-    ]
+    ranked_locked = _rank_locked_candidates(
+        [item for item in state.get("locked_valid_candidates", []) if isinstance(item, dict)]
+    )
+    approved = [item.get("title", "") for item in ranked_locked if item.get("title")]
     error = state.get("error")
     repair_round = state.get("repair_round", 0)
     session_id = state.get("session_id")
@@ -1007,7 +1139,7 @@ def finalize_node(state: TitleGraphState) -> dict:
         try:
             store = TitleResultStore(ArtifactStore(Settings().resolved_output_dir))
             store.save_result(
-                task_id=session_id,
+                task_id=state.get("task_id") or session_id,
                 result=result,
                 version="v1",
             )
@@ -1018,42 +1150,29 @@ def finalize_node(state: TitleGraphState) -> dict:
             print(f"Warning: Failed to save title result: {e}")
 
     return {
-        "result": result,
+        "title_result": result,
     }
 
 
-async def run_title_capability(
-    session: AgentSession,
-    product_name: str | None,
-    image_urls: list[str],
-    product_info: str,
-    max_iterations: int = 4,
-    *,
-    retry_failed: bool = False,
-) -> TitleCapabilityResult:
-    """运行标题生成能力（Phase 2 完整流程）。
-
-    这是对外的主入口函数。
-
-    工作流：
-    1. 外部服务采集关键词（同行标题、图搜、SYCM、OCR）
-    2. 关键词规划（从候选池中筛选和分组）
-    3. 标题生成（5 个候选）
-    4. 硬规则验证
-    5. 语义质检
-    6. 识别槽位问题
-    7. 槽位修复（最多 4 轮）
-    8. 最终评估
-    """
-    # 创建 graph
-    graph = create_title_capability_graph()
-
-    # 初始状态
-    initial_state: TitleGraphState = {
-        "session_id": session.session_id,
-        "product_name": product_name,
-        "image_urls": image_urls,
-        "product_info": product_info,
+def initialize_title_node(state):
+    """首次设置业务状态，人工重试沿失败位置继续并保留成功采集。"""
+    retry_count = state.get("title_retry_count", 0)
+    if "last_retry_count" in state:
+        if retry_count == state["last_retry_count"]:
+            return {}
+        return {
+            "last_retry_count": retry_count,
+            "error": None,
+            "resume_until": state.get("failed_node") or "generate_titles",
+            "iteration": 0,
+            "repair_round": 0,
+            "deadline_at": time.time() + 1800,
+        }
+    initial_state = {
+        "session_id": state["session_id"],
+        "product_name": state.get("product_name"),
+        "image_urls": state.get("image_urls", []),
+        "product_info": state.get("product_info", ""),
         "messages": [],
         "keyword_pool": None,
         "image_search_raw": {},
@@ -1084,63 +1203,15 @@ async def run_title_capability(
         "fallback_mode": False,
         "repair_round": 0,
         "iteration": 0,
-        "max_iterations": max_iterations,
+        "max_iterations": 4,
         "candidates": [],
-        "result": None,
         "error": None,
     }
-
-    async with create_checkpointed_graph(
-        graph,
-        session.session_id,
-    ) as (app, checkpoint_runtime_config):
-        async def invoke_preserving_candidates(payload):
-            try:
-                return await app.ainvoke(payload, config=checkpoint_runtime_config)
-            except Exception as exc:
-                failed = await app.aget_state(checkpoint_runtime_config)
-                values = dict(failed.values or {})
-                values.update({"error": str(exc), "session_id": session.session_id})
-                exc.title_capability_result = finalize_node(values)["result"]
-                raise
-
-        snapshot = await app.aget_state(checkpoint_runtime_config)
-        if retry_failed and snapshot.values:
-            pending_nodes = set(snapshot.next)
-            image_search_raw = snapshot.values.get("image_search_raw") or {}
-            stale_image_search_failure = (
-                "parse_image_search_result" in pending_nodes
-                and (
-                    image_search_raw.get("success") is False
-                    or image_search_raw.get("collection_success") is False
-                )
-            )
-            if pending_nodes and not stale_image_search_failure:
-                final_state = await invoke_preserving_candidates(None)
-            else:
-                await app.aupdate_state(
-                    checkpoint_runtime_config,
-                    initial_state,
-                    as_node=START,
-                )
-                final_state = await invoke_preserving_candidates(None)
-        elif snapshot.next:
-            final_state = await invoke_preserving_candidates(None)
-        elif snapshot.values and snapshot.values.get("result") is not None:
-            final_state = snapshot.values
-        else:
-            final_state = await invoke_preserving_candidates(initial_state)
-
-    # 返回结果
-    result = final_state["result"]
-    if isinstance(result, dict):
-        result = TitleCapabilityResult.model_validate(result)
-    if result is None:
-        # 不应该发生
-        result = evaluate_title_result(
-            candidates=[],
-            execution_completed=False,
-            execution_error="Graph 未返回结果",
-        )
-
-    return result
+    return {
+        **initial_state,
+        "last_retry_count": retry_count,
+        "completed_nodes": [],
+        "failed_node": None,
+        "resume_until": None,
+        "deadline_at": time.time() + 1800,
+    }

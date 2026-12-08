@@ -20,9 +20,10 @@ from auto_listing.storage.draft_store import DraftStore
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 from auto_listing.storage.upload_event_store import UploadEventStore
 from auto_listing.storage.upload_store import UploadStore
-from tests.unit.test_attribute_ai_workflow import FIXTURE
 from tests.unit.test_draft_assembly_workflow import _raw_schema
 from tests.unit.test_operations_workbook_service import _build_workbook
+
+FIXTURE = Path(__file__).parents[1] / "fixtures/attribute_workflow_output_v2.json"
 
 
 class EndToEnd1688Gateway:
@@ -88,11 +89,35 @@ def test_attribute_workflow_v2_reaches_publish_ready(tmp_path: Path) -> None:
         alibaba,
         operations_path,
     )
-    urls = ["https://93.184.216.34/main.jpg", "https://93.184.216.34/detail.jpg", *[f"https://93.184.216.34/sku-{i}.jpg" for i in range(1, 5)]]
-    title = TitleCapabilityResult(execution_status="COMPLETED", business_status="SUCCESS", publishable=True, selected_title="按动橡皮擦学生专用可爱创意自动伸缩橡皮擦学习文具用品厂家批发", all_candidates=["按动橡皮擦学生专用可爱创意自动伸缩橡皮擦学习文具用品厂家批发"], valid_count=1)
-    attribute = AttributeCapabilityResult(execution_status="COMPLETED", business_status="SUCCESS", publishable=True, output=AttributeWorkflowOutputV2.model_validate_json(FIXTURE.read_text()), final_schema_stable=True)
-    images = DraftImages(  main_images=urls[:1], detail_images=urls[1:2], sku_images=urls[2:], sku_image_bindings={f"ADXPC-{i:03d}": urls[i+1] for i in range(1,5)})
-    draft = assembly.assemble("JOB-1", title_capability=title, attribute_capability=attribute, image_groups=images)
+    urls = [
+        "https://93.184.216.34/main.jpg",
+        "https://93.184.216.34/detail.jpg",
+        *[f"https://93.184.216.34/sku-{i}.jpg" for i in range(1, 5)],
+    ]
+    title = TitleCapabilityResult(
+        execution_status="COMPLETED",
+        business_status="SUCCESS",
+        publishable=True,
+        selected_title="按动橡皮擦学生专用可爱创意自动伸缩橡皮擦学习文具用品厂家批发",
+        all_candidates=["按动橡皮擦学生专用可爱创意自动伸缩橡皮擦学习文具用品厂家批发"],
+        valid_count=1,
+    )
+    attribute = AttributeCapabilityResult(
+        execution_status="COMPLETED",
+        business_status="SUCCESS",
+        publishable=True,
+        output=AttributeWorkflowOutputV2.model_validate_json(FIXTURE.read_text()),
+        final_schema_stable=True,
+    )
+    images = DraftImages(
+        main_images=urls[:1],
+        detail_images=urls[1:2],
+        sku_images=urls[2:],
+        sku_image_bindings={f"ADXPC-{i:03d}": urls[i + 1] for i in range(1, 5)},
+    )
+    draft = assembly.assemble(
+        "JOB-1", title_capability=title, attribute_capability=attribute, image_groups=images
+    )
 
     http_client = httpx.Client(
         transport=httpx.MockTransport(

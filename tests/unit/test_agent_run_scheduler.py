@@ -101,9 +101,7 @@ async def test_schedule_rejects_second_active_run_for_same_session(scheduler):
         await release.wait()
         return {"session_status": "REVIEW_REQUIRED"}
 
-    first_run_id = await scheduler.schedule_run(
-        "test-session", blocking_executor, {}
-    )
+    first_run_id = await scheduler.schedule_run("test-session", blocking_executor, {})
     await asyncio.wait_for(started.wait(), timeout=1)
 
     with pytest.raises(AgentRunAlreadyActiveError) as error:
@@ -115,51 +113,21 @@ async def test_schedule_rejects_second_active_run_for_same_session(scheduler):
 
 
 @pytest.mark.asyncio
-async def test_resume_replaces_waiting_external_run(session_repo, test_session):
-    """能力恢复应接管等待 Run，并保留同一 Session 的 checkpoint 语义。"""
-    waiting = asyncio.Event()
+async def test_manual_retry_cannot_take_over_running_external_task(session_repo, test_session):
+    """仍在等待的原任务由 tick 推进，人工操作不能取消并接管。"""
+    entered = asyncio.Event()
 
-    async def waiting_executor(_input_data):
-        """说明 waiting_executor 的职责。"""
-        waiting.set()
-        return {"session_status": "WAITING_EXTERNAL", "waiting_for": "EXTERNAL"}
+    async def waiting(_):
+        """保持原外部任务等待以检查重复调度门禁。"""
+        entered.set()
+        return {"session_status": "WAITING_EXTERNAL"}
 
-    async def resumed_executor(input_data):
-        """说明 resumed_executor 的职责。"""
-        return {
-            "session_status": "REVIEW_REQUIRED",
-            "draft_ready": True,
-            "resume_external": input_data["resume_external"],
-        }
-
-    scheduler = AgentRunScheduler(
-        session_repo,
-        default_graph_executor=waiting_executor,
-        external_poll_interval_seconds=30,
-    )
-    waiting_run_id = await scheduler.schedule_run("test-session", input_data={})
-    await asyncio.wait_for(waiting.wait(), timeout=1)
-    for _ in range(100):
-        waiting_run = await scheduler.get_run_status(waiting_run_id)
-        if waiting_run.status is AgentRunStatus.WAITING_EXTERNAL:
-            break
-        await asyncio.sleep(0.01)
-
-    resumed_run_id = await scheduler.schedule_resume_run(
-        "test-session",
-        {"resume_external": True},
-        graph_executor=resumed_executor,
-    )
-    resumed = await scheduler.wait_for_run(resumed_run_id, timeout=1)
-
-    assert resumed_run_id != waiting_run_id
-    assert resumed.status is AgentRunStatus.COMPLETED
-    assert resumed.result["resume_external"] is True
-    assert session_repo.load_agent_run(waiting_run_id).status is AgentRunStatus.CANCELLED
-    assert any(
-        event.event_type == "AGENT_RUN_SUPERSEDED"
-        for event in session_repo.list_events("test-session")
-    )
+    scheduler = AgentRunScheduler(session_repo, waiting, external_poll_interval_seconds=30)
+    first = await scheduler.schedule_run("test-session")
+    await entered.wait()
+    with pytest.raises(AgentRunAlreadyActiveError):
+        await scheduler.schedule_run("test-session", input_data={"resume_capability": "title"})
+    await scheduler.cancel_run(first)
 
 
 @pytest.mark.asyncio
@@ -189,7 +157,8 @@ async def test_attribute_resume_result_is_persisted_across_external_poll_ticks(
                 ),
             }
         assert "resume_capability" not in input_data
-        assert input_data["recovered_attribute_result"]["publishable"] is True
+        assert "recovered_attribute_result" not in input_data
+        assert input_data["resume_external"] is True
         return {"session_status": "REVIEW_REQUIRED", "draft_ready": True}
 
     scheduler = AgentRunScheduler(
@@ -211,9 +180,8 @@ async def test_attribute_resume_result_is_persisted_across_external_poll_ticks(
     assert len(calls) == 2
     persisted = session_repo.load_agent_run(run_id)
     assert "resume_capability" not in persisted.input_data
-    assert persisted.input_data["recovered_attribute_result"]["publishable"] is True
-
-
+    assert "recovered_attribute_result" not in persisted.input_data
+    assert persisted.input_data["resume_external"] is True
 
 
 @pytest.mark.asyncio
@@ -254,29 +222,17 @@ async def test_waiting_user_graph_result_updates_session_and_stays_structured(
 
 
 @pytest.mark.asyncio
-async def test_browser_wait_persists_human_action_across_scheduler_restart(
-    scheduler, session_repo,
-):
-    from auto_listing.domain.agent_session import AgentSessionStatus, PendingInteractionType
+async def test_review_does_not_create_another_human_or_publish_interaction(scheduler, session_repo):
+    """普通失败汇流只留下商品资料确认，不生成旧浏览器或二次发布确认。"""
 
-    async def executor(_input_data):
-        return {"session_status": AgentSessionStatus.WAITING_FOR_USER.value,
-            "pending_interaction": {"type": "HUMAN_ACTION", "peer_task_id": "browser-task-1",
-                "message": "完成浏览器登录"}}
+    async def executor(_):
+        """模拟父图资料确认中断。"""
+        return {"session_status": "REVIEW_REQUIRED", "pending_interaction": None}
 
-    first = await scheduler.schedule_run("test-session", executor, {})
-    await scheduler.wait_for_run(first, timeout=5)
-    pending = session_repo.get_pending_interactions("test-session")
-    assert len(pending) == 1
-    assert pending[0].type is PendingInteractionType.HUMAN_ACTION
-    assert pending[0].options == [{"peer_task_id": "browser-task-1"}]
-    restarted = AgentRunScheduler(session_repo)
-    assert len(session_repo.get_pending_interactions("test-session")) == 1
-    assert await restarted.get_run_status(first) is not None
-
-    second = await scheduler.schedule_run("test-session", executor, {})
-    await scheduler.wait_for_run(second, timeout=5)
-    assert len(session_repo.get_pending_interactions("test-session")) == 1
+    run_id = await scheduler.schedule_run("test-session", executor, {})
+    result = await scheduler.wait_for_run(run_id, timeout=5)
+    assert result.status == AgentRunStatus.COMPLETED
+    assert session_repo.get_pending_interactions("test-session") == []
 
 
 @pytest.mark.asyncio
@@ -491,17 +447,14 @@ async def test_waiting_external_is_reinvoked_by_scheduler_tick(session_repo, tes
 
 
 @pytest.mark.asyncio
-async def test_new_scheduler_reads_completed_run_from_database(
-    scheduler, session_repo
-):
+async def test_new_scheduler_reads_completed_run_from_database(scheduler, session_repo):
     """验证 test_new_scheduler_reads_completed_run_from_database 对应的业务约束。"""
+
     async def executor(input_data):
         """执行 executor 对应的处理逻辑。"""
         return {"value": input_data["value"]}
 
-    run_id = await scheduler.schedule_run(
-        "test-session", executor, {"value": 3}
-    )
+    run_id = await scheduler.schedule_run("test-session", executor, {"value": 3})
     await scheduler.wait_for_run(run_id, timeout=5)
 
     restarted = AgentRunScheduler(session_repo=session_repo)

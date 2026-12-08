@@ -54,16 +54,24 @@ class AgentSessionCommandService:
         task_commit_service: Any,
         agent_run_scheduler: Any,
         task_stop_service: Any,
-        available_actions_provider: (
-            Callable[[str, CapabilityName], set[str]] | None
-        ) = None,
+        listing_review_service: Any = None,
+        available_actions_provider: (Callable[[str, CapabilityName], set[str]] | None) = None,
     ) -> None:
         """保存命令执行所需的仓储、调度器和能力权限来源。"""
         self.session_repo = session_repo
         self.task_commit_service = task_commit_service
         self.agent_run_scheduler = agent_run_scheduler
         self.task_stop_service = task_stop_service
-        self.available_actions_provider = available_actions_provider
+        self.listing_review_service = listing_review_service
+        from auto_listing.services.capability_state_service import CapabilityStateService
+
+        self.available_actions_provider = (
+            available_actions_provider
+            or CapabilityStateService(
+                session_repo=session_repo,
+                artifact_store=listing_review_service.artifacts if listing_review_service else None,
+            ).available_actions
+        )
 
     async def create_task(
         self,
@@ -194,14 +202,10 @@ class AgentSessionCommandService:
             run_id=run_id,
         )
 
-
-
     async def resume_capability(
         self,
         session_id: str,
         capability: CapabilityName,
-        *,
-        peer_task_id: str | None = None,
     ) -> CommandResult:
         """从同一个主 Agent checkpoint 恢复指定能力。"""
         session = self._require_committed_session(session_id)
@@ -209,19 +213,24 @@ class AgentSessionCommandService:
         input_data: dict[str, object] = {
             "session_id": session_id,
             "user_instruction": "",
-            "resume_human": True,
-            "resume_external": True,
             "resume_capability": capability,
         }
-        input_data.update(
-            self._successful_sibling_results(session_id, excluding=capability)
-        )
-        if peer_task_id:
-            input_data["peer_task_id"] = peer_task_id
-        run_id = await self.agent_run_scheduler.schedule_resume_run(
-            session_id,
-            input_data=input_data,
-        )
+        if self.listing_review_service is not None:
+            self.listing_review_service.begin_retry(session.active_task_id, capability)
+        try:
+            run_id = await self.agent_run_scheduler.schedule_run(
+                session_id,
+                input_data=input_data,
+            )
+        except Exception as exc:
+            if self.listing_review_service is not None:
+                self.listing_review_service.finish_retry(
+                    session.active_task_id,
+                    capability,
+                    exc,
+                    started=False,
+                )
+            raise
         return CommandResult(
             command="resume_capability",
             session_id=session_id,
@@ -232,36 +241,27 @@ class AgentSessionCommandService:
             data={"capability": capability, "action": "resume"},
         )
 
-    def _successful_sibling_results(
-        self,
-        session_id: str,
-        *,
-        excluding: CapabilityName,
-    ) -> dict[str, object]:
-        """恢复单能力时携带同一 Session 已成功的兄弟能力结果。"""
-        result_keys = {
-            "title": ("title_result", "recovered_title_result"),
-            "attributes": ("attribute_result", "recovered_attribute_result"),
-        }
-        recovered: dict[str, object] = {}
-        for run in self.session_repo.list_agent_runs(session_id):
-            if not run.result:
-                continue
-            for name, (result_key, recovered_key) in result_keys.items():
-                if name == excluding or recovered_key in recovered:
-                    continue
-                value = run.result.get(result_key)
-                if hasattr(value, "model_dump"):
-                    value = value.model_dump(mode="json")
-                if not isinstance(value, dict):
-                    continue
-                if (
-                    value.get("execution_status") == "COMPLETED"
-                    and value.get("business_status") == "SUCCESS"
-                    and value.get("publishable") is True
-                ):
-                    recovered[recovered_key] = value
-        return recovered
+    async def confirm_review(self, session_id: str, expected_revision: int) -> CommandResult:
+        """绑定资料版本，排队恢复父图完成组装、准备与发布。"""
+        session = self._require_committed_session(session_id)
+        if self.listing_review_service is None:
+            raise AgentSessionCommandError("商品资料服务尚未配置")
+        self.listing_review_service.confirm(session.active_task_id, expected_revision)
+        run_id = await self.agent_run_scheduler.schedule_run(
+            session_id,
+            input_data={
+                "session_id": session_id,
+                "user_instruction": "",
+                "confirm_revision": expected_revision,
+            },
+        )
+        return CommandResult(
+            command="confirm_review",
+            session_id=session_id,
+            task_id=session.active_task_id,
+            run_id=run_id,
+            status=AgentRunStatus.PENDING.value,
+        )
 
     def stop_task(
         self,
@@ -356,11 +356,7 @@ class AgentSessionCommandService:
         if action.intent is AssistantIntent.RETRY_CAPABILITY:
             return await self.resume_capability(action.session_id, self._capability(action))
         if action.intent is AssistantIntent.RESUME_CAPABILITY:
-            return await self.resume_capability(
-                action.session_id,
-                self._capability(action),
-                peer_task_id=self._string_argument(action, "peer_task_id"),
-            )
+            return await self.resume_capability(action.session_id, self._capability(action))
         if action.intent is AssistantIntent.STOP_TASK:
             if action.task_revision is None:
                 raise AgentSessionCommandError("停止任务动作缺少 task revision")
@@ -384,9 +380,7 @@ class AgentSessionCommandService:
             "pricing_intent",
         }
         context_updates = {
-            key: value
-            for key, value in action.arguments.items()
-            if key in allowed_context
+            key: value for key, value in action.arguments.items() if key in allowed_context
         }
         product_context = ProductContext.model_validate(
             session.product_context.model_copy(update=context_updates).model_dump()
@@ -394,11 +388,7 @@ class AgentSessionCommandService:
         goal = session.goal or ListingGoal(action=ListingAction.CREATE_LISTING)
         if "publish_policy" in action.arguments:
             goal = goal.model_copy(
-                update={
-                    "publish_policy": PublishPolicy(
-                        str(action.arguments["publish_policy"])
-                    )
-                }
+                update={"publish_policy": PublishPolicy(str(action.arguments["publish_policy"]))}
             )
         if "instruction" in action.arguments:
             goal = goal.model_copy(
@@ -437,22 +427,9 @@ class AgentSessionCommandService:
         action: str,
     ) -> None:
         """校验指定能力当前是否允许执行目标操作。"""
-        if self.available_actions_provider is not None:
-            available = self.available_actions_provider(session_id, capability)
-            if action not in available:
-                raise AgentSessionCommandError(
-                    f"{capability} 当前不允许执行 {action}"
-                )
-            return
-        if action == "resume":
-            run = self.session_repo.latest_agent_run(session_id)
-            if run is None or run.status not in {
-                AgentRunStatus.WAITING_USER,
-                AgentRunStatus.WAITING_EXTERNAL,
-            }:
-                raise AgentSessionCommandError(
-                    f"{capability} 当前不允许执行 resume"
-                )
+        available = self.available_actions_provider(session_id, capability)
+        if action not in available:
+            raise AgentSessionCommandError(f"{capability} 当前不允许执行 {action}")
 
     def _require_committed_session(self, session_id: str) -> AgentSession:
         """读取已绑定任务的 Session，否则拒绝后续任务命令。"""
@@ -535,11 +512,7 @@ class AgentSessionCommandService:
             brand_name=context.brand_name,
             current_title=context.current_title,
             pricing_intent=context.pricing_intent or "specification",
-            publish_policy=(
-                goal.publish_policy
-                if goal
-                else PublishPolicy.CONFIRM_BEFORE_PUBLISH
-            ),
+            publish_policy=(goal.publish_policy if goal else PublishPolicy.CONFIRM_BEFORE_PUBLISH),
             preferences=context.listing_preferences,
             image_generation=context.image_generation,
         )

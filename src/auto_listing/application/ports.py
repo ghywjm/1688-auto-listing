@@ -159,7 +159,9 @@ class AgentSessionRepository(Protocol):
         """追加持久事件。"""
         ...
 
-    def list_events(self, session_id: str, limit: int = 200, after_event_id: int = 0) -> list[AgentEvent]:
+    def list_events(
+        self, session_id: str, limit: int = 200, after_event_id: int = 0
+    ) -> list[AgentEvent]:
         """按顺序列出持久事件。"""
         ...
 
@@ -452,7 +454,9 @@ class PublisherGateway(Protocol):
         """将视频中心的视频关联到商品指定展示位。"""
         ...
 
-    def save_custom_services(self, offer_ids: list[int], value_ids: list[int], source: str = "ISV") -> bool:
+    def save_custom_services(
+        self, offer_ids: list[int], value_ids: list[int], source: str = "ISV"
+    ) -> bool:
         """将定制服务 V 值绑定到已发布商品。"""
         ...
 
@@ -466,22 +470,6 @@ class PublisherGateway(Protocol):
         fallback_description: Mapping[str, object] | None = None,
     ) -> dict[str, object]:
         """把定制订单发货服务对齐到现货发货服务。"""
-        ...
-
-
-class AttributeWorkflowAsyncGateway(Protocol):
-    """声明百炼属性工作流提交和单次查询能力。"""
-
-    def submit(
-        self,
-        prompt: str,
-        biz_params: dict[str, object],
-    ) -> RemoteRunResult:
-        """提交后台属性任务。"""
-        ...
-
-    def retrieve(self, task_id: str) -> RemoteRunResult:
-        """查询一次属性任务。"""
         ...
 
 
@@ -532,10 +520,6 @@ class BailianGateway(Protocol):
     def retrieve(self, task_id: str) -> RemoteRunResult:
         """查询一次标题任务。"""
         ...
-
-
-
-
 
 
 class ExpiredTaskRepository(Protocol):

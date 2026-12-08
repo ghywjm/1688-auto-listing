@@ -7,13 +7,10 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
-from uuid import NAMESPACE_URL, uuid5
 
 from auto_listing.application.ports import AgentSessionRepository
 from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
-from auto_listing.domain.agent_session import (
-    AgentSessionStatus, PendingInteraction, PendingInteractionType,
-)
+from auto_listing.domain.agent_session import AgentSessionStatus
 from auto_listing.services.node_event_recorder import record_node_events
 
 GraphExecutor = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -81,59 +78,7 @@ class AgentRunScheduler:
             )
             self.session_repo.save_agent_run(run)
             self._runs[run.run_id] = run
-            self._tasks[run.run_id] = asyncio.create_task(
-                self._execute_run(run.run_id, executor)
-            )
-        return run.run_id
-
-    async def schedule_resume_run(
-        self,
-        session_id: str,
-        input_data: dict[str, Any],
-        graph_executor: GraphExecutor | None = None,
-    ) -> str:
-        """接管等待外部结果的 Run，并从同一 checkpoint 调度恢复。"""
-        executor = graph_executor or self.default_graph_executor
-        if executor is None:
-            raise RuntimeError("Agent Graph executor 未配置")
-        async with self._lock:
-            self.session_repo.load(session_id)
-            active = next(
-                (
-                    item
-                    for item in self.session_repo.list_runnable_agent_runs()
-                    if item.session_id == session_id
-                ),
-                None,
-            )
-            if active is not None:
-                if active.status is not AgentRunStatus.WAITING_EXTERNAL:
-                    raise AgentRunAlreadyActiveError(session_id, active.run_id)
-                task = self._tasks.get(active.run_id)
-                if task is not None and not task.done():
-                    task.cancel()
-                active.status = AgentRunStatus.CANCELLED
-                active.completed_at = datetime.now(UTC)
-                active.error = "由能力恢复请求接管"
-                self.session_repo.save_agent_run(active)
-                self._runs[active.run_id] = active
-                self.session_repo.append_event(
-                    session_id,
-                    "AGENT_RUN_SUPERSEDED",
-                    {"run_id": active.run_id, "reason": "CAPABILITY_RESUME"},
-                )
-            run = AgentRun(
-                run_id=self._generate_run_id(session_id),
-                session_id=session_id,
-                status=AgentRunStatus.PENDING,
-                started_at=datetime.now(UTC),
-                input_data=input_data,
-            )
-            self.session_repo.save_agent_run(run)
-            self._runs[run.run_id] = run
-            self._tasks[run.run_id] = asyncio.create_task(
-                self._execute_run(run.run_id, executor)
-            )
+            self._tasks[run.run_id] = asyncio.create_task(self._execute_run(run.run_id, executor))
         return run.run_id
 
     async def recover_runs(self) -> list[str]:
@@ -230,6 +175,8 @@ class AgentRunScheduler:
         run.status = AgentRunStatus.RUNNING
         run.completed_at = None
         run.error = None
+        if "resume_capability" in run.input_data or "confirm_revision" in run.input_data:
+            run.input_data["command_id"] = run_id
         self.session_repo.save_agent_run(run)
         self._set_session_status(run.session_id, AgentSessionStatus.EXECUTING)
         waiting_event_emitted = False
@@ -237,35 +184,18 @@ class AgentRunScheduler:
             while True:
                 with record_node_events(self.session_repo, run.session_id, run.run_id):
                     run.result = await graph_executor(run.input_data)
-                resume_capability = str(
-                    run.input_data.get("resume_capability") or ""
-                )
-                result_key = {
-                    "title": "title_result",
-                    "attributes": "attribute_result",
-                }.get(resume_capability)
-                if result_key is not None and run.result.get(result_key) is not None:
-                    recovered = run.result[result_key]
-                    if hasattr(recovered, "model_dump"):
-                        recovered = recovered.model_dump(mode="json")
-                    run.input_data = {
-                        key: value
-                        for key, value in run.input_data.items()
-                        if key != "resume_capability"
-                    }
-                    recovered_key = {
-                        "title": "recovered_title_result",
-                        "attributes": "recovered_attribute_result",
-                    }[resume_capability]
-                    run.input_data[recovered_key] = recovered
                 graph_session_status = self._graph_session_status(run.result)
-                self._record_human_interaction(run)
                 if graph_session_status is AgentSessionStatus.WAITING_EXTERNAL:
                     run.status = AgentRunStatus.WAITING_EXTERNAL
                     run.completed_at = None
                     # 后续 tick 必须真正恢复 LangGraph interrupt，才能重新查询
                     # 原外部任务；该标志持久化后也能覆盖服务重启恢复场景。
-                    run.input_data = {**run.input_data, "resume_external": True}
+                    run.input_data = {
+                        key: value
+                        for key, value in run.input_data.items()
+                        if key not in {"resume_capability", "confirm_revision"}
+                    }
+                    run.input_data["resume_external"] = True
                     self.session_repo.save_agent_run(run)
                     self._set_session_status(run.session_id, graph_session_status)
                     if not waiting_event_emitted:
@@ -336,66 +266,7 @@ class AgentRunScheduler:
         session = self.session_repo.load(session_id)
         if session.status is status and session.last_error == error:
             return
-        self.session_repo.save(
-            session.model_copy(update={"status": status, "last_error": error})
-        )
-
-    def _record_human_interaction(self, run: AgentRun) -> None:
-        """把主图的 Browser 人工等待稳定映射为待处理交互。"""
-        pending = run.result.get("pending_interaction") if isinstance(run.result, dict) else None
-        if not isinstance(pending, dict):
-            return
-        interaction_type = pending.get("type")
-        if interaction_type == "CONFIRMATION":
-            self._record_publish_confirmation(run, pending)
-            return
-        if interaction_type != "HUMAN_ACTION":
-            return
-        peer_task_id = pending.get("peer_task_id")
-        if not isinstance(peer_task_id, str) or not peer_task_id:
-            raise ValueError("浏览器人工等待缺少同行任务 ID")
-        interaction_id = "human_" + uuid5(NAMESPACE_URL,
-            f"{run.session_id}:browser:{peer_task_id}").hex
-        if any(item.interaction_id == interaction_id for item in
-               self.session_repo.get_pending_interactions(run.session_id)):
-            return
-        self.session_repo.save_interaction(PendingInteraction(
-            interaction_id=interaction_id, session_id=run.session_id,
-            type=PendingInteractionType.HUMAN_ACTION, reason_code="PEER_BROWSER_WAIT",
-            message=str(pending.get("message") or "同行任务等待人工操作"),
-            options=[{"peer_task_id": peer_task_id}],
-        ))
-        self.session_repo.append_event(run.session_id, "HUMAN_ACTION_REQUIRED",
-            {"interaction_id": interaction_id, "peer_task_id": peer_task_id})
-
-    def _record_publish_confirmation(
-        self,
-        run: AgentRun,
-        pending: dict[str, Any],
-    ) -> None:
-        """把发布前确认持久化为可解析的 Session 交互。"""
-        interaction_id = "confirm_" + uuid5(
-            NAMESPACE_URL,
-            f"{run.session_id}:publish:{run.input_data.get('session_id', run.session_id)}",
-        ).hex
-        if any(
-            item.interaction_id == interaction_id
-            for item in self.session_repo.get_pending_interactions(run.session_id)
-        ):
-            return
-        self.session_repo.save_interaction(PendingInteraction(
-            interaction_id=interaction_id,
-            session_id=run.session_id,
-            type=PendingInteractionType.CONFIRMATION,
-            reason_code="PUBLISH_CONFIRMATION",
-            message=str(pending.get("message") or "确认发布当前商品？"),
-            options=[{"value": True, "label": "确认发布"}],
-        ))
-        self.session_repo.append_event(
-            run.session_id,
-            "PUBLISH_CONFIRMATION_REQUIRED",
-            {"interaction_id": interaction_id},
-        )
+        self.session_repo.save(session.model_copy(update={"status": status, "last_error": error}))
 
     @staticmethod
     def _graph_session_status(result: dict[str, Any] | None) -> AgentSessionStatus:

@@ -8,7 +8,6 @@ from langgraph.graph import END, START, StateGraph
 from auto_listing.agent.checkpoint_config import (
     CheckpointConfig,
     create_checkpointed_graph,
-    get_checkpoint_config,
 )
 
 
@@ -28,8 +27,10 @@ def test_checkpoint_config_initialization(checkpoint_config):
 @pytest.mark.asyncio
 async def test_failed_node_resumes_without_rerunning_completed_nodes(checkpoint_config):
     """验证 test_failed_node_resumes_without_rerunning_completed_nodes 对应的业务约束。"""
+
     class State(TypedDict):
         """说明 State 的职责。"""
+
         value: int
 
     calls = {"node_14": 0, "node_15": 0}
@@ -88,17 +89,11 @@ def test_get_checkpoint_config_dict(checkpoint_config):
     assert config["configurable"]["thread_id"] == "session_test-session-123"
 
 
-def test_global_singleton():
-    """测试全局单例。"""
-    config1 = get_checkpoint_config()
-    config2 = get_checkpoint_config()
-    assert config1 is config2
-
-
 @pytest.mark.asyncio
 async def test_create_checkpointed_graph_with_mock(checkpoint_config):
     """测试创建带 checkpoint 的 Graph（使用 mock）。"""
     from unittest.mock import MagicMock
+
     # 创建 mock graph builder
     mock_builder = MagicMock()
     mock_compiled_graph = MagicMock()

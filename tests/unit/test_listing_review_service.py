@@ -112,7 +112,9 @@ def test_input_category_survives_failed_attribute_branch_and_loads_schema_indepe
     gateway = Mock()
     gateway.search.return_value = [CategoryCandidate(category_id=3, name="类目", is_leaf=True)]
     gateway.get_schema_for_category.return_value = (
-        CategorySelection(category_id=3, name="类目", scene="popular"), schema())
+        CategorySelection(category_id=3, name="类目", scene="popular"),
+        schema(),
+    )
     service.category_service = gateway
     review = service.resolve_input_category("recover", service.get("recover").revision)
     assert review.input_context["category_intent"] == "类目"
@@ -154,6 +156,7 @@ def test_all_publish_entries_require_current_review_version(tmp_path):
     record = {
         "revision": 4,
         "prepared_revision": 4,
+        "confirmed_revision": 4,
         "payload_sha256": manifest["payload_sha256"],
         "publish_policy": "AUTO",
         "manual_required": True,
@@ -182,6 +185,7 @@ def test_draft_only_cannot_be_upgraded_by_confirmation(tmp_path):
         {
             "revision": 1,
             "prepared_revision": 1,
+            "confirmed_revision": 1,
             "payload_sha256": manifest["payload_sha256"],
             "publish_policy": "DRAFT_ONLY",
         },
@@ -189,39 +193,6 @@ def test_draft_only_cannot_be_upgraded_by_confirmation(tmp_path):
     with pytest.raises(PublishPreconditionError, match="仅生成草稿"):
         workflow.publish_reviewed("JOB-1", 1, manifest["payload_sha256"])
     assert publisher.calls == 0
-
-
-@pytest.mark.asyncio
-async def test_external_probe_has_deadline_and_old_checkpoint_never_restarts_timer():
-    import asyncio
-    import time
-    from types import SimpleNamespace
-    from auto_listing.agent.listing_agent_graph import _ready_external_interrupts
-
-    async def stalled(_):
-        await asyncio.sleep(10)
-
-    snapshot = SimpleNamespace(
-        values={"deadline_at": time.time() + 0.02},
-        tasks=[
-            SimpleNamespace(
-                name="execute_title",
-                interrupts=[SimpleNamespace(id="external", value={"type": "WAITING_EXTERNAL"})],
-            ),
-        ],
-    )
-    args = dict(
-        title_executor=stalled,
-        attribute_dependencies=None,
-        checkpoint_config=None,
-        attribute_executor=None,
-    )
-    assert await asyncio.wait_for(_ready_external_interrupts(snapshot, **args), 1) == {
-        "external": True
-    }
-    snapshot.values = {}
-    args["title_executor"] = lambda _: pytest.fail("旧断点缺计时数据不应再次请求外部服务")
-    assert await _ready_external_interrupts(snapshot, **args) == {"external": True}
 
 
 def test_unknown_publish_result_cannot_be_submitted_twice(tmp_path):
@@ -240,6 +211,7 @@ def test_unknown_publish_result_cannot_be_submitted_twice(tmp_path):
         {
             "revision": 1,
             "prepared_revision": 1,
+            "confirmed_revision": 1,
             "payload_sha256": digest,
             "publish_policy": "CONFIRM_BEFORE_PUBLISH",
         },
@@ -349,7 +321,6 @@ async def test_multiple_failed_branches_join_review_without_running_publish(serv
         title_executor=bad_title,
         attribute_executor=attributes,
         review_handler=service.capture,
-        publisher=lambda _: pytest.fail("异常任务不得自动发布"),
     )
     assert result["session_status"] == "REVIEW_REQUIRED"
     assert set(calls) == {"attributes"}

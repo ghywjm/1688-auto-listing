@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Protocol, Self
 
 from fastapi import APIRouter, HTTPException, Query, Request, status, Depends
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from auto_listing.application.ports import TaskRepository
 from auto_listing.domain.errors import (
@@ -37,14 +37,12 @@ from auto_listing.domain.task import (
     TaskStateEvent,
     manual_task_delete_block_reason,
 )
-from auto_listing.domain.workflow_attempts import WorkflowBranch
 from auto_listing.orchestration.draft_assembly_workflow import DRAFT_ISSUES_PATH
 from auto_listing.services.task_cleanup_service import (
     TaskCleanupReport,
     TaskCleanupService,
 )
 from auto_listing.services.task_stop_service import TaskStopService
-from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
 from auto_listing.services.partial_draft_service import apply_partial_draft_edits
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.draft_store import DraftStore
@@ -93,10 +91,6 @@ class DowngradeIntelligentDetailRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=1000)
 
 
-
-
-
-
 class DraftVideoWorkflowProtocol(Protocol):
     """声明 v2 路由需要的草稿视频来源写入能力。"""
 
@@ -133,8 +127,6 @@ class IntelligentDetailProtocol(Protocol):
     def downgrade(self, job_id: str, reason: str) -> ProductDraft:
         """记录降级原因并切换为传统图文详情。"""
         ...
-
-
 
 
 class PayloadPreparationProtocol(Protocol):
@@ -215,13 +207,13 @@ class TaskWithDraft(BaseModel):
 
 
 class WorkflowExecutionSummary(BaseModel):
-    """返回一路远端工作流当前状态和严格三次执行预算。"""
+    """返回父图能力状态及一次人工重试预算。"""
 
     status: str
     remote_id: str | None = None
-    attempts_used: int = Field(ge=0, le=3)
-    remaining_attempts: int = Field(ge=0, le=3)
-    max_attempts: int = Field(default=3, ge=3, le=3)
+    attempts_used: int = Field(ge=0, le=1)
+    remaining_attempts: int = Field(ge=0, le=1)
+    max_attempts: int = Field(default=1, ge=1, le=1)
     last_error: str | None = None
 
 
@@ -369,8 +361,6 @@ def _intelligent_detail_workflow(request: Request) -> IntelligentDetailProtocol:
     return service
 
 
-
-
 def _publish_workflow(request: Request) -> PublishWorkflowProtocol:
     """取得正式发布服务，未配置 1688 凭证时返回服务不可用。"""
     service = request.app.state.publish_workflow
@@ -389,102 +379,24 @@ def _load_task(task_id: str, request: Request) -> ListingTask:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-def _execution_budget(request: Request) -> WorkflowExecutionBudget | None:
-    """从正式输出目录创建只读聚合所需的执行预算服务。"""
-    settings = request.app.state.settings
-    output_dir = getattr(settings, "resolved_output_dir", None)
-    if output_dir is None:
-        return None
-    return WorkflowExecutionBudget(ArtifactStore(Path(output_dir)))
-
-
-def _workflow_summaries(
-    task_id: str,
-    budget: WorkflowExecutionBudget | None,
-) -> dict[str, WorkflowExecutionSummary]:
-    """把标题与属性持久化执行账本转换为前端可直接展示的摘要。"""
-    summaries: dict[str, WorkflowExecutionSummary] = {}
-    for branch in ("title", "attributes"):
-        typed_branch: WorkflowBranch = branch
-        if budget is None:
-            summaries[branch] = WorkflowExecutionSummary(
-                status="NOT_STARTED",
-                attempts_used=0,
-                remaining_attempts=3,
+def _workflow_summaries(request: Request, task_id: str) -> dict[str, WorkflowExecutionSummary]:
+    """列表、详情和能力接口共用父图事实，不再读取旧远程执行账本。"""
+    summaries = {
+        name: WorkflowExecutionSummary(status="NOT_STARTED", attempts_used=0, remaining_attempts=1)
+        for name in ("title", "attributes")
+    }
+    repo = request.app.state.agent_session_repository
+    session = repo.find_session_by_task_id(task_id) if repo else None
+    if session is not None:
+        states = request.app.state.capability_state_service.get(session.session_id)
+        for capability in states.capabilities:
+            summaries[capability.name] = WorkflowExecutionSummary(
+                status=capability.technical_status,
+                remote_id=capability.remote_id,
+                attempts_used=capability.attempts_used,
+                remaining_attempts=capability.remaining_attempts,
+                last_error=capability.last_error,
             )
-            continue
-        try:
-            ledger = budget.load(task_id, typed_branch)
-        except (OSError, ValueError, ValidationError) as exc:
-            summaries[branch] = WorkflowExecutionSummary(
-                status="INVALID",
-                attempts_used=0,
-                remaining_attempts=0,
-                last_error=f"执行账本无法读取：{exc}",
-            )
-            continue
-        if not ledger.attempts:
-            summaries[branch] = WorkflowExecutionSummary(
-                status="NOT_STARTED",
-                attempts_used=0,
-                remaining_attempts=3,
-            )
-            continue
-        latest = ledger.attempts[-1]
-        summaries[branch] = WorkflowExecutionSummary(
-            status=latest.status,
-            remote_id=latest.remote_id,
-            attempts_used=ledger.attempts_used,
-            remaining_attempts=ledger.remaining_attempts,
-            last_error=latest.error_message,
-        )
-    return summaries
-
-
-def _merge_agent_workflow_summaries(
-    request: Request,
-    task_id: str,
-    summaries: dict[str, WorkflowExecutionSummary],
-) -> dict[str, WorkflowExecutionSummary]:
-    """把代码化 Agent Run 的三路结果同步到任务详情和列表状态。"""
-    session_repository = getattr(request.app.state, "agent_session_repository", None)
-    if session_repository is None:
-        return summaries
-    try:
-        session = session_repository.find_session_by_task_id(task_id)
-    except (AttributeError, OSError, ValueError):
-        return summaries
-    if session is None:
-        return summaries
-    scheduler = getattr(request.app.state, "agent_run_scheduler", None)
-    run_repository = getattr(scheduler, "session_repo", session_repository)
-    try:
-        run = run_repository.latest_agent_run(session.session_id)
-    except (AttributeError, OSError, ValueError):
-        return summaries
-    if run is None:
-        return summaries
-    result_map = run.result if isinstance(run.result, dict) else {}
-    result_keys = {"title": "title_result", "attributes": "attribute_result"}
-    for branch, result_key in result_keys.items():
-        result = result_map.get(result_key)
-        current = summaries[branch]
-        if isinstance(result, dict):
-            execution = str(result.get("execution_status") or "")
-            if execution:
-                current = current.model_copy(update={"status": execution})
-            if result.get("publishable") is True:
-                current = current.model_copy(update={"status": "COMPLETED", "last_error": None})
-            elif result.get("failure_reason"):
-                current = current.model_copy(update={"last_error": result["failure_reason"]})
-            summaries[branch] = current
-    if run.status.value in {"PENDING", "RUNNING", "WAITING_EXTERNAL", "WAITING_USER"}:
-        status = "WAITING_EXTERNAL" if run.status.value == "WAITING_EXTERNAL" else (
-            "WAITING_USER" if run.status.value == "WAITING_USER" else "RUNNING"
-        )
-        for branch, result_key in result_keys.items():
-            if result_map.get(result_key) is None and summaries[branch].status == "NOT_STARTED":
-                summaries[branch] = summaries[branch].model_copy(update={"status": status})
     return summaries
 
 
@@ -510,7 +422,6 @@ def _agent_context(request: Request, task_id: str) -> tuple[str | None, str | No
 
 def _task_list_item(
     task: ListingTask,
-    budget: WorkflowExecutionBudget | None,
     request: Request,
 ) -> TaskListItem:
     """把任务聚合转换成列表与详情共享的序列化字段。"""
@@ -533,11 +444,7 @@ def _task_list_item(
         automation_halted=task.automation_halted,
         session_id=session_id,
         run_id=run_id,
-        workflows=_merge_agent_workflow_summaries(
-            request,
-            task.task_id,
-            _workflow_summaries(task.task_id, budget),
-        ),
+        workflows=_workflow_summaries(request, task.task_id),
         can_delete=block_reason is None,
         delete_block_reason=block_reason,
     )
@@ -590,6 +497,7 @@ def _prepare_payload(task_id: str, request: Request) -> PublishPayload:
 
 def create_task_v2_router() -> APIRouter:
     """创建新流水线任务、事件和生命周期维护接口。"""
+
     def require_review_entry(request: Request):
         if request.method not in {"POST", "PATCH", "PUT"}:
             return
@@ -638,9 +546,8 @@ def create_task_v2_router() -> APIRouter:
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        budget = _execution_budget(request)
         return TaskListResponse(
-            items=[_task_list_item(task, budget, request) for task in tasks],
+            items=[_task_list_item(task, request) for task in tasks],
             page=page,
             page_size=page_size,
             total=total,
@@ -668,7 +575,9 @@ def create_task_v2_router() -> APIRouter:
                 if issues_store.exists(task_id, DRAFT_ISSUES_PATH):
                     raw_issues = issues_store.read_json(task_id, DRAFT_ISSUES_PATH)
                     if isinstance(raw_issues, list):
-                        draft_issues = [DraftValidationIssue.model_validate(item) for item in raw_issues]
+                        draft_issues = [
+                            DraftValidationIssue.model_validate(item) for item in raw_issues
+                        ]
         except (DraftNotFoundError, FileNotFoundError, AttributeError):
             # draft 不存在是正常的（任务可能还在早期阶段）
             pass
@@ -691,11 +600,7 @@ def create_task_v2_router() -> APIRouter:
             automation_halted=task.automation_halted,
             session_id=session_id,
             run_id=run_id,
-            workflows=_merge_agent_workflow_summaries(
-                request,
-                task.task_id,
-                _workflow_summaries(task.task_id, _execution_budget(request)),
-            ),
+            workflows=_workflow_summaries(request, task.task_id),
             draft=draft,
             draft_issues=draft_issues,
         )
@@ -909,9 +814,6 @@ def create_task_v2_router() -> APIRouter:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except InvalidStateTransitionError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-
 
     @router.post(
         "/tasks/{task_id}/prepare-payload",

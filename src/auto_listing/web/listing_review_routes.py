@@ -31,7 +31,8 @@ class ReviewCategoryRequest(ReviewVersionRequest):
 
 
 class PublishReviewRequest(ReviewVersionRequest):
-    payload_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    """明确授权父图使用当前资料版本继续执行。"""
+
     confirmed: bool
 
 
@@ -198,29 +199,38 @@ def create_listing_review_router():
     def prepare(task_id: str, body: ReviewVersionRequest, request: Request):
         return invoke(service(request).prepare, task_id, body.expected_revision)
 
-    @router.post("/publish")
-    def publish(task_id: str, body: PublishReviewRequest, request: Request):
-        current = service(request)
+    @router.post("/confirm", status_code=202)
+    @router.post("/publish", status_code=202)
+    async def publish(task_id: str, body: PublishReviewRequest, request: Request):
+        """同一确认入口恢复父图，不从 HTTP 请求直接提交发布。"""
         if not body.confirmed:
             raise HTTPException(422, "请明确确认当前版本")
-        if current.publish_workflow is None:
-            raise HTTPException(503, "发布服务尚未配置")
-        result = invoke(
-            current.publish_workflow.publish_reviewed,
-            task_id,
-            body.expected_revision,
-            body.payload_sha256,
-        )
-        # 发布回执是最终事实，工作台的 Session 同步为完成状态。
         repo = request.app.state.agent_session_repository
-        if repo is not None:
-            from auto_listing.domain.agent_session import AgentSessionStatus
+        session = repo.find_session_by_task_id(task_id) if repo else None
+        if session is None:
+            raise HTTPException(409, "任务没有可恢复的父图 Session")
+        from auto_listing.services.agent_run_scheduler import AgentRunAlreadyActiveError
+        from auto_listing.services.agent_session_command_service import AgentSessionCommandError
 
-            session = repo.find_session_by_task_id(task_id)
-            if session is not None:
-                session.status = AgentSessionStatus.COMPLETED
-                repo.save(session)
-        return result
+        try:
+            return await request.app.state.agent_session_command_service.confirm_review(
+                session.session_id,
+                body.expected_revision,
+            )
+        except (
+            AgentRunAlreadyActiveError,
+            AgentSessionCommandError,
+            RevisionConflictError,
+            PublishPreconditionError,
+        ) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @router.post("/candidates/{capability}/adopt")
+    def adopt(task_id: str, capability: str, body: ReviewVersionRequest, request: Request):
+        """将选定能力的重试候选明确应用到商品资料。"""
+        return invoke(
+            service(request).adopt_capability, task_id, body.expected_revision, capability
+        )
 
     @router.post("/media")
     async def upload(task_id: str, request: Request, file: UploadFile):

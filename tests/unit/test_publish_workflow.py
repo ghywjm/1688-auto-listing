@@ -5,8 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from auto_listing.app import publish_agent_task
-from auto_listing.domain.agent_session import PublishPolicy
 from auto_listing.domain.customization import CustomizationDraft, CustomizationSelection
 from auto_listing.domain.draft import DraftCategory, ProductDraft
 from auto_listing.domain.errors import (
@@ -43,7 +41,9 @@ class FakePublisher:
 class AttachCapablePublisher(FakePublisher):
     """在基础发布能力之上记录 attach_video 调用参数。"""
 
-    def __init__(self, *, attach_result: bool = True, attach_error: Exception | None = None) -> None:
+    def __init__(
+        self, *, attach_result: bool = True, attach_error: Exception | None = None
+    ) -> None:
         """保存 attach 调用的固定返回值或待抛出异常。"""
         super().__init__()
         self.attach_result = attach_result
@@ -120,9 +120,7 @@ class EventuallyBoundCustomDeliveryPublisher(CustomDeliveryPublisher):
         cate3_id: int,
     ) -> dict[str, object]:
         """说明 query_custom_services 的职责。"""
-        self.events.append(
-            ("verify", (offer_id, cate1_id, cate2_id, cate3_id))
-        )
+        self.events.append(("verify", (offer_id, cate1_id, cate2_id, cate3_id)))
         return {
             "result": {
                 "success": True,
@@ -218,26 +216,6 @@ def test_automatic_publish_uses_task_policy_without_manual_confirmation(tmp_path
     )
 
     result = workflow.publish_automatically("JOB-1")
-
-    assert result["item_id"] == "123456"
-    assert tasks.load("JOB-1").state is TaskState.PUBLISHED
-    assert publisher.calls == 1
-
-
-def test_confirmed_agent_run_uses_manual_publish_contract(tmp_path: Path) -> None:
-    """Agent 确认恢复后必须使用人工任务入口，不能误走自动发布策略。"""
-    publisher = FakePublisher()
-    workflow, tasks, _, _ = _create_ready_workflow(
-        tmp_path,
-        publisher,
-        auto_publish=False,
-    )
-
-    result = publish_agent_task(
-        workflow,
-        PublishPolicy.CONFIRM_BEFORE_PUBLISH,
-        "JOB-1",
-    )
 
     assert result["item_id"] == "123456"
     assert tasks.load("JOB-1").state is TaskState.PUBLISHED
@@ -606,9 +584,7 @@ def test_publish_aligns_custom_delivery_after_binding_customization(tmp_path: Pa
                 "customization": CustomizationDraft(
                     enabled=True,
                     snapshot_id="custom-snapshot",
-                    selections=[
-                        CustomizationSelection(prop_id=1, value_ids=[6257640])
-                    ],
+                    selections=[CustomizationSelection(prop_id=1, value_ids=[6257640])],
                 )
             }
         ),
@@ -629,9 +605,7 @@ def test_publish_aligns_custom_delivery_after_binding_customization(tmp_path: Pa
         scene="popular",
         data_body={"formValues": {"description": description}},
     )
-    artifacts.write_json(
-        "JOB-1", "publish_payload.json", payload.model_dump(mode="json")
-    )
+    artifacts.write_json("JOB-1", "publish_payload.json", payload.model_dump(mode="json"))
     manifest = artifacts.read_json("JOB-1", "publish_manifest.json")
     manifest["draft_revision"] = changed.revision
     manifest["payload_sha256"] = compute_payload_sha256(payload)
@@ -643,9 +617,7 @@ def test_publish_aligns_custom_delivery_after_binding_customization(tmp_path: Pa
         ("bind", ([123456], [6257640], "ISV")),
         ("align", (123456, 1, "popular", "ssbxsfh", description)),
     ]
-    marker = artifacts.read_json(
-        "JOB-1", "buyer_protection/custom_delivery_alignment.json"
-    )
+    marker = artifacts.read_json("JOB-1", "buyer_protection/custom_delivery_alignment.json")
     assert marker["status"] == "ALIGNED"
     assert marker["before"] == ["ssbxsfh", "sswtfh"]
     assert marker["after"] == ["ssbxsfh"]
@@ -662,9 +634,7 @@ def test_publish_verifies_customization_when_save_response_is_unknown(tmp_path: 
                 "customization": CustomizationDraft(
                     enabled=True,
                     snapshot_id="custom-snapshot",
-                    selections=[
-                        CustomizationSelection(prop_id=1, value_ids=[6257640])
-                    ],
+                    selections=[CustomizationSelection(prop_id=1, value_ids=[6257640])],
                 )
             }
         ),

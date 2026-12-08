@@ -15,10 +15,6 @@ class RevisionConflictError(AutoListingError):
     """表示保存任务时使用的 revision 已经过期。"""
 
 
-class WorkflowExecutionLimitError(AutoListingError):
-    """表示某一路远端工作流已经耗尽严格三次执行预算。"""
-
-
 class InvalidJobIdError(AutoListingError):
     """表示任务标识包含不安全字符或路径片段。"""
 

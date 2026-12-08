@@ -16,18 +16,29 @@ Scheduler 只负责后台调度、外部等待 tick 和状态落盘，不再携�
 
 ## 修改与验收
 
-- [ ] 增加原生子图集成回归：父图可发现子图、共库分命名空间、SQLite 跨实例恢复、成功兄弟只执行一次。
-- [ ] 改造 `agent/title_capability_graph.py` 与 `agent/attribute_capability_graph.py`：复用节点、失败收敛、失败步骤续跑，删除独立编译运行入口。
-- [ ] 改造 `agent/listing_agent_graph.py` 与 `agent/checkpoint_config.py`：父图统一编排、外部中断恢复、人工重试及确认路由，删除探测后手工回填逻辑。
-- [ ] 调整 `services/agent_run_scheduler.py`、`services/agent_session_command_service.py`、`services/capability_state_service.py`：命令只携带操作，重试次数和可用操作来自持久化状态，不再回收历史兄弟结果。
-- [ ] 调整 `domain/listing_review.py`、`services/listing_review_service.py`、`web/listing_review_routes.py` 和正式装配：候选采用、重试中可编辑但不能确认、组装前一次确认后继续发布。
-- [ ] 核查旧独立属性适配调用方及旧恢复配置，删除被替代且已无生产调用的执行路径，同步修改其测试，历史业务成果不删除。
-- [ ] 验证正常处理、单路及多路失败、外部等待、一次人工重试及再次失败、图片采用门禁、资料版本与仅草稿策略、发布结果未知。
-- [ ] 定向回归通过后跑全量测试、修改范围 Ruff、核心类型门禁与 `git diff --check`；历史失败单独核对，不改基线隐藏。
-- [ ] 更新当前架构及接口说明，提交 Git，提交名包含“子图优化”。
+- [x] 增加原生子图集成回归：父图可发现子图、共库分命名空间、SQLite 跨实例恢复、成功兄弟只执行一次。
+- [x] 改造 `agent/title_capability_graph.py` 与 `agent/attribute_capability_graph.py`：复用节点、失败收敛、失败步骤续跑，删除独立编译运行入口。
+- [x] 改造 `agent/listing_agent_graph.py` 与 `agent/checkpoint_config.py`：父图统一编排、外部中断恢复、人工重试及确认路由，删除探测后手工回填逻辑。
+- [x] 调整 `services/agent_run_scheduler.py`、`services/agent_session_command_service.py`、`services/capability_state_service.py`：命令只携带操作，重试次数和可用操作来自持久化状态，不再回收历史兄弟结果。
+- [x] 调整 `domain/listing_review.py`、`services/listing_review_service.py`、`web/listing_review_routes.py` 和正式装配：候选采用、重试中可编辑但不能确认、组装前一次确认后继续发布。
+- [x] 核查旧独立属性适配调用方及旧恢复配置，删除被替代且已无生产调用的执行路径，同步修改其测试，历史业务成果不删除。
+- [x] 验证正常处理、单路及多路失败、外部等待、一次人工重试及再次失败、图片采用门禁、资料版本与仅草稿策略、发布结果未知。
+- [x] 定向回归通过后跑全量测试、修改范围 Ruff、核心类型门禁与 `git diff --check`；历史失败单独核对，不改基线隐藏。
+- [x] 更新当前架构及接口说明，提交 Git，提交名包含“子图优化”。
 
 ## 数据与兼容边界
 
 不删除任务数据库、原始素材、已有商品工作资料、生图结果或历史产物。
 旧独立图 checkpoint 不作为新图的第二套执行器继续运行；遇到旧图记录时应明确报告需要使用已保存资料完成任务，
 不能静默按新图重跑并重复外部提交。实际部署不在本轮自动执行，不启动 8080 或真实发布任务。
+
+## 实施说明
+
+父图节点直接注册两个编译子图，共库、同 thread、分命名空间。子图只有规范结果输出，失败位置和成功步骤保留在内部。
+主图新增商品资料确认中断与独立资产等待节点，Scheduler 仅调度恢复；命令用 Run ID 防止进程恢复重放。
+一次重试、候选采用、编辑权限与确认版本由资料服务记录。任务列表、能力接口和助手共用状态来源。
+已删除独立能力执行器、旧属性适配工作流、历史兄弟回填、外部探测执行器、二次人工交互和三次执行账本代码。
+旧远程账本修复脚本及对应专用测试随退役路径删除；磁盘历史资料未清理。
+
+未扩展飞书、队列、UI、生图 API 或真实发布。旧图断点自动迁移不在范围内，遇到旧记录明确拒绝重跑。
+最终验证结果见 `docs/audits/2026-12-08-subgraph-optimization.md`。

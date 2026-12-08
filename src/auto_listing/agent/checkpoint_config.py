@@ -31,7 +31,7 @@ class CheckpointConfig:
             yield saver
 
     def get_thread_id(self, session_id: str) -> str:
-        """为一次标题能力执行生成稳定的 LangGraph thread_id。"""
+        """为一次上架父图生成稳定的 LangGraph thread_id。"""
         return f"session_{session_id}"
 
     def get_checkpoint_config(self, session_id: str) -> dict[str, Any]:
@@ -43,32 +43,21 @@ class CheckpointConfig:
         }
 
 
-_checkpoint_config: CheckpointConfig | None = None
-
-
-def get_checkpoint_config() -> CheckpointConfig:
-    """获取进程内共享的 checkpoint 配置。"""
-    global _checkpoint_config
-    if _checkpoint_config is None:
-        _checkpoint_config = CheckpointConfig()
-    return _checkpoint_config
-
-
 @asynccontextmanager
 async def create_checkpointed_graph(
     graph_builder: Any,
     session_id: str,
     *,
-    checkpoint_config: CheckpointConfig | None = None,
+    checkpoint_config: CheckpointConfig,
     **compile_kwargs: Any,
 ) -> AsyncIterator[tuple[Any, dict[str, Any]]]:
     """编译带 SQLite checkpoint 的 Graph，并保持连接覆盖整个调用周期。"""
-    manager = checkpoint_config or get_checkpoint_config()
+    manager = checkpoint_config
     async with manager.open_checkpoint_saver() as checkpointer:
         compiled_graph = graph_builder.compile(
             checkpointer=checkpointer,
             **compile_kwargs,
         )
         config = manager.get_checkpoint_config(session_id)
-        config.update(node_event_config(graph_builder.nodes))
+        config.update(node_event_config())
         yield compiled_graph, config

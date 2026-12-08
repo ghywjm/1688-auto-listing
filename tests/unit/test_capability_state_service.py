@@ -2,12 +2,10 @@
 
 from datetime import UTC, datetime
 
-from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
 from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
 from auto_listing.domain.agent_session import AgentSession
 from auto_listing.services.assistant_context_service import AssistantContextService
 from auto_listing.services.capability_state_service import CapabilityStateService
-from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.session_asset_store import SessionAssetStore
 from auto_listing.storage.sqlite_agent_session_repository import (
@@ -18,9 +16,7 @@ from auto_listing.storage.sqlite_agent_session_repository import (
 def test_assistant_snapshot_reuses_workbench_capability_facts(tmp_path) -> None:
     """验证助手快照逐项复用工作台能力事实。"""
     repository = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
-    repository.save(
-        AgentSession(session_id="SESSION-CAPABILITY", active_task_id="TASK-CAPABILITY")
-    )
+    repository.save(AgentSession(session_id="SESSION-CAPABILITY", active_task_id="TASK-CAPABILITY"))
     repository.save_agent_run(
         AgentRun(
             run_id="RUN-CAPABILITY",
@@ -30,18 +26,6 @@ def test_assistant_snapshot_reuses_workbench_capability_facts(tmp_path) -> None:
         )
     )
     artifacts = ArtifactStore(tmp_path / "output")
-    budget = WorkflowExecutionBudget(artifacts)
-    budget.reserve("TASK-CAPABILITY", "attributes")
-    budget.mark_result(
-        "TASK-CAPABILITY",
-        "attributes",
-        RemoteRunResult(
-            remote_id="IMAGE-FAILED",
-            status=RemoteRunStatus.FAILED,
-            raw_response={},
-            error_message="图片服务失败",
-        ),
-    )
     capability_service = CapabilityStateService(
         session_repo=repository,
         artifact_store=artifacts,
@@ -71,9 +55,7 @@ def test_available_actions_provider_comes_from_same_capability_result(tmp_path) 
 
     for capability in ("title", "attributes"):
         expected = next(
-            item.available_actions
-            for item in states.capabilities
-            if item.name == capability
+            item.available_actions for item in states.capabilities if item.name == capability
         )
         assert service.available_actions("SESSION-ACTIONS", capability) == set(expected)
 
@@ -81,46 +63,39 @@ def test_available_actions_provider_comes_from_same_capability_result(tmp_path) 
 def test_failed_code_capability_exposes_checkpoint_resume(tmp_path) -> None:
     """标题或属性失败后应允许从各自 checkpoint 单独恢复。"""
     repository = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
-    repository.save(
-        AgentSession(session_id="SESSION-FAILED-TITLE", active_task_id="TASK-1")
-    )
+    repository.save(AgentSession(session_id="SESSION-FAILED-TITLE", active_task_id="TASK-1"))
     repository.save_agent_run(
         AgentRun(
             run_id="RUN-FAILED-TITLE",
             session_id="SESSION-FAILED-TITLE",
-            status=AgentRunStatus.WAITING_EXTERNAL,
+            status=AgentRunStatus.COMPLETED,
             started_at=datetime.now(UTC),
             result={
+                "session_status": "REVIEW_REQUIRED",
                 "title_result": {
                     "execution_status": "FAILED",
                     "business_status": "FAILED",
                     "publishable": False,
                     "failure_reason": "模型供应端暂时不可用",
-                }
+                },
             },
         )
     )
     service = CapabilityStateService(session_repo=repository)
 
     state = next(
-        item
-        for item in service.get("SESSION-FAILED-TITLE").capabilities
-        if item.name == "title"
+        item for item in service.get("SESSION-FAILED-TITLE").capabilities if item.name == "title"
     )
 
-    assert state.available_actions == ["resume"]
+    assert state.available_actions == ["view", "resume"]
 
 
-
-
-def test_capability_state_backfills_latest_nonempty_result_from_session_history(
+def test_capability_state_does_not_recycle_stale_sibling_from_history(
     tmp_path,
 ) -> None:
-    """选择性恢复 Run 缺少兄弟结果时仍应展示该能力最近的真实终态。"""
+    """当前父图缺少结果时不得用历史成功值掩盖当前状态。"""
     repository = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
-    repository.save(
-        AgentSession(session_id="SESSION-HISTORY", active_task_id="TASK-HISTORY")
-    )
+    repository.save(AgentSession(session_id="SESSION-HISTORY", active_task_id="TASK-HISTORY"))
     repository.save_agent_run(
         AgentRun(
             run_id="RUN-INITIAL",
@@ -156,10 +131,8 @@ def test_capability_state_backfills_latest_nonempty_result_from_session_history(
     service = CapabilityStateService(session_repo=repository)
 
     state = next(
-        item
-        for item in service.get("SESSION-HISTORY").capabilities
-        if item.name == "attributes"
+        item for item in service.get("SESSION-HISTORY").capabilities if item.name == "attributes"
     )
 
-    assert state.technical_status == "COMPLETED"
-    assert state.business_status == "SUCCESS"
+    assert state.technical_status == "NOT_STARTED"
+    assert state.business_status == "PENDING"

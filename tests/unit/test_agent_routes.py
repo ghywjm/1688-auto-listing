@@ -18,25 +18,38 @@ from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
 from auto_listing.web.server import create_app
 from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
 from auto_listing.domain.agent_session import (
-    AgentMessage, AgentSession, AgentSessionStatus, PendingInteraction,
-    PendingInteractionType, ProductContext, PublishPolicy,
+    AgentMessage,
+    AgentSession,
+    AgentSessionStatus,
+    PendingInteraction,
+    PendingInteractionType,
+    ProductContext,
+    PublishPolicy,
 )
 from datetime import UTC, datetime
-from types import SimpleNamespace
-
-from auto_listing.domain.ai_workflows import RemoteRunStatus
 
 
-def test_human_interaction_requires_matching_peer_task_and_resumes_agent(tmp_path: Path):
+def test_legacy_human_interaction_remains_readable_but_cannot_resume(tmp_path: Path):
     """验证人工交互只能用匹配的同行任务恢复主图。"""
     session_repo = SQLiteAgentSessionRepository(tmp_path / "sessions.db")
-    session_repo.save(AgentSession(session_id="SESSION-HUMAN",
-        status=AgentSessionStatus.WAITING_FOR_USER, active_task_id="TASK-HUMAN",
-        product_context=ProductContext(product_name="商品")))
-    session_repo.save_interaction(PendingInteraction(
-        interaction_id="human-browser-task-1", session_id="SESSION-HUMAN",
-        type=PendingInteractionType.HUMAN_ACTION, reason_code="PEER_BROWSER_WAIT",
-        message="请完成登录", options=[{"peer_task_id": "browser-task-1"}]))
+    session_repo.save(
+        AgentSession(
+            session_id="SESSION-HUMAN",
+            status=AgentSessionStatus.WAITING_FOR_USER,
+            active_task_id="TASK-HUMAN",
+            product_context=ProductContext(product_name="商品"),
+        )
+    )
+    session_repo.save_interaction(
+        PendingInteraction(
+            interaction_id="human-browser-task-1",
+            session_id="SESSION-HUMAN",
+            type=PendingInteractionType.HUMAN_ACTION,
+            reason_code="PEER_BROWSER_WAIT",
+            message="请完成登录",
+            options=[{"peer_task_id": "browser-task-1"}],
+        )
+    )
 
     class Scheduler:
         """记录人工交互触发的主图调度。"""
@@ -49,37 +62,42 @@ def test_human_interaction_requires_matching_peer_task_and_resumes_agent(tmp_pat
             return "run-human-1"
 
     scheduler = Scheduler()
-    client = TestClient(create_app(
-        task_repository=SQLiteTaskRepository(tmp_path / "tasks.db"),
-        agent_session_repository=session_repo,
-        agent_run_scheduler=scheduler))
+    client = TestClient(
+        create_app(
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.db"),
+            agent_session_repository=session_repo,
+            agent_run_scheduler=scheduler,
+        )
+    )
     uri = "/api/v2/agent/sessions/SESSION-HUMAN/interactions"
     assert client.get(uri).json()[0]["options"] == [{"peer_task_id": "browser-task-1"}]
-    mismatch = client.post(uri + "/human-browser-task-1/resolve",
-        json={"peer_task_id": "another-task"})
+    mismatch = client.post(
+        uri + "/human-browser-task-1/resolve", json={"peer_task_id": "another-task"}
+    )
     assert mismatch.status_code == 409
 
-    response = client.post(uri + "/human-browser-task-1/resolve",
-        json={"peer_task_id": "browser-task-1"})
-    assert response.status_code == 202
-    assert response.json()["run_id"] == "run-human-1"
-    assert scheduler.calls == [("SESSION-HUMAN", {
-        "session_id": "SESSION-HUMAN", "user_instruction": "", "resume_human": True,
-        "peer_task_id": "browser-task-1"})]
-    assert client.get(uri).json() == []
+    response = client.post(
+        uri + "/human-browser-task-1/resolve", json={"peer_task_id": "browser-task-1"}
+    )
+    assert response.status_code == 409
+    assert "旧人工交互已退役" in response.json()["detail"]
+    assert scheduler.calls == []
+    assert len(client.get(uri).json()) == 1
 
 
-
-
-def test_capabilities_mark_code_capabilities_success_when_agent_result_is_publishable(tmp_path: Path):
+def test_capabilities_mark_code_capabilities_success_when_agent_result_is_publishable(
+    tmp_path: Path,
+):
     """代码化标题和属性已有可发布结果时不能被旧 normalized 文件规则误判。"""
     session_repo = SQLiteAgentSessionRepository(tmp_path / "sessions.db")
-    session_repo.save(AgentSession(
-        session_id="SESSION-CODE-CAPABILITIES",
-        status=AgentSessionStatus.WAITING_FOR_USER,
-        active_task_id="TASK-CODE-CAPABILITIES",
-        product_context=ProductContext(product_name="商品"),
-    ))
+    session_repo.save(
+        AgentSession(
+            session_id="SESSION-CODE-CAPABILITIES",
+            status=AgentSessionStatus.WAITING_FOR_USER,
+            active_task_id="TASK-CODE-CAPABILITIES",
+            product_context=ProductContext(product_name="商品"),
+        )
+    )
     run = AgentRun(
         run_id="RUN-CODE-CAPABILITIES",
         session_id="SESSION-CODE-CAPABILITIES",
@@ -107,15 +125,16 @@ def test_capabilities_mark_code_capabilities_success_when_agent_result_is_publis
             """说明 __init__ 的职责。"""
             self.session_repo = repository
 
-    client = TestClient(create_app(
-        task_repository=SQLiteTaskRepository(tmp_path / "tasks.db"),
-        agent_session_repository=session_repo,
-        agent_run_scheduler=Scheduler(session_repo),
-    ))
+    client = TestClient(
+        create_app(
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.db"),
+            agent_session_repository=session_repo,
+            agent_run_scheduler=Scheduler(session_repo),
+        )
+    )
 
     response = client.get(
-        "/api/v2/agent/sessions/SESSION-CODE-CAPABILITIES/capabilities"
-        "?run_id=RUN-CODE-CAPABILITIES"
+        "/api/v2/agent/sessions/SESSION-CODE-CAPABILITIES/capabilities?run_id=RUN-CODE-CAPABILITIES"
     )
 
     assert response.status_code == 200
@@ -126,26 +145,31 @@ def test_capabilities_mark_code_capabilities_success_when_agent_result_is_publis
     assert states["attributes"]["business_status"] == "SUCCESS"
 
 
-def test_confirmation_interaction_requires_yes_and_resumes_publish(tmp_path: Path):
+def test_legacy_confirmation_cannot_bypass_product_review(tmp_path: Path):
     """发布确认必须明确回答后才携带确认标记恢复主图。"""
     session_repo = SQLiteAgentSessionRepository(tmp_path / "sessions.db")
-    session_repo.save(AgentSession(
-        session_id="SESSION-CONFIRM",
-        status=AgentSessionStatus.WAITING_FOR_USER,
-        active_task_id="TASK-CONFIRM",
-        product_context=ProductContext(product_name="商品"),
-    ))
-    session_repo.save_interaction(PendingInteraction(
-        interaction_id="confirm-publish",
-        session_id="SESSION-CONFIRM",
-        type=PendingInteractionType.CONFIRMATION,
-        reason_code="PUBLISH_CONFIRMATION",
-        message="确认发布商品？",
-        options=[{"value": True, "label": "确认发布"}],
-    ))
+    session_repo.save(
+        AgentSession(
+            session_id="SESSION-CONFIRM",
+            status=AgentSessionStatus.WAITING_FOR_USER,
+            active_task_id="TASK-CONFIRM",
+            product_context=ProductContext(product_name="商品"),
+        )
+    )
+    session_repo.save_interaction(
+        PendingInteraction(
+            interaction_id="confirm-publish",
+            session_id="SESSION-CONFIRM",
+            type=PendingInteractionType.CONFIRMATION,
+            reason_code="PUBLISH_CONFIRMATION",
+            message="确认发布商品？",
+            options=[{"value": True, "label": "确认发布"}],
+        )
+    )
 
     class Scheduler:
         """说明 Scheduler 的职责。"""
+
         calls = []
 
         async def schedule_run(self, session_id, input_data):
@@ -154,23 +178,21 @@ def test_confirmation_interaction_requires_yes_and_resumes_publish(tmp_path: Pat
             return "run-confirm-1"
 
     scheduler = Scheduler()
-    client = TestClient(create_app(
-        task_repository=SQLiteTaskRepository(tmp_path / "tasks.db"),
-        agent_session_repository=session_repo,
-        agent_run_scheduler=scheduler,
-    ))
+    client = TestClient(
+        create_app(
+            task_repository=SQLiteTaskRepository(tmp_path / "tasks.db"),
+            agent_session_repository=session_repo,
+            agent_run_scheduler=scheduler,
+        )
+    )
     uri = "/api/v2/agent/sessions/SESSION-CONFIRM/interactions/confirm-publish/resolve"
 
     rejected = client.post(uri, json={"confirmed": False})
     accepted = client.post(uri, json={"confirmed": True})
 
     assert rejected.status_code == 409
-    assert accepted.status_code == 202
-    assert scheduler.calls == [("SESSION-CONFIRM", {
-        "session_id": "SESSION-CONFIRM",
-        "user_instruction": "确认发布",
-        "confirm_publish": True,
-    })]
+    assert accepted.status_code == 409
+    assert scheduler.calls == []
 
 
 def _png_bytes(color: str) -> bytes:
@@ -271,9 +293,7 @@ def test_patch_draft_rejects_stale_revision_and_committed_session(
         json={"task_id": "TASK-DRAFT-LOCKED"},
     )
     assert committed.status_code == 201
-    current = client.get(
-        "/api/v2/agent/sessions/SESSION-DRAFT-LOCKED"
-    ).json()
+    current = client.get("/api/v2/agent/sessions/SESSION-DRAFT-LOCKED").json()
     locked = client.patch(
         "/api/v2/agent/sessions/SESSION-DRAFT-LOCKED/draft",
         json={"revision": current["revision"], "product_name": "新名称"},
@@ -315,9 +335,7 @@ def test_get_messages_is_stable_and_missing_session_is_404(tmp_path: Path) -> No
 
     assert response.status_code == 200
     assert [item["message_id"] for item in response.json()] == ["msg-a", "msg-b"]
-    assert client.get(
-        "/api/v2/agent/sessions/SESSION-NOT-FOUND/messages"
-    ).status_code == 404
+    assert client.get("/api/v2/agent/sessions/SESSION-NOT-FOUND/messages").status_code == 404
 
 
 def test_session_message_assets_commit_and_events_survive_restart(
@@ -399,14 +417,10 @@ def test_asset_delete_is_persistent(tmp_path: Path) -> None:
     )
     asset_id = uploaded.json()["asset_id"]
 
-    response = client.delete(
-        f"/api/v2/agent/sessions/SESSION-DELETE/assets/{asset_id}"
-    )
+    response = client.delete(f"/api/v2/agent/sessions/SESSION-DELETE/assets/{asset_id}")
 
     assert response.status_code == 204
-    assert _client(tmp_path).get(
-        "/api/v2/agent/sessions/SESSION-DELETE/assets"
-    ).json() == []
+    assert _client(tmp_path).get("/api/v2/agent/sessions/SESSION-DELETE/assets").json() == []
 
 
 def test_uploaded_asset_content_can_be_read_by_external_browser_service(
@@ -426,9 +440,7 @@ def test_uploaded_asset_content_can_be_read_by_external_browser_service(
     )
     asset_id = uploaded.json()["asset_id"]
 
-    response = client.get(
-        f"/api/v2/agent/sessions/SESSION-ASSET-CONTENT/assets/{asset_id}/content"
-    )
+    response = client.get(f"/api/v2/agent/sessions/SESSION-ASSET-CONTENT/assets/{asset_id}/content")
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/png"
@@ -441,6 +453,7 @@ def test_application_startup_runs_commit_and_scheduler_recovery(tmp_path: Path) 
 
     class CommitRecovery:
         """说明 CommitRecovery 的职责。"""
+
         async def recover_pending_intents(self):
             """执行 recover_pending_intents 对应的处理逻辑。"""
             calls.append("commit")
@@ -448,6 +461,7 @@ def test_application_startup_runs_commit_and_scheduler_recovery(tmp_path: Path) 
 
     class RunRecovery:
         """说明 RunRecovery 的职责。"""
+
         async def recover_runs(self):
             """执行 recover_runs 对应的处理逻辑。"""
             calls.append("runs")

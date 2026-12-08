@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from auto_listing.application.ports import AgentSessionRepository, ArtifactRepository
 from auto_listing.domain.agent_run import AgentRunStatus
-from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
+from auto_listing.domain.agent_session import AgentSessionStatus
 
 CapabilityName = Literal["title", "attributes"]
 CapabilityAction = Literal["refresh", "retry", "resume", "view"]
@@ -21,10 +21,6 @@ _RESULT_KEYS: dict[CapabilityName, str] = {
     "title": "title_result",
     "attributes": "attribute_result",
 }
-_NORMALIZED_PATHS: dict[CapabilityName, str] = {
-    "title": "title/normalized.json",
-    "attributes": "attributes/normalized.v2.json",
-}
 
 
 class CapabilityState(BaseModel):
@@ -36,8 +32,8 @@ class CapabilityState(BaseModel):
     business_status: str
     remote_id: str | None = None
     attempts_used: int = 0
-    max_attempts: int = 3
-    remaining_attempts: int = 3
+    max_attempts: int = 1
+    remaining_attempts: int = 1
     last_error: str | None = None
     detail: str | None = None
     available_actions: list[CapabilityAction] = Field(default_factory=list)
@@ -55,16 +51,12 @@ class CapabilityStates(BaseModel):
     def available_actions(self) -> list[str]:
         """汇总标题与属性能力当前允许的全部操作名称。"""
         return sorted(
-            {
-                action
-                for capability in self.capabilities
-                for action in capability.available_actions
-            }
+            {action for capability in self.capabilities for action in capability.available_actions}
         )
 
 
 class CapabilityStateService:
-    """从 Agent Run、执行账本和规范化产物生成唯一能力状态。"""
+    """从父图结果和商品资料记录生成能力状态及一次人工重试权限。"""
 
     def __init__(
         self,
@@ -75,9 +67,6 @@ class CapabilityStateService:
         """保存 Session 仓储和可选的任务产物仓储。"""
         self.session_repo = session_repo
         self.artifact_store = artifact_store
-        self.execution_budget = (
-            WorkflowExecutionBudget(artifact_store) if artifact_store is not None else None
-        )
 
     def get(self, session_id: str, run_id: str | None = None) -> CapabilityStates:
         """聚合指定 Session 和 Run 的标题与属性能力事实。"""
@@ -90,20 +79,12 @@ class CapabilityStateService:
         )
         if run is not None and run.session_id != session_id:
             run = None
-        result_map = dict(
-            (run.result if run and isinstance(run.result, dict) else {}) or {}
-        )
-        for historical_run in self.session_repo.list_agent_runs(session_id):
-            historical = (
-                historical_run.result
-                if isinstance(historical_run.result, dict)
-                else {}
-            )
-            for result_key in _RESULT_KEYS.values():
-                if result_map.get(result_key) is None and historical.get(result_key) is not None:
-                    result_map[result_key] = historical[result_key]
+        result_map = dict((run.result if run and isinstance(run.result, dict) else {}) or {})
+        review = self._read(task_id, "listing_review.json") or {}
         states = [
-            self._state(name, task_id=task_id, run=run, result_map=result_map)
+            self._state(
+                name, run=run, result_map=result_map, review=review, session_status=session.status
+            )
             for name in _LABELS
         ]
         return CapabilityStates(
@@ -123,101 +104,57 @@ class CapabilityStateService:
         state = next(item for item in states.capabilities if item.name == capability)
         return set(state.available_actions)
 
-    def _state(
-        self,
-        name: CapabilityName,
-        *,
-        task_id: str | None,
-        run,
-        result_map: dict[str, object],
-    ) -> CapabilityState:
-        """合并单能力的运行结果、账本和规范化产物。"""
-        ledger = (
-            self.execution_budget.load(task_id, name)
-            if self.execution_budget is not None and task_id
-            else None
-        )
-        latest = ledger.attempts[-1] if ledger and ledger.attempts else None
-        technical = latest.status if latest else "NOT_STARTED"
-        business = (
-            "PENDING"
-            if technical
-            in {"NOT_STARTED", "SUBMISSION_STARTED", "QUEUED", "RUNNING", "WAITING_USER"}
-            else "UNKNOWN"
-        )
-        remote_id = latest.remote_id if latest else None
-        last_error = latest.error_message if latest else None
-        detail = None
-
-        result = result_map.get(_RESULT_KEYS[name])
-        if (
-            name in {"title", "attributes"}
-            and latest is None
-            and not isinstance(result, dict)
-            and run is not None
-            and run.status
-            in {
-                AgentRunStatus.PENDING,
-                AgentRunStatus.RUNNING,
-                AgentRunStatus.WAITING_EXTERNAL,
-                AgentRunStatus.WAITING_USER,
-            }
-        ):
-            technical = (
-                "WAITING_EXTERNAL"
-                if run.status is AgentRunStatus.WAITING_EXTERNAL
-                else "WAITING_USER"
-                if run.status is AgentRunStatus.WAITING_USER
-                else "RUNNING"
-            )
+    def _state(self, name, *, run, result_map, review, session_status) -> CapabilityState:
+        """当前父图是执行事实来源，资料记录提供重试预算与尚未采用的候选。"""
+        result = review.get("candidates", {}).get(name) or result_map.get(_RESULT_KEYS[name])
+        if hasattr(result, "model_dump"):
+            result = result.model_dump(mode="json")
+        active = run is not None and run.status in {
+            AgentRunStatus.PENDING,
+            AgentRunStatus.RUNNING,
+            AgentRunStatus.WAITING_EXTERNAL,
+            AgentRunStatus.WAITING_USER,
+        }
+        retrying = name in review.get("retrying_capabilities", [])
+        technical = "RUNNING" if active else "NOT_STARTED"
+        business, last_error, remote_id = "PENDING", None, None
         if isinstance(result, dict):
-            execution = str(result.get("execution_status") or "")
-            if execution:
-                technical = execution
-            last_error = (
-                result.get("failure_reason") or result.get("error_message") or last_error
+            technical = result.get("execution_status") or technical
+            business = (
+                "SUCCESS" if result.get("publishable") else result.get("business_status", "FAILED")
             )
-            if result.get("publishable") is True:
-                business = "SUCCESS"
-            elif execution in {"FAILED", "WAITING_EXTERNAL", "WAITING_USER"}:
-                business = "FAILED" if execution == "FAILED" else "PENDING"
-
-        status_artifact = self._read(task_id, f"{name}/status.json")
-        normalized = self._read(task_id, _NORMALIZED_PATHS[name])
-        if isinstance(status_artifact, dict):
-            technical = str(status_artifact.get("status") or technical)
-            remote_id = status_artifact.get("remote_id") or remote_id
-            last_error = status_artifact.get("error_message") or last_error
+            last_error = result.get("failure_reason") or result.get("error_message")
+            remote_id = result.get("peer_task_id")
+        if retrying:
+            technical, business = "RUNNING", "PENDING"
+        attempts = review.get("capability_retries", {}).get(
+            name, result_map.get("capability_retries", {}).get(name, 0)
+        )
+        actions: list[CapabilityAction] = ["view"] if result is not None else []
+        at_review = (
+            review.get("collection_complete")
+            or result_map.get("session_status") == "REVIEW_REQUIRED"
+        )
         if (
-            technical == "COMPLETED"
-            and normalized is None
-            and not (isinstance(result, dict) and result.get("publishable") is True)
+            at_review
+            and session_status not in {AgentSessionStatus.COMPLETED, AgentSessionStatus.CANCELLED}
+            and not active
+            and not review.get("retrying_capabilities")
+            and isinstance(result, dict)
+            and not result.get("publishable")
+            and attempts < 1
         ):
-            business = "INVALID"
-            detail = "远端执行完成，但没有可用的规范化结果"
-            last_error = last_error or detail
-        elif normalized is not None:
-            business = "SUCCESS"
-
-        remaining = ledger.remaining_attempts if ledger else 3
-        actions: list[CapabilityAction] = []
-        if name in {"title", "attributes"} and technical == "FAILED" and remaining > 0:
             actions.append("resume")
-        if technical in {"WAITING_USER", "WAITING_EXTERNAL"}:
-            actions.append("resume")
-        if normalized is not None or status_artifact is not None:
-            actions.append("view")
         return CapabilityState(
             name=name,
             label=_LABELS[name],
             technical_status=technical,
             business_status=business,
-            remote_id=str(remote_id) if remote_id is not None else None,
-            attempts_used=ledger.attempts_used if ledger else 0,
-            max_attempts=ledger.max_attempts if ledger else 3,
-            remaining_attempts=remaining,
-            last_error=str(last_error) if last_error else None,
-            detail=detail,
+            remote_id=remote_id,
+            attempts_used=attempts,
+            max_attempts=1,
+            remaining_attempts=max(0, 1 - attempts),
+            last_error=last_error,
             available_actions=actions,
         )
 

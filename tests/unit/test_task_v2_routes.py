@@ -7,12 +7,10 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 from auto_listing.domain.errors import AssetValidationError, DraftNotFoundError
-from auto_listing.domain.ai_workflows import RemoteRunResult, RemoteRunStatus
 from auto_listing.domain.draft import ProductDraft
 from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.domain.payload import PayloadValidationIssue, PublishPayload
 from auto_listing.services.task_cleanup_service import TaskCleanupService
-from auto_listing.services.workflow_execution_budget import WorkflowExecutionBudget
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.draft_store import DraftStore
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
@@ -104,35 +102,42 @@ def test_task_detail_uses_code_capability_results_for_workflow_status(tmp_path: 
     task_repo = SQLiteTaskRepository(tmp_path / "tasks.db")
     task_repo.create("TASK-CODE-STATUS", auto_publish=False)
     session_repo = SQLiteAgentSessionRepository(tmp_path / "sessions.db")
-    session_repo.save(AgentSession(
-        session_id="SESSION-CODE-STATUS",
-        status=AgentSessionStatus.WAITING_FOR_USER,
-        active_task_id="TASK-CODE-STATUS",
-        product_context=ProductContext(product_name="商品"),
-    ))
-    session_repo.save_agent_run(AgentRun(
-        run_id="RUN-CODE-STATUS",
-        session_id="SESSION-CODE-STATUS",
-        status=AgentRunStatus.WAITING_USER,
-        started_at=datetime.now(UTC),
-        result={
-            "title_result": {"execution_status": "COMPLETED", "publishable": True},
-            "attribute_result": {"execution_status": "COMPLETED", "publishable": True},
-        },
-    ))
+    session_repo.save(
+        AgentSession(
+            session_id="SESSION-CODE-STATUS",
+            status=AgentSessionStatus.WAITING_FOR_USER,
+            active_task_id="TASK-CODE-STATUS",
+            product_context=ProductContext(product_name="商品"),
+        )
+    )
+    session_repo.save_agent_run(
+        AgentRun(
+            run_id="RUN-CODE-STATUS",
+            session_id="SESSION-CODE-STATUS",
+            status=AgentRunStatus.WAITING_USER,
+            started_at=datetime.now(UTC),
+            result={
+                "title_result": {"execution_status": "COMPLETED", "publishable": True},
+                "attribute_result": {"execution_status": "COMPLETED", "publishable": True},
+            },
+        )
+    )
 
     class Scheduler:
         """说明 Scheduler 的职责。"""
+
         def __init__(self, repository):
             """说明 __init__ 的职责。"""
             self.session_repo = repository
 
-    client = TestClient(create_app(
-        task_repository=task_repo,
-        agent_session_repository=session_repo,
-        agent_run_scheduler=Scheduler(session_repo),
-        settings=SimpleNamespace(resolved_output_dir=tmp_path / "output"),
-    ))
+    client = TestClient(
+        create_app(
+            task_repository=task_repo,
+            agent_session_repository=session_repo,
+            agent_run_scheduler=Scheduler(session_repo),
+            settings=SimpleNamespace(resolved_output_dir=tmp_path / "output"),
+        )
+    )
 
     response = client.get("/api/v2/tasks/TASK-CODE-STATUS")
 
@@ -292,17 +297,23 @@ def test_v2_partial_draft_route_saves_manual_title_and_attributes(tmp_path: Path
             DraftCategory(category_id=1, name="类目", scene="popular", schema_hash="a" * 64),
             attributes={
                 "p-1": DraftAttribute(
-                    name="p-1", property_id=1, label="材质", ui_type="input",
-                    field_type="string", required=True,
+                    name="p-1",
+                    property_id=1,
+                    label="材质",
+                    ui_type="input",
+                    field_type="string",
+                    required=True,
                 )
             },
             confirmed=False,
         )
     )
-    client = TestClient(create_app(
-        task_repository=repository,
-        settings=SimpleNamespace(resolved_output_dir=tmp_path),
-    ))
+    client = TestClient(
+        create_app(
+            task_repository=repository,
+            settings=SimpleNamespace(resolved_output_dir=tmp_path),
+        )
+    )
 
     response = client.patch(
         "/api/v2/tasks/TASK-EDIT/draft",
@@ -340,20 +351,25 @@ def test_v2_lists_server_tasks_with_filters_pagination_and_workflow_budget(
         expected_revision=first.revision,
     )
     output_dir = tmp_path / "output"
-    budget = WorkflowExecutionBudget(ArtifactStore(output_dir))
-    budget.reserve("TASK-A", "title")
-    budget.mark_result(
-        "TASK-A",
-        "title",
-        RemoteRunResult(
-            remote_id="title-1",
-            status=RemoteRunStatus.RUNNING,
-            raw_response={},
-        ),
+    from auto_listing.domain.agent_session import AgentSession
+    from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
+    from auto_listing.storage.sqlite_agent_session_repository import SQLiteAgentSessionRepository
+    from datetime import UTC, datetime
+
+    sessions = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
+    sessions.save(AgentSession(session_id="list", active_task_id="TASK-A"))
+    sessions.save_agent_run(
+        AgentRun(
+            run_id="run-list",
+            session_id="list",
+            status=AgentRunStatus.RUNNING,
+            started_at=datetime.now(UTC),
+        )
     )
     client = TestClient(
         create_app(
             task_repository=repository,
+            agent_session_repository=sessions,
             settings=SimpleNamespace(resolved_output_dir=output_dir),
         )
     )
@@ -371,13 +387,13 @@ def test_v2_lists_server_tasks_with_filters_pagination_and_workflow_budget(
     assert body["items"][0]["task_id"] == "TASK-A"
     assert body["items"][0]["workflows"]["title"] == {
         "status": "RUNNING",
-        "remote_id": "title-1",
-        "attempts_used": 1,
-        "remaining_attempts": 2,
-        "max_attempts": 3,
+        "remote_id": None,
+        "attempts_used": 0,
+        "remaining_attempts": 1,
+        "max_attempts": 1,
         "last_error": None,
     }
-    assert body["items"][0]["workflows"]["attributes"]["status"] == "NOT_STARTED"
+    assert body["items"][0]["workflows"]["attributes"]["status"] == "RUNNING"
     assert body["items"][0]["workflows"]["attributes"]["attempts_used"] == 0
 
 
@@ -386,21 +402,34 @@ def test_v2_task_detail_contains_same_three_workflow_summaries(tmp_path: Path) -
     repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
     repository.create("TASK-A")
     output_dir = tmp_path / "output"
-    budget = WorkflowExecutionBudget(ArtifactStore(output_dir))
-    budget.reserve("TASK-A", "attributes")
-    budget.mark_result(
-        "TASK-A",
-        "attributes",
-        RemoteRunResult(
-            remote_id="attr-1",
-            status=RemoteRunStatus.FAILED,
-            raw_response={},
-            error_message="属性节点失败",
-        ),
+    from auto_listing.domain.agent_session import AgentSession
+    from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
+    from auto_listing.storage.sqlite_agent_session_repository import SQLiteAgentSessionRepository
+    from datetime import UTC, datetime
+
+    sessions = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
+    sessions.save(AgentSession(session_id="detail", active_task_id="TASK-A"))
+    sessions.save_agent_run(
+        AgentRun(
+            run_id="run-detail",
+            session_id="detail",
+            status=AgentRunStatus.COMPLETED,
+            started_at=datetime.now(UTC),
+            result={
+                "session_status": "REVIEW_REQUIRED",
+                "attribute_result": {
+                    "execution_status": "FAILED",
+                    "publishable": False,
+                    "failure_reason": "属性节点失败",
+                },
+                "capability_retries": {"attributes": 1},
+            },
+        )
     )
     client = TestClient(
         create_app(
             task_repository=repository,
+            agent_session_repository=sessions,
             settings=SimpleNamespace(resolved_output_dir=output_dir),
         )
     )
@@ -410,7 +439,7 @@ def test_v2_task_detail_contains_same_three_workflow_summaries(tmp_path: Path) -
     assert response.status_code == 200
     summary = response.json()["workflows"]["attributes"]
     assert summary["status"] == "FAILED"
-    assert summary["remaining_attempts"] == 2
+    assert summary["remaining_attempts"] == 0
     assert summary["last_error"] == "属性节点失败"
 
 
@@ -811,9 +840,7 @@ def test_halted_task_allows_unlimited_manual_prepare_attempts(tmp_path: Path) ->
     repository = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
     task = repository.create("TASK-HALTED")
     repository.save(
-        task.model_copy(
-            update={"automation_failure_count": 3, "automation_halted": True}
-        ),
+        task.model_copy(update={"automation_failure_count": 3, "automation_halted": True}),
         expected_revision=task.revision,
     )
     workflow = CountingInvalidAssetWorkflow()
@@ -822,10 +849,7 @@ def test_halted_task_allows_unlimited_manual_prepare_attempts(tmp_path: Path) ->
         raise_server_exceptions=False,
     )
 
-    responses = [
-        client.post("/api/v2/tasks/TASK-HALTED/prepare-payload")
-        for _ in range(4)
-    ]
+    responses = [client.post("/api/v2/tasks/TASK-HALTED/prepare-payload") for _ in range(4)]
 
     assert [response.status_code for response in responses] == [422] * 4
     assert workflow.calls == ["TASK-HALTED"] * 4

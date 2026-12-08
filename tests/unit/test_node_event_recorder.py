@@ -32,24 +32,26 @@ async def test_nested_node_failure_is_persisted_and_retry_keeps_history(tmp_path
         return {"value": "ok"}
 
     child = StateGraph(State)
-    child.add_node("collect_image_search", lambda state: {"value": "collected"})
-    child.add_node("plan_keywords", plan)
+    child.add_node(
+        "collect_image_search",
+        lambda state: {"value": "collected"},
+        metadata={"listing_scope": "title"},
+    )
+    child.add_node("plan_keywords", plan, metadata={"listing_scope": "title"})
     child.add_edge(START, "collect_image_search")
     child.add_edge("collect_image_search", "plan_keywords")
     child.add_edge("plan_keywords", END)
 
-    async def title(state):
-        async with create_checkpointed_graph(child, "title", checkpoint_config=checkpoint) as (app, config):
-            snapshot = await app.aget_state(config)
-            return await app.ainvoke(None if snapshot.values else state, config)
-
     parent = StateGraph(State)
-    parent.add_node("execute_title", title)
+    parent.add_node("execute_title", child.compile(checkpointer=True))
     parent.add_edge(START, "execute_title")
     parent.add_edge("execute_title", END)
 
     async def execute(_input):
-        async with create_checkpointed_graph(parent, "main", checkpoint_config=checkpoint) as (app, config):
+        async with create_checkpointed_graph(parent, "main", checkpoint_config=checkpoint) as (
+            app,
+            config,
+        ):
             snapshot = await app.aget_state(config)
             return await app.ainvoke(None if snapshot.values else {"value": "start"}, config)
 
@@ -59,7 +61,8 @@ async def test_nested_node_failure_is_persisted_and_retry_keeps_history(tmp_path
     events = repo.list_events("node-test")
     failures = [event for event in events if event.event_type == "NODE_FAILED"]
     assert {(event.payload["capability"], event.payload["node"]) for event in failures} == {
-        ("title", "plan_keywords"), ("main", "execute_title"),
+        ("title", "plan_keywords"),
+        ("main", "execute_title"),
     }
     assert all(event.payload["run_id"] == run_id for event in failures)
     assert all(event.payload["message"] == "关键词服务超时" for event in failures)
@@ -71,9 +74,15 @@ async def test_nested_node_failure_is_persisted_and_retry_keeps_history(tmp_path
     recovered_id = await scheduler.schedule_run("node-test")
     await scheduler.wait_for_run(recovered_id, timeout=5)
     replay = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3").list_events("node-test")
-    assert len([event for event in replay if event.payload.get("node") == "collect_image_search"]) == 2
-    assert any(event.event_type == "NODE_COMPLETED" and event.payload.get("node") == "plan_keywords"
-               and event.payload["run_id"] == recovered_id for event in replay)
+    assert (
+        len([event for event in replay if event.payload.get("node") == "collect_image_search"]) == 2
+    )
+    assert any(
+        event.event_type == "NODE_COMPLETED"
+        and event.payload.get("node") == "plan_keywords"
+        and event.payload["run_id"] == recovered_id
+        for event in replay
+    )
     assert not any("value" in event.payload for event in replay)
 
 
@@ -87,12 +96,14 @@ async def test_graph_interrupt_records_waiting_node(tmp_path):
         interrupt({"type": "WAITING_FOR_HUMAN", "message": "请完成同行登录"})
         return state
 
-    graph.add_node("poll_peer_data", wait)
+    graph.add_node("poll_peer_data", wait, metadata={"listing_scope": "attributes"})
     graph.add_edge(START, "poll_peer_data")
     graph.add_edge("poll_peer_data", END)
 
     async def execute(_input):
-        async with create_checkpointed_graph(graph, "waiting", checkpoint_config=CheckpointConfig(tmp_path / "cp.db")) as (app, config):
+        async with create_checkpointed_graph(
+            graph, "waiting", checkpoint_config=CheckpointConfig(tmp_path / "cp.db")
+        ) as (app, config):
             await app.ainvoke({"value": "start"}, config)
         return {"session_status": "WAITING_FOR_USER"}
 
@@ -115,13 +126,21 @@ def test_event_api_cursor_replays_later_events_without_crossing_sessions(tmp_pat
     repo.append_event("second", "NODE_RUNNING")
     second = repo.append_event("first", "NODE_FAILED")
     third = repo.append_event("first", "NODE_RUNNING")
-    app = create_app(agent_session_repository=repo,
-                     task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"))
+    app = create_app(
+        agent_session_repository=repo,
+        task_repository=SQLiteTaskRepository(tmp_path / "tasks.sqlite3"),
+    )
     with TestClient(app) as client:
         page = client.get("/api/v2/agent/sessions/first/events?limit=1").json()
         assert [event["event_id"] for event in page] == [first.event_id]
-        page = client.get(f"/api/v2/agent/sessions/first/events?limit=1&after_event_id={first.event_id}").json()
+        page = client.get(
+            f"/api/v2/agent/sessions/first/events?limit=1&after_event_id={first.event_id}"
+        ).json()
         assert [event["event_id"] for event in page] == [second.event_id]
-        page = client.get(f"/api/v2/agent/sessions/first/events?after_event_id={second.event_id}").json()
+        page = client.get(
+            f"/api/v2/agent/sessions/first/events?after_event_id={second.event_id}"
+        ).json()
         assert [event["event_id"] for event in page] == [third.event_id]
-        assert client.get("/api/v2/agent/sessions/first/events?after_event_id=-1").status_code == 422
+        assert (
+            client.get("/api/v2/agent/sessions/first/events?after_event_id=-1").status_code == 422
+        )

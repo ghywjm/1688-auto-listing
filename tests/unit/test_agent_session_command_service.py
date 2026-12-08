@@ -60,7 +60,6 @@ class Scheduler:
         """保存仓储和两类调度调用。"""
         self.repository = repository
         self.schedule_calls = []
-        self.resume_calls = []
 
     async def schedule_run(self, session_id, input_data):
         """创建固定待运行记录并返回 Run ID。"""
@@ -74,11 +73,6 @@ class Scheduler:
         )
         self.repository.save_agent_run(run)
         return run.run_id
-
-    async def schedule_resume_run(self, session_id, input_data):
-        """记录恢复参数并返回固定 Run ID。"""
-        self.resume_calls.append((session_id, input_data))
-        return "RUN-RESUME"
 
 
 class StopService:
@@ -147,9 +141,9 @@ async def test_confirm_create_is_idempotent(tmp_path: Path) -> None:
     assert commit.prepare_calls == 1
     assert commit.commit_calls == 1
     assert len(scheduler.schedule_calls) == 1
-    assert repository.load_assistant_action(
-        "ACTION-CREATE"
-    ).status is AssistantActionStatus.EXECUTED
+    assert (
+        repository.load_assistant_action("ACTION-CREATE").status is AssistantActionStatus.EXECUTED
+    )
 
 
 @pytest.mark.asyncio
@@ -178,89 +172,72 @@ async def test_confirm_rejects_session_revision_drift(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_resume_capability_preserves_peer_task_id(tmp_path: Path) -> None:
-    """验证恢复能力时保留同行外部任务 ID。"""
-    service, repository, _, scheduler, _ = _command_service(tmp_path)
-    repository.save(
-        AgentSession(session_id="SESSION-RESUME", active_task_id="TASK-RESUME")
-    )
-    repository.save_agent_run(
-        AgentRun(
-            run_id="RUN-WAITING",
-            session_id="SESSION-RESUME",
-            status=AgentRunStatus.WAITING_EXTERNAL,
-            started_at=datetime.now(UTC),
+async def test_retry_schedules_only_parent_command_without_peer_id_or_sibling_results(tmp_path):
+    """重试命令只选择目标能力，原任务 ID 和兄弟成果由父子图断点持有。"""
+    from unittest.mock import Mock
+
+    service, repo, _, scheduler, _ = _command_service(tmp_path)
+    repo.save(AgentSession(session_id="retry", active_task_id="TASK"))
+    service.available_actions_provider = lambda *_: {"resume"}
+    service.listing_review_service = Mock()
+    result = await service.resume_capability("retry", "attributes")
+    assert result.run_id == "RUN-1"
+    assert scheduler.schedule_calls == [
+        (
+            "retry",
+            {
+                "session_id": "retry",
+                "user_instruction": "",
+                "resume_capability": "attributes",
+            },
         )
-    )
-
-    result = await service.resume_capability(
-        "SESSION-RESUME",
-        "attributes",
-        peer_task_id="PEER-123",
-    )
-
-    assert result.run_id == "RUN-RESUME"
-    assert scheduler.resume_calls[0][1]["peer_task_id"] == "PEER-123"
-    assert scheduler.resume_calls[0][1]["resume_capability"] == "attributes"
+    ]
+    service.listing_review_service.begin_retry.assert_called_once_with("TASK", "attributes")
 
 
 @pytest.mark.asyncio
-async def test_resume_capability_carries_successful_sibling_result_from_history(
-    tmp_path: Path,
-) -> None:
-    """恢复单能力时应保留同一 Session 已成功的兄弟能力结果。"""
-    service, repository, _, scheduler, _ = _command_service(tmp_path)
-    repository.save(
-        AgentSession(session_id="SESSION-SIBLING", active_task_id="TASK-SIBLING")
-    )
-    repository.save_agent_run(
-        AgentRun(
-            run_id="RUN-INITIAL",
-            session_id="SESSION-SIBLING",
-            status=AgentRunStatus.CANCELLED,
-            started_at=datetime.now(UTC) - timedelta(minutes=1),
-            result={
-                "attribute_result": {
-                    "execution_status": "COMPLETED",
-                    "business_status": "SUCCESS",
-                    "publishable": True,
-                    "selected_attributes": {"p-364": 29572},
-                    "all_candidates": [],
-                    "valid_count": 1,
-                    "final_schema_stable": True,
-                }
+async def test_schedule_failure_releases_retry_flag_and_budget(tmp_path):
+    """没有启动执行的调度失败不能永久占用重试标记与人工次数。"""
+    from unittest.mock import Mock, AsyncMock
+
+    service, repo, _, scheduler, _ = _command_service(tmp_path)
+    repo.save(AgentSession(session_id="retry", active_task_id="TASK"))
+    service.available_actions_provider = lambda *_: {"resume"}
+    service.listing_review_service = Mock()
+    scheduler.schedule_run = AsyncMock(side_effect=RuntimeError("调度未配置"))
+    with pytest.raises(RuntimeError):
+        await service.resume_capability("retry", "title")
+    assert service.listing_review_service.finish_retry.call_args.kwargs == {"started": False}
+
+
+@pytest.mark.asyncio
+async def test_confirm_review_queues_version_without_direct_publish(tmp_path):
+    """确认商品资料只投递版本命令，正式发布由父图负责。"""
+    from unittest.mock import Mock
+
+    service, repo, _, scheduler, _ = _command_service(tmp_path)
+    repo.save(AgentSession(session_id="confirm", active_task_id="TASK"))
+    service.listing_review_service = Mock()
+    result = await service.confirm_review("confirm", 8)
+    assert result.run_id == "RUN-1"
+    service.listing_review_service.confirm.assert_called_once_with("TASK", 8)
+    assert scheduler.schedule_calls == [
+        (
+            "confirm",
+            {
+                "session_id": "confirm",
+                "user_instruction": "",
+                "confirm_revision": 8,
             },
         )
-    )
-    repository.save_agent_run(
-        AgentRun(
-            run_id="RUN-LATEST",
-            session_id="SESSION-SIBLING",
-            status=AgentRunStatus.WAITING_EXTERNAL,
-            started_at=datetime.now(UTC),
-            result={
-                "title_result": {
-                    "execution_status": "FAILED",
-                    "business_status": "FAILED",
-                    "publishable": False,
-                }
-            },
-        )
-    )
-
-    await service.resume_capability("SESSION-SIBLING", "title")
-
-    resume_input = scheduler.resume_calls[0][1]
-    assert resume_input["resume_capability"] == "title"
-    assert resume_input["recovered_attribute_result"]["publishable"] is True
+    ]
+    service.listing_review_service.publish_workflow.publish_reviewed.assert_not_called()
 
 
 def test_stop_task_uses_expected_task_revision(tmp_path: Path) -> None:
     """验证停止任务使用动作中记录的任务 revision。"""
     service, repository, _, _, stop = _command_service(tmp_path)
-    repository.save(
-        AgentSession(session_id="SESSION-STOP", active_task_id="TASK-STOP")
-    )
+    repository.save(AgentSession(session_id="SESSION-STOP", active_task_id="TASK-STOP"))
 
     result = service.stop_task("SESSION-STOP", expected_task_revision=7)
 

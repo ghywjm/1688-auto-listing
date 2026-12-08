@@ -37,18 +37,20 @@ def semantic_check(index, status="pass"):
 
 def test_keyword_plan_normalizer_preserves_priority_and_context():
     """验证 test_keyword_plan_normalizer_preserves_priority_and_context 对应的业务约束。"""
-    normalized = KeywordPlanNormalizer().normalize({
-        "keyword_groups": {
-            "core_keywords": [{"term_text": "面罩针织帽", "priority": "P0"}],
-            "attribute_words": [{"term_text": "加绒", "priority": "P3"}],
-            "context_words": {
-                "audience": [{"term_text": "女士", "priority": "P2"}],
-                "season": [{"term_text": "冬季", "priority": "P2"}],
-                "scenario": [{"term_text": "骑行", "priority": "P2"}],
+    normalized = KeywordPlanNormalizer().normalize(
+        {
+            "keyword_groups": {
+                "core_keywords": [{"term_text": "面罩针织帽", "priority": "P0"}],
+                "attribute_words": [{"term_text": "加绒", "priority": "P3"}],
+                "context_words": {
+                    "audience": [{"term_text": "女士", "priority": "P2"}],
+                    "season": [{"term_text": "冬季", "priority": "P2"}],
+                    "scenario": [{"term_text": "骑行", "priority": "P2"}],
+                },
             },
-        },
-        "blocked_terms": ["防晒帽"],
-    })
+            "blocked_terms": ["防晒帽"],
+        }
+    )
 
     all_keywords = normalized.usable_keywords + normalized.reference_keywords
     by_text = {item.term_text: item for item in all_keywords}
@@ -96,9 +98,7 @@ def test_semantic_review_node_persists_model_result(monkeypatch):
     state = {
         "product_info": "商品名称: 面罩针织帽",
         "title_candidates": [candidate],
-        "validation_results": [
-            validate_title_hard_rules(candidate.title, "面罩针织帽")
-        ],
+        "validation_results": [validate_title_hard_rules(candidate.title, "面罩针织帽")],
     }
 
     result = graph.semantic_review_node(state)
@@ -119,9 +119,7 @@ def test_identify_issues_locks_only_hard_and_semantic_passes():
             validate_title_hard_rules(accepted.title, "面罩针织帽"),
             validate_title_hard_rules(rejected.title, "面罩针织帽"),
         ],
-        "semantic_review_result": {
-            "candidate_checks": [semantic_check(1).model_dump(mode="json")]
-        },
+        "semantic_review_result": {"candidate_checks": [semantic_check(1).model_dump(mode="json")]},
         "locked_valid_candidates": [],
     }
 
@@ -140,12 +138,8 @@ def test_identify_issues_preserves_semantic_score_on_locked_candidate():
         "product_name": "面罩针织帽",
         "current_target_count": 1,
         "title_candidates": [accepted],
-        "validation_results": [
-            validate_title_hard_rules(accepted.title, "面罩针织帽")
-        ],
-        "semantic_review_result": {
-            "candidate_checks": [semantic_check(1).model_dump(mode="json")]
-        },
+        "validation_results": [validate_title_hard_rules(accepted.title, "面罩针织帽")],
+        "semantic_review_result": {"candidate_checks": [semantic_check(1).model_dump(mode="json")]},
         "locked_valid_candidates": [],
     }
 
@@ -156,16 +150,23 @@ def test_identify_issues_preserves_semantic_score_on_locked_candidate():
 
 def test_prepare_retry_enters_single_title_fallback_on_last_round():
     """验证 test_prepare_retry_enters_single_title_fallback_on_last_round 对应的业务约束。"""
-    result = graph.repair_slots_node({
-        "iteration": 2,
-        "max_iterations": 4,
-        "current_target_count": 5,
-        "failed_candidate_slots": [
-            {"candidate_index": index, "previous_title": "", "failure_codes": [], "failure_reasons": []}
-            for index in range(1, 6)
-        ],
-        "locked_valid_candidates": [],
-    })
+    result = graph.repair_slots_node(
+        {
+            "iteration": 2,
+            "max_iterations": 4,
+            "current_target_count": 5,
+            "failed_candidate_slots": [
+                {
+                    "candidate_index": index,
+                    "previous_title": "",
+                    "failure_codes": [],
+                    "failure_reasons": [],
+                }
+                for index in range(1, 6)
+            ],
+            "locked_valid_candidates": [],
+        }
+    )
 
     assert result["iteration"] == 3
     assert result["fallback_mode"] is True
@@ -177,13 +178,15 @@ def test_finalize_publishes_only_locked_valid_candidates(monkeypatch):
     """验证 test_finalize_publishes_only_locked_valid_candidates 对应的业务约束。"""
     monkeypatch.setattr(graph.TitleResultStore, "save_result", lambda *args, **kwargs: "ref")
     approved = exact_title()
-    result = graph.finalize_node({
-        "session_id": "loop-test",
-        "error": None,
-        "iteration": 3,
-        "seen_titles": ["面罩针织帽太短", approved],
-        "locked_valid_candidates": [{"candidate_index": 1, "title": approved}],
-    })["result"]
+    result = graph.finalize_node(
+        {
+            "session_id": "loop-test",
+            "error": None,
+            "iteration": 3,
+            "seen_titles": ["面罩针织帽太短", approved],
+            "locked_valid_candidates": [{"candidate_index": 1, "title": approved}],
+        }
+    )["title_result"]
 
     assert result.publishable is True
     assert result.selected_title == approved
@@ -197,16 +200,18 @@ def test_finalize_selects_highest_semantic_score(monkeypatch):
     first = exact_title("保")
     highest = exact_title("暖")
 
-    result = graph.finalize_node({
-        "session_id": "loop-test",
-        "error": None,
-        "iteration": 1,
-        "seen_titles": [first, highest],
-        "locked_valid_candidates": [
-            {"candidate_index": 1, "title": first, "semantic_score": 85},
-            {"candidate_index": 2, "title": highest, "semantic_score": 90},
-        ],
-    })["result"]
+    result = graph.finalize_node(
+        {
+            "session_id": "loop-test",
+            "error": None,
+            "iteration": 1,
+            "seen_titles": [first, highest],
+            "locked_valid_candidates": [
+                {"candidate_index": 1, "title": first, "semantic_score": 85},
+                {"candidate_index": 2, "title": highest, "semantic_score": 90},
+            ],
+        }
+    )["title_result"]
 
     assert result.selected_title == highest
 
@@ -218,25 +223,29 @@ def test_finalize_keeps_candidate_order_when_scores_tie_or_are_missing(monkeypat
     second = exact_title("暖")
     historical = exact_title("防")
 
-    tied_result = graph.finalize_node({
-        "session_id": "loop-test",
-        "error": None,
-        "iteration": 1,
-        "seen_titles": [second, first],
-        "locked_valid_candidates": [
-            {"candidate_index": 2, "title": second, "semantic_score": 90},
-            {"candidate_index": 1, "title": first, "semantic_score": 90},
-        ],
-    })["result"]
-    historical_result = graph.finalize_node({
-        "session_id": "loop-test",
-        "error": None,
-        "iteration": 1,
-        "seen_titles": [historical],
-        "locked_valid_candidates": [
-            {"candidate_index": 1, "title": historical},
-        ],
-    })["result"]
+    tied_result = graph.finalize_node(
+        {
+            "session_id": "loop-test",
+            "error": None,
+            "iteration": 1,
+            "seen_titles": [second, first],
+            "locked_valid_candidates": [
+                {"candidate_index": 2, "title": second, "semantic_score": 90},
+                {"candidate_index": 1, "title": first, "semantic_score": 90},
+            ],
+        }
+    )["title_result"]
+    historical_result = graph.finalize_node(
+        {
+            "session_id": "loop-test",
+            "error": None,
+            "iteration": 1,
+            "seen_titles": [historical],
+            "locked_valid_candidates": [
+                {"candidate_index": 1, "title": historical},
+            ],
+        }
+    )["title_result"]
 
     assert tied_result.selected_title == first
     assert historical_result.selected_title == historical
@@ -245,20 +254,22 @@ def test_finalize_keeps_candidate_order_when_scores_tie_or_are_missing(monkeypat
 def test_finalize_rejects_unreviewed_candidates(monkeypatch):
     """验证 test_finalize_rejects_unreviewed_candidates 对应的业务约束。"""
     monkeypatch.setattr(graph.TitleResultStore, "save_result", lambda *args, **kwargs: "ref")
-    result = graph.finalize_node({
-        "session_id": "loop-test",
-        "error": None,
-        "iteration": 3,
-        "seen_titles": [exact_title()],
-        "locked_valid_candidates": [],
-    })["result"]
+    result = graph.finalize_node(
+        {
+            "session_id": "loop-test",
+            "error": None,
+            "iteration": 3,
+            "seen_titles": [exact_title()],
+            "locked_valid_candidates": [],
+        }
+    )["title_result"]
 
     assert result.publishable is False
     assert result.selected_title is None
     assert result.valid_count == 0
 
 
-def test_graph_runs_three_repairs_then_single_title_fallback(monkeypatch):
+async def test_graph_runs_three_repairs_then_single_title_fallback(monkeypatch):
     """验证 test_graph_runs_three_repairs_then_single_title_fallback 对应的业务约束。"""
     early_nodes = [
         "collect_image_search_node",
@@ -291,19 +302,23 @@ def test_graph_runs_three_repairs_then_single_title_fallback(monkeypatch):
 
     def generate(self, **kwargs):
         """执行 generate 对应的处理逻辑。"""
-        calls.append({
-            "iteration": kwargs["iteration"],
-            "target_count": kwargs["target_count"],
-            "retry_feedback": kwargs["retry_feedback_json"],
-            "failed_slots": kwargs["failed_candidate_slots_json"],
-        })
+        calls.append(
+            {
+                "iteration": kwargs["iteration"],
+                "target_count": kwargs["target_count"],
+                "retry_feedback": kwargs["retry_feedback_json"],
+                "failed_slots": kwargs["failed_candidate_slots_json"],
+            }
+        )
         if kwargs["target_count"] == 1:
-            candidates = [GeneratedTitleCandidate(
-                candidate_index=1,
-                title=exact_title(),
-                title_direction="降级",
-                used_template_name="测试模板",
-            )]
+            candidates = [
+                GeneratedTitleCandidate(
+                    candidate_index=1,
+                    title=exact_title(),
+                    title_direction="降级",
+                    used_template_name="测试模板",
+                )
+            ]
         else:
             candidates = [
                 GeneratedTitleCandidate(
@@ -327,29 +342,36 @@ def test_graph_runs_three_repairs_then_single_title_fallback(monkeypatch):
     )
     monkeypatch.setattr(graph.TitleResultStore, "save_result", lambda *args, **kwargs: "ref")
 
-    app = graph.create_title_capability_graph().compile()
-    final_state = app.invoke({
-        "session_id": "fallback-graph-test",
-        "product_name": "面罩针织帽",
-        "product_info": "商品名称: 面罩针织帽",
-        "normalized_keyword_plan": None,
-        "title_candidates": [],
-        "validation_results": [],
-        "semantic_review_result": None,
-        "identified_issues": [],
-        "locked_valid_candidates": [],
-        "failed_candidate_slots": [],
-        "seen_titles": [],
-        "keyword_usage_ledger": {},
-        "retry_feedback": {},
-        "current_target_count": 5,
-        "fallback_mode": False,
-        "repair_round": 0,
-        "iteration": 0,
-        "max_iterations": 4,
-        "candidates": [],
-        "error": None,
-    })
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    app = graph.create_title_capability_graph().compile(checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "fallback"}}
+    result = await app.ainvoke(
+        {
+            "session_id": "fallback-graph-test",
+            "product_name": "面罩针织帽",
+            "product_info": "商品名称: 面罩针织帽",
+            "normalized_keyword_plan": None,
+            "title_candidates": [],
+            "validation_results": [],
+            "semantic_review_result": None,
+            "identified_issues": [],
+            "locked_valid_candidates": [],
+            "failed_candidate_slots": [],
+            "seen_titles": [],
+            "keyword_usage_ledger": {},
+            "retry_feedback": {},
+            "current_target_count": 5,
+            "fallback_mode": False,
+            "repair_round": 0,
+            "iteration": 0,
+            "max_iterations": 4,
+            "candidates": [],
+            "error": None,
+        },
+        config=config,
+    )
+    final_state = (await app.aget_state(config)).values
 
     assert [call["target_count"] for call in calls] == [5, 5, 5, 1]
     assert calls[-1]["retry_feedback"]["fallback_mode"] is True
@@ -357,6 +379,6 @@ def test_graph_runs_three_repairs_then_single_title_fallback(monkeypatch):
     assert final_state["validation_results"][0].is_valid is True
     assert final_state["semantic_review_result"]["candidate_checks"][0]["overall_status"] == "pass"
     assert final_state["locked_valid_candidates"]
-    assert final_state["result"].publishable is True
-    assert final_state["result"].selected_title == exact_title()
-    assert final_state["result"].iterations == 4
+    assert result["title_result"].publishable is True
+    assert result["title_result"].selected_title == exact_title()
+    assert result["title_result"].iterations == 4

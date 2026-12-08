@@ -85,7 +85,9 @@ def create_app(
         commit_service = application.state.task_commit_service
         scheduler = application.state.agent_run_scheduler
         image_service = application.state.image_generation_service
-        image_worker = asyncio.create_task(image_service.run()) if image_service is not None else None
+        image_worker = (
+            asyncio.create_task(image_service.run()) if image_service is not None else None
+        )
         if commit_service is not None:
             await commit_service.recover_pending_intents()
         if scheduler is not None:
@@ -132,15 +134,13 @@ def create_app(
             artifact_store=ArtifactStore(output_dir) if output_dir is not None else None,
         )
     app.state.capability_state_service = capability_state_service
-    if (
-        agent_session_command_service is None
-        and agent_session_repository is not None
-    ):
+    if agent_session_command_service is None and agent_session_repository is not None:
         agent_session_command_service = AgentSessionCommandService(
             session_repo=agent_session_repository,
             task_commit_service=task_commit_service,
             agent_run_scheduler=agent_run_scheduler,
             task_stop_service=task_stop_service,
+            listing_review_service=listing_review_service,
             available_actions_provider=(
                 capability_state_service.available_actions
                 if capability_state_service is not None

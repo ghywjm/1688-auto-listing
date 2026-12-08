@@ -27,12 +27,15 @@ from auto_listing.domain.agent_session import (
     ListingAction,
     ListingGoal,
     PendingInteraction,
-    PendingInteractionStatus,
-    PendingInteractionType,
     ProductContext,
     PublishPolicy,
 )
-from auto_listing.domain.errors import InvalidStateTransitionError, WorkflowInputError
+from auto_listing.domain.errors import (
+    InvalidStateTransitionError,
+    PublishPreconditionError,
+    RevisionConflictError,
+    WorkflowInputError,
+)
 from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
 from auto_listing.domain.session_asset import SessionAsset
 from auto_listing.domain.image_generation import ImageGenerationInput
@@ -73,6 +76,7 @@ class CreateSessionRequest(BaseModel):
 
 class CreateSessionResponse(BaseModel):
     """说明 CreateSessionResponse 的职责。"""
+
     session_id: str
     status: AgentSessionStatus
     created_at: datetime
@@ -80,12 +84,14 @@ class CreateSessionResponse(BaseModel):
 
 class SendMessageRequest(BaseModel):
     """说明 SendMessageRequest 的职责。"""
+
     content: str = Field(min_length=1)
     role: str = Field(default="user", pattern=r"^(user|assistant|system)$")
 
 
 class SendMessageResponse(BaseModel):
     """说明 SendMessageResponse 的职责。"""
+
     session_id: str
     message_id: str
     status: AgentSessionStatus
@@ -99,6 +105,7 @@ class AssistantTurnRequest(BaseModel):
 
 class GetSessionResponse(BaseModel):
     """说明 GetSessionResponse 的职责。"""
+
     session_id: str
     status: AgentSessionStatus
     revision: int
@@ -128,12 +135,14 @@ class UpdateSessionDraftRequest(BaseModel):
 
 class CommitSessionRequest(BaseModel):
     """说明 CommitSessionRequest 的职责。"""
+
     task_id: str | None = None
     album_name: str | None = None
 
 
 class CommitSessionResponse(BaseModel):
     """说明 CommitSessionResponse 的职责。"""
+
     session_id: str
     task_id: str
     intent_id: str
@@ -168,12 +177,6 @@ class ResolveInteractionRequest(BaseModel):
 
     peer_task_id: str | None = Field(default=None, min_length=1)
     confirmed: bool | None = None
-
-
-class CapabilityActionRequest(BaseModel):
-    """能力级恢复请求；不携带外部任务输入，避免重复提交。"""
-
-    peer_task_id: str | None = Field(default=None, min_length=1)
 
 
 def _dependency(request: Request, name: str):
@@ -462,9 +465,7 @@ def assistant_turn(
     repository = get_session_repository(request)
     _load_session(repository, session_id)
     try:
-        return get_session_assistant_service(request).handle_turn(
-            session_id, value.content
-        )
+        return get_session_assistant_service(request).handle_turn(session_id, value.content)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -496,9 +497,7 @@ async def confirm_assistant_action(
     repository = get_session_repository(request)
     _load_session(repository, session_id)
     _load_session_action(repository, session_id, action_id)
-    return await get_agent_session_command_service(request).confirm_assistant_action(
-        action_id
-    )
+    return await get_agent_session_command_service(request).confirm_assistant_action(action_id)
 
 
 @router.post(
@@ -638,8 +637,6 @@ def list_capabilities(
     return get_capability_state_service(request).get(session_id, run_id=run_id)
 
 
-
-
 @router.post(
     "/sessions/{session_id}/capabilities/{capability}/resume",
     response_model=CapabilityActionResponse,
@@ -648,7 +645,6 @@ def list_capabilities(
 async def resume_capability(
     session_id: str,
     capability: CapabilityName,
-    body: CapabilityActionRequest,
     request: Request,
 ) -> CapabilityActionResponse:
     """从同一主 Agent checkpoint 恢复能力汇合，不重建 Session 或素材。"""
@@ -656,9 +652,13 @@ async def resume_capability(
         result = await get_agent_session_command_service(request).resume_capability(
             session_id,
             capability,
-            peer_task_id=body.peer_task_id,
         )
-    except (AgentRunAlreadyActiveError, AgentSessionCommandError) as exc:
+    except (
+        AgentRunAlreadyActiveError,
+        AgentSessionCommandError,
+        PublishPreconditionError,
+        RevisionConflictError,
+    ) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return CapabilityActionResponse(
         capability=capability,
@@ -669,69 +669,33 @@ async def resume_capability(
     )
 
 
-
-
-@router.post("/sessions/{session_id}/interactions/{interaction_id}/resolve",
-             response_model=StartAgentRunResponse,
-             status_code=status.HTTP_202_ACCEPTED)
-async def resolve_human_action(session_id: str, interaction_id: str,
-                               body: ResolveInteractionRequest, request: Request) -> StartAgentRunResponse:
+@router.post(
+    "/sessions/{session_id}/interactions/{interaction_id}/resolve",
+    response_model=StartAgentRunResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def resolve_human_action(
+    session_id: str, interaction_id: str, body: ResolveInteractionRequest, request: Request
+) -> StartAgentRunResponse:
     """解析待处理交互，并从同一主图 checkpoint 继续。"""
     repository = get_session_repository(request)
     session = _load_session(repository, session_id)
-    interaction = next((item for item in repository.get_pending_interactions(session_id)
-                        if item.interaction_id == interaction_id), None)
+    interaction = next(
+        (
+            item
+            for item in repository.get_pending_interactions(session_id)
+            if item.interaction_id == interaction_id
+        ),
+        None,
+    )
     if interaction is None:
         raise HTTPException(status_code=404, detail="待处理交互不存在")
     if not session.active_task_id:
         raise HTTPException(status_code=409, detail="Session 尚未 commit 为 ListingTask")
-    scheduler = get_agent_run_scheduler(request)
-    if interaction.type is PendingInteractionType.HUMAN_ACTION:
-        expected_peer_id = next(
-            (
-                item.get("peer_task_id")
-                for item in interaction.options
-                if isinstance(item, dict) and item.get("peer_task_id")
-            ),
-            None,
-        )
-        if body.peer_task_id != expected_peer_id:
-            raise HTTPException(status_code=409, detail="同行任务 ID 不匹配")
-        input_data = {
-            "session_id": session_id,
-            "user_instruction": "",
-            "resume_human": True,
-            "peer_task_id": body.peer_task_id,
-        }
-        answer = {"peer_task_id": body.peer_task_id}
-        event_type = "HUMAN_ACTION_RESOLVED"
-    elif interaction.type is PendingInteractionType.CONFIRMATION:
-        if body.confirmed is not True:
-            raise HTTPException(status_code=409, detail="发布前必须明确确认")
-        input_data = {
-            "session_id": session_id,
-            "user_instruction": "确认发布",
-            "confirm_publish": True,
-        }
-        answer = {"confirmed": True}
-        event_type = "PUBLISH_CONFIRMATION_RESOLVED"
-    else:
-        raise HTTPException(status_code=409, detail="当前交互类型不支持此解析接口")
-    try:
-        run_id = await scheduler.schedule_run(session_id, input_data=input_data)
-    except AgentRunAlreadyActiveError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    repository.save_interaction(interaction.model_copy(update={
-        "status": PendingInteractionStatus.RESOLVED,
-        "answer": answer,
-        "resolved_at": datetime.now(UTC),
-    }))
-    repository.append_event(
-        session_id,
-        event_type,
-        {"interaction_id": interaction_id, **answer},
+    raise HTTPException(
+        status_code=409,
+        detail="旧人工交互已退役，请在商品资料中补全、重试能力或确认当前版本",
     )
-    return StartAgentRunResponse(run_id=run_id, status=AgentRunStatus.PENDING)
 
 
 @router.post(
@@ -801,8 +765,6 @@ def cancel_session(session_id: str, request: Request) -> Response:
     session = _load_session(repository, session_id)
     if session.active_task_id:
         raise HTTPException(status_code=409, detail="已提交 Session 不能取消")
-    repository.save(
-        session.model_copy(update={"status": AgentSessionStatus.CANCELLED})
-    )
+    repository.save(session.model_copy(update={"status": AgentSessionStatus.CANCELLED}))
     repository.append_event(session_id, "SESSION_CANCELLED")
     return Response(status_code=status.HTTP_204_NO_CONTENT)

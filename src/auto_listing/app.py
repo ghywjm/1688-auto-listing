@@ -25,9 +25,7 @@ from auto_listing.config import Settings
 from auto_listing.domain.errors import (
     AutoListingError,
     ExternalConfigurationError,
-    PublishPreconditionError,
 )
-from auto_listing.domain.agent_session import PublishPolicy
 from auto_listing.domain.retention import TaskRetentionPolicy
 from auto_listing.domain.task import TaskState
 from auto_listing.orchestration.draft_assembly_workflow import DraftAssemblyWorkflow
@@ -175,26 +173,33 @@ def build_jushuitan_client(
     )
 
 
-
-
 def build_attribute_dependencies(settings, http_client, alibaba_client=None):
     """共用平台客户端，同行服务独立配置；缺配置不回退到百炼。"""
     from auto_listing.agent.attribute_capability_graph import AttributeCapabilityDependencies
     from auto_listing.adapters.jushuitan_facts_gateway import JushuitanFactsGatewayAdapter
     from auto_listing.adapters.peer_attribute_http import PeerAttributeHttpAdapter
     from auto_listing.services.peer_attribute_relevance import PeerAttributeRelevanceEvaluator
+
     alibaba = alibaba_client or build_alibaba_client(settings, http_client)
     jst = build_jushuitan_client(settings, http_client)
-    base, key = settings.peer_attribute_base_url.strip(), _secret_value(settings.peer_attribute_api_key)
+    base, key = (
+        settings.peer_attribute_base_url.strip(),
+        _secret_value(settings.peer_attribute_api_key),
+    )
     if bool(base) != bool(key):
-        raise ExternalConfigurationError("同行属性服务需要同时配置 PEER_ATTRIBUTE_BASE_URL 和 PEER_ATTRIBUTE_API_KEY")
+        raise ExternalConfigurationError(
+            "同行属性服务需要同时配置 PEER_ATTRIBUTE_BASE_URL 和 PEER_ATTRIBUTE_API_KEY"
+        )
     return AttributeCapabilityDependencies(
         category_service=CategoryService(alibaba) if alibaba else None,
         jushuitan_gateway=JushuitanFactsGatewayAdapter(jst) if jst else None,
         peer_collector=PeerAttributeHttpAdapter(base, key, client=http_client) if base else None,
         customization_gateway=alibaba,
-        peer_relevance_evaluator=PeerAttributeRelevanceEvaluator(model_name=settings.attribute_relevance_model,
-            api_key=_secret_value(settings.attribute_model_api_key) or None, base_url=settings.attribute_model_base_url),
+        peer_relevance_evaluator=PeerAttributeRelevanceEvaluator(
+            model_name=settings.attribute_relevance_model,
+            api_key=_secret_value(settings.attribute_model_api_key) or None,
+            base_url=settings.attribute_model_base_url,
+        ),
         poll_interval_seconds=settings.peer_attribute_poll_interval_seconds,
         poll_timeout_seconds=settings.peer_attribute_poll_timeout_seconds,
         submission_journal_dir=settings.resolved_output_dir / ".state" / "peer_submissions",
@@ -270,8 +275,6 @@ def build_intelligent_detail_workflow(
     )
 
 
-
-
 def build_publish_workflow(
     settings: Settings,
     task_repository: SQLiteTaskRepository,
@@ -287,36 +290,6 @@ def build_publish_workflow(
         alibaba_client,
         settings.alibaba_buyer_protection_fhbz_service_code,
     )
-
-
-def publish_agent_task(
-    workflow: PublishWorkflow,
-    publish_policy: PublishPolicy,
-    task_id: str,
-) -> dict[str, object]:
-    """把主图已授权的发布决策映射到对应的安全发布入口。"""
-    if publish_policy is PublishPolicy.AUTO:
-        return workflow.publish_automatically(task_id)
-    if publish_policy is PublishPolicy.CONFIRM_BEFORE_PUBLISH:
-        return workflow.publish(task_id, f"PUBLISH-{task_id}")
-    raise PublishPreconditionError("仅草稿策略不允许进入发布节点")
-
-
-def load_or_assemble_draft(
-    task_repository,
-    draft_store,
-    workflow,
-    task_id: str,
-    **assembly_inputs,
-):
-    """复用已进入发布准备阶段的草稿，否则执行一次正式汇合。"""
-    if task_repository.load(task_id).state in {
-        TaskState.DRAFT_READY,
-        TaskState.ASSET_PREPARING,
-        TaskState.READY_FOR_PUBLISH,
-    }:
-        return draft_store.load(task_id)
-    return workflow.assemble(task_id, **assembly_inputs)
 
 
 def run_cleanup(
@@ -354,9 +327,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     if not api_key:
         raise ExternalConfigurationError("启动服务需要设置 AUTO_LISTING_API_KEY")
     task_repository = build_task_repository(settings)
-    session_repository = SQLiteAgentSessionRepository(
-        settings.resolved_agent_session_database
-    )
+    session_repository = SQLiteAgentSessionRepository(settings.resolved_agent_session_database)
     session_asset_store = SessionAssetStore(settings.resolved_session_asset_dir)
     input_upload_service = InputUploadService(settings.resolved_input_dir)
     draft_store = DraftStore(settings.resolved_output_dir)
@@ -384,73 +355,51 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         session = session_repository.load(session_id)
         if session.active_task_id:
             current_task = task_repository.load(session.active_task_id)
-            if current_task.state in {TaskState.WORKFLOW_STOPPED, TaskState.PUBLISHED, TaskState.PUBLISH_UNKNOWN}:
-                return {"session_status": "COMPLETED" if current_task.state is TaskState.PUBLISHED else "CANCELLED" if current_task.state is TaskState.WORKFLOW_STOPPED else "REVIEW_REQUIRED"}
+            if current_task.state in {
+                TaskState.WORKFLOW_STOPPED,
+                TaskState.PUBLISHED,
+                TaskState.PUBLISH_UNKNOWN,
+            }:
+                return {
+                    "session_status": "COMPLETED"
+                    if current_task.state is TaskState.PUBLISHED
+                    else "CANCELLED"
+                    if current_task.state is TaskState.WORKFLOW_STOPPED
+                    else "REVIEW_REQUIRED"
+                }
         if session.product_context.image_generation is not None and session.active_task_id:
             if image_generation_service is None:
-                listing_review_service.set_image_generation(session.active_task_id, 1, "manual",
-                    failure="生图服务未配置，请人工补图")
+                listing_review_service.set_image_generation(
+                    session.active_task_id, 1, "manual", failure="生图服务未配置，请人工补图"
+                )
             else:
                 try:
                     await asyncio.to_thread(image_generation_service.ensure_session, session)
                 except (ValueError, KeyError, OSError) as exc:
-                    listing_review_service.set_image_generation(session.active_task_id, 1, "manual",
-                        failure=f"生图入参准备失败：{exc}")
-        resume_human = bool(input_data.get("resume_human", False))
-        resume_external = bool(input_data.get("resume_external", False))
-        resume_capability = str(input_data.get("resume_capability") or "").strip() or None
-        recovered_title_result = input_data.get("recovered_title_result")
-        recovered_attribute_result = input_data.get("recovered_attribute_result")
-        confirm_publish = bool(input_data.get("confirm_publish", False))
-        publish_policy = (
-            session.goal.publish_policy
-            if session.goal is not None
-            else PublishPolicy.CONFIRM_BEFORE_PUBLISH
-        )
-        def publish_from_agent(task_id: str) -> dict[str, object]:
-            if publish_workflow is None:
-                raise PublishPreconditionError("PublishWorkflow 尚未装配")
-            return publish_agent_task(
-                publish_workflow,
-                publish_policy,
-                task_id,
+                    listing_review_service.set_image_generation(
+                        session.active_task_id, 1, "manual", failure=f"生图入参准备失败：{exc}"
+                    )
+        retry_capability = str(input_data.get("resume_capability") or "") or None
+        try:
+            result = await run_listing_agent(
+                session,
+                instruction,
+                checkpoint_config=checkpoint_config,
+                attribute_dependencies=attribute_dependencies,
+                asset_store=session_asset_store,
+                resume_external=bool(input_data.get("resume_external", False)),
+                resume_capability=retry_capability,
+                confirm_revision=input_data.get("confirm_revision"),
+                command_id=input_data.get("command_id"),
+                review_handler=listing_review_service.capture,
+                review_service=listing_review_service,
             )
-
-        agent_publisher = publish_from_agent if publish_workflow is not None else None
-
-        def assemble_draft(state):
-            """把主图的 typed 能力结果交给确定性 DraftAssemblyWorkflow。"""
-            task_id = str(state.get("task_id") or "").strip()
-            if not task_id:
-                raise RuntimeError("Session 尚未 commit 为 ListingTask")
-            if draft_assembly_workflow is None:
-                raise RuntimeError("DraftAssemblyWorkflow 尚未装配")
-            return load_or_assemble_draft(
-                task_repository,
-                draft_store,
-                draft_assembly_workflow,
-                task_id,
-                title_capability=state.get("title_result"),
-                attribute_capability=state.get("attribute_result"),
-            )
-
-        result = await run_listing_agent(
-            session,
-            instruction,
-            checkpoint_config=checkpoint_config,
-            attribute_dependencies=attribute_dependencies,
-            asset_store=session_asset_store,
-            draft_assembler=assemble_draft,
-            payload_preparer=payload_workflow,
-            publisher=agent_publisher,
-            resume_human=resume_human,
-            resume_external=resume_external,
-            resume_capability=resume_capability,
-            recovered_title_result=recovered_title_result,
-            recovered_attribute_result=recovered_attribute_result,
-            confirm_publish=confirm_publish,
-            review_handler=listing_review_service.capture if listing_review_service else None,
-        )
+        except BaseException as exc:
+            if retry_capability and session.active_task_id:
+                listing_review_service.finish_retry(
+                    session.active_task_id, retry_capability, str(exc) or "重试已中断"
+                )
+            raise
         if session.active_task_id:
             final_task = task_repository.load(session.active_task_id)
             if final_task.state is TaskState.PUBLISHED:
@@ -496,9 +445,16 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         )
         publish_workflow = build_publish_workflow(settings, task_repository, alibaba_client)
         from auto_listing.services.listing_review_service import ListingReviewService
-        listing_review_service = ListingReviewService(task_repository, draft_store,
-            ArtifactStore(settings.resolved_output_dir), category_service, payload_workflow,
-            publish_workflow, settings.resolved_input_dir)
+
+        listing_review_service = ListingReviewService(
+            task_repository,
+            draft_store,
+            ArtifactStore(settings.resolved_output_dir),
+            category_service,
+            payload_workflow,
+            publish_workflow,
+            settings.resolved_input_dir,
+        )
         image_base = settings.image_service_base_url.strip()
         image_token = _secret_value(settings.image_service_api_token)
         if bool(image_base) != bool(image_token):
@@ -508,7 +464,10 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             image_generation_service = ImageGenerationService(
                 ImageGenerationRepository(settings.resolved_agent_session_database),
                 image_client,
-                session_repository, session_asset_store, task_repository, listing_review_service,
+                session_repository,
+                session_asset_store,
+                task_repository,
+                listing_review_service,
                 poll_seconds=settings.image_service_poll_seconds,
             )
         capability_state_service = CapabilityStateService(

@@ -75,23 +75,29 @@ class PublishWorkflow:
         return lock(job_id) if lock else nullcontext()
 
     def _assert_legacy_entry_allowed(self, job_id):
-        from auto_listing.services.listing_review_service import REVIEW_PATH, review_needs_confirmation
+        from auto_listing.services.listing_review_service import REVIEW_PATH
+
         if self.artifacts.exists(job_id, REVIEW_PATH):
             review = self.artifacts.read_json(job_id, REVIEW_PATH)
             if review.get("publish_policy") == "DRAFT_ONLY":
                 raise PublishPreconditionError("本任务仅生成草稿，不能发布")
-            if review_needs_confirmation(review):
-                raise PublishPreconditionError("请在商品资料审阅中确认已校验的当前版本")
+            raise PublishPreconditionError("请在商品资料审阅中确认已校验的当前版本")
 
     def publish_reviewed(self, job_id, expected_revision, payload_sha256):
         """在同一任务锁中验证审阅版本和参数摘要，再提交一次。"""
         from auto_listing.services.listing_review_service import REVIEW_PATH
+
         with self._task_lock(job_id):
             review = self.artifacts.read_json(job_id, REVIEW_PATH)
             if review.get("publish_policy") == "DRAFT_ONLY":
                 raise PublishPreconditionError("本任务仅生成草稿，不能发布")
-            if (review.get("revision") != expected_revision or review.get("prepared_revision") != expected_revision
-                    or not payload_sha256 or review.get("payload_sha256") != payload_sha256):
+            if (
+                review.get("revision") != expected_revision
+                or review.get("prepared_revision") != expected_revision
+                or review.get("confirmed_revision") != expected_revision
+                or not payload_sha256
+                or review.get("payload_sha256") != payload_sha256
+            ):
                 raise PublishPreconditionError("确认版本已过期，请重新保存、校验和审阅")
             existing = self._load_existing_success(job_id)
             if existing is not None:
@@ -414,9 +420,21 @@ class PublishWorkflow:
         marker_path = "customization/bind_result.json"
         if self.artifacts.exists(job_id, marker_path):
             marker = self.artifacts.read_json(job_id, marker_path)
-            if isinstance(marker, dict) and marker.get("product_id") == item_id and marker.get("value_ids") == customization.value_ids:
+            if (
+                isinstance(marker, dict)
+                and marker.get("product_id") == item_id
+                and marker.get("value_ids") == customization.value_ids
+            ):
                 return
-        self.artifacts.write_json(job_id, "customization/bind_intent.json", {"product_id": item_id, "value_ids": customization.value_ids, "status": "SUBMISSION_STARTED"})
+        self.artifacts.write_json(
+            job_id,
+            "customization/bind_intent.json",
+            {
+                "product_id": item_id,
+                "value_ids": customization.value_ids,
+                "status": "SUBMISSION_STARTED",
+            },
+        )
         bind_error: str | None = None
         try:
             success = self.publisher.save_custom_services([int(item_id)], customization.value_ids)
@@ -438,10 +456,31 @@ class PublishWorkflow:
                     else f"反查失败：{verification_error}"
                 )
         if not success:
-            self.artifacts.write_json(job_id, "customization/bind_error.json", {"product_id": item_id, "value_ids": customization.value_ids, "error": bind_error or "1688 返回绑定失败", "failed_at": datetime.now(UTC).isoformat()})
+            self.artifacts.write_json(
+                job_id,
+                "customization/bind_error.json",
+                {
+                    "product_id": item_id,
+                    "value_ids": customization.value_ids,
+                    "error": bind_error or "1688 返回绑定失败",
+                    "failed_at": datetime.now(UTC).isoformat(),
+                },
+            )
             return
         self.artifacts.delete(job_id, "customization/bind_error.json")
-        self.artifacts.write_json(job_id, marker_path, {"product_id": item_id, "value_ids": customization.value_ids, "status": "BOUND", "evidence_source": "custom.query.byCate(offerId)" if bind_error else "custom.offerV.save", "bound_at": datetime.now(UTC).isoformat()})
+        self.artifacts.write_json(
+            job_id,
+            marker_path,
+            {
+                "product_id": item_id,
+                "value_ids": customization.value_ids,
+                "status": "BOUND",
+                "evidence_source": "custom.query.byCate(offerId)"
+                if bind_error
+                else "custom.offerV.save",
+                "bound_at": datetime.now(UTC).isoformat(),
+            },
+        )
 
     def _customization_is_bound(
         self,
@@ -465,9 +504,7 @@ class PublishWorkflow:
             raw = self.artifacts.read_json(job_id, path)
             global_data = raw.get("global") if isinstance(raw, Mapping) else None
             system_param = (
-                global_data.get("systemParam")
-                if isinstance(global_data, Mapping)
-                else None
+                global_data.get("systemParam") if isinstance(global_data, Mapping) else None
             )
             raw_ids = system_param.get("catIds") if isinstance(system_param, Mapping) else None
             if isinstance(raw_ids, str):
@@ -515,17 +552,11 @@ class PublishWorkflow:
             fallback_description: Mapping[str, object] | None = None
             payload_artifact = self.artifacts.read_json(job_id, "publish_payload.json")
             data_body = (
-                payload_artifact.get("data_body")
-                if isinstance(payload_artifact, Mapping)
-                else None
+                payload_artifact.get("data_body") if isinstance(payload_artifact, Mapping) else None
             )
-            form_values = (
-                data_body.get("formValues") if isinstance(data_body, Mapping) else None
-            )
+            form_values = data_body.get("formValues") if isinstance(data_body, Mapping) else None
             description = (
-                form_values.get("description")
-                if isinstance(form_values, Mapping)
-                else None
+                form_values.get("description") if isinstance(form_values, Mapping) else None
             )
             if isinstance(description, Mapping):
                 fallback_description = description

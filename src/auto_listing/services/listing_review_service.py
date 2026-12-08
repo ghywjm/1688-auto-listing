@@ -52,14 +52,6 @@ PROTECTED_STATES = {
 }
 
 
-def review_needs_confirmation(value):
-    return bool(
-        value.get("manual_required")
-        or value.get("manual_fields")
-        or value.get("publish_policy") == "CONFIRM_BEFORE_PUBLISH"
-    )
-
-
 class ListingReviewService:
     def __init__(
         self,
@@ -100,6 +92,7 @@ class ListingReviewService:
         return task
 
     def _invalidate(self, review):
+        review.confirmed_revision = None
         review.assembled_revision = None
         review.prepared_revision = None
         review.payload_sha256 = None
@@ -163,10 +156,25 @@ class ListingReviewService:
                 if not isinstance(raw, dict):
                     continue
                 review.candidates[branch] = raw
-                if (
-                    not raw.get("publishable")
-                    and raw.get("execution_status") not in {"WAITING_EXTERNAL", "WAITING_USER"}
-                ):
+                retried = state.get(
+                    "title_retry_count" if branch == "title" else "attribute_retry_count", 0
+                )
+                if retried:
+                    review.capability_retries[branch] = retried
+                    if branch in review.retrying_capabilities:
+                        review.retrying_capabilities.remove(branch)
+                    if branch not in review.pending_candidates:
+                        review.pending_candidates.append(branch)
+                    if raw.get("publishable"):
+                        review.failures.pop(branch, None)
+                    else:
+                        review.failures[branch] = raw.get("failure_reason") or "人工重试仍未完成"
+                    # 人工重试结果只进入候选，不自动覆盖任何当前资料。
+                    continue
+                if not raw.get("publishable") and raw.get("execution_status") not in {
+                    "WAITING_EXTERNAL",
+                    "WAITING_USER",
+                }:
                     review.manual_required = True
                     review.failures[branch] = raw.get("failure_reason") or "自动结果不完整"
                 if branch == "title":
@@ -463,6 +471,98 @@ class ListingReviewService:
             review.issues = self._validate(review.product)
             return self._write(review)
 
+    def begin_retry(self, task_id, capability):
+        """记录一次主动重试，编辑仍可用，确认与组装暂时禁止。"""
+        with self.artifacts.task_lock(task_id):
+            review = self._load(task_id)
+            self._check(review, review.revision)
+            if capability not in {"title", "attributes"}:
+                raise ValueError("仅支持标题、属性重试")
+            if review.retrying_capabilities:
+                raise PublishPreconditionError("已有能力正在人工重试")
+            if review.capability_retries.get(capability, 0) >= 1:
+                raise PublishPreconditionError("该能力的一次人工重试机会已使用")
+            review.capability_retries[capability] = 1
+            review.retrying_capabilities.append(capability)
+            self._invalidate(review)
+            return self._write(review)
+
+    def finish_retry(self, task_id, capability, error, *, started=True):
+        """执行异常退出时保留人工资料并结束重试中的标记。"""
+        with self.artifacts.task_lock(task_id):
+            review = self._load(task_id)
+            if capability in review.retrying_capabilities:
+                review.retrying_capabilities.remove(capability)
+                if not started:
+                    review.capability_retries.pop(capability, None)
+                review.failures[capability] = str(error)
+                self._write(review)
+
+    def adopt_capability(self, task_id, revision, capability):
+        """明确采用当前重试候选，只改变对应能力负责的商品字段。"""
+        with self.artifacts.task_lock(task_id):
+            review = self._load(task_id)
+            self._check(review, revision)
+            if capability not in review.pending_candidates:
+                raise PublishPreconditionError("没有待采用的能力候选")
+            raw = review.candidates[capability]
+            incoming = {}
+            if capability == "title":
+                if not raw.get("selected_title"):
+                    raise PublishPreconditionError("候选没有可采用的最终标题")
+                incoming["selected_title"] = raw["selected_title"]
+                incoming["title_candidates"] = raw.get("all_candidates", [])
+            else:
+                partial = raw.get("partial_artifacts") or {}
+                candidate_category = partial.get("selected_category") or (
+                    partial.get("schema_bundle") or {}
+                ).get("category")
+                candidate_id = (candidate_category or {}).get("category_id") or (
+                    raw.get("output") or {}
+                ).get("category_id")
+                if (
+                    candidate_id
+                    and review.product.category
+                    and int(candidate_id) != review.product.category.category_id
+                ):
+                    raise PublishPreconditionError("候选类目与当前商品不同，请人工核对后填写")
+                self._collect_attributes(task_id, review, raw, incoming)
+            product = review.product.model_dump(mode="json")
+            for name, value in incoming.items():
+                if name in WorkingProduct.model_fields:
+                    product[name] = (
+                        value.model_dump(mode="json") if hasattr(value, "model_dump") else value
+                    )
+                    if name not in review.manual_fields:
+                        review.manual_fields.append(name)
+                    review.sources[name] = "manual_candidate"
+            review.product = WorkingProduct.model_validate(product)
+            review.pending_candidates.remove(capability)
+            self._invalidate(review)
+            review.issues = self._validate(review.product)
+            return self._write(review)
+
+    def confirm(self, task_id, revision):
+        """确认当前资料版本并授权父图继续，单纯保存不授予发布权限。"""
+        with self.artifacts.task_lock(task_id):
+            review = self._load(task_id)
+            self._check(review, revision)
+            if review.retrying_capabilities:
+                raise PublishPreconditionError("能力重试尚未结束，暂不能确认继续")
+            if not review.collection_complete:
+                raise PublishPreconditionError("自动处理尚未结束")
+            review.confirmed_revision = revision
+            self.artifacts.write_json(task_id, REVIEW_PATH, review.model_dump(mode="json"))
+            return review
+
+    def assemble_confirmed(self, task_id, revision):
+        """父图按确认版本调用现有组装器，版本改变则返回资料处理点。"""
+        return self._prepare(task_id, revision, assemble_only=True, require_confirmation=True)
+
+    def prepare_confirmed(self, task_id, revision):
+        """父图沿已确认版本准备参数，继续沿用平台校验与资产处理。"""
+        return self._prepare(task_id, revision, assemble_only=False, require_confirmation=True)
+
     def set_image_generation(self, task_id, generation_revision, status, *, failure=None):
         """图片独立推进，组装前必须有成品或明确转人工。"""
         with self.artifacts.task_lock(task_id):
@@ -472,7 +572,9 @@ class ListingReviewService:
             if review.image_generation.get("generation_revision", 0) > generation_revision:
                 return
             value = {"generation_revision": generation_revision, "status": status}
-            if review.image_generation == value and (not failure or review.failures.get("images") == failure):
+            if review.image_generation == value and (
+                not failure or review.failures.get("images") == failure
+            ):
                 return
             review.image_generation = value
             if failure:
@@ -494,27 +596,42 @@ class ListingReviewService:
                 "dropped": [i.model_dump(mode="json") for i in delivery.dropped],
             }
             review.candidates["images"] = candidate
-            if not explicit and ({"images", "skus"} & set(review.manual_fields) or
-                not generation.selected or generation.manual_takeover):
-                review.image_generation = {"generation_revision": generation.generation_revision,
-                    "status": "awaiting_adoption"}
+            if not explicit and (
+                {"images", "skus"} & set(review.manual_fields)
+                or not generation.selected
+                or generation.manual_takeover
+            ):
+                review.image_generation = {
+                    "generation_revision": generation.generation_revision,
+                    "status": "awaiting_adoption",
+                }
                 self._write(review)
                 return False
             images = DraftImages()
             sku_images = {}
             for image in sorted(delivery.images, key=lambda i: (i.role, i.position)):
                 url = generation.imported_files[image.image_id]["url"]
-                getattr(images, {"main": "main_images", "detail": "detail_images", "sku": "sku_images"}[image.role]).append(url)
+                getattr(
+                    images,
+                    {"main": "main_images", "detail": "detail_images", "sku": "sku_images"}[
+                        image.role
+                    ],
+                ).append(url)
                 if image.role == "sku":
                     if image.client_variant_id in sku_images:
                         raise ValueError("同一视觉规格交付了多张 SKU 图，请明确选择")
                     sku_images[image.client_variant_id] = url
-            bound = {key: variant for variant, keys in generation.sku_bindings.items() for key in keys}
+            bound = {
+                key: variant for variant, keys in generation.sku_bindings.items() for key in keys
+            }
             known = {sku.combination_key for sku in review.product.skus}
             if set(bound) - known:
                 raise ValueError("SKU 关联已失效，请按当前商品规格重新绑定")
-            missing = [sku.combination_key for sku in review.product.skus
-                if sku.combination_key not in bound or bound[sku.combination_key] not in sku_images]
+            missing = [
+                sku.combination_key
+                for sku in review.product.skus
+                if sku.combination_key not in bound or bound[sku.combination_key] not in sku_images
+            ]
             for sku in review.product.skus:
                 # 清除上一组来源的图片，禁止依颜色文本猜配。
                 sku.image_url = sku_images.get(bound.get(sku.combination_key))
@@ -531,9 +648,11 @@ class ListingReviewService:
             if incomplete:
                 review.manual_required = True
                 review.failures["images"] = "存在放弃图位或尚未关联的 SKU，请补全图片与规格对应"
-            review.image_generation = {"generation_revision": generation.generation_revision,
+            review.image_generation = {
+                "generation_revision": generation.generation_revision,
                 "status": "manual" if incomplete else "adopted",
-                "delivery_revision": delivery.delivery_revision}
+                "delivery_revision": delivery.delivery_revision,
+            }
             self._invalidate(review)
             review.issues = self._validate(review.product)
             self._write(review)
@@ -707,19 +826,42 @@ class ListingReviewService:
     def prepare(self, task_id, revision):
         return self._prepare(task_id, revision, assemble_only=False)
 
-    def _prepare(self, task_id, revision, *, assemble_only):
+    def _prepare(self, task_id, revision, *, assemble_only, require_confirmation=False):
         if self.category_service is None or (not assemble_only and self.payload_workflow is None):
             raise PublishPreconditionError("发布准备服务未配置")
         with self.artifacts.task_lock(task_id):
             review = self._load(task_id)
             task = self._check(review, revision)
-            generation = self.image_generation_repository.get(task_id) if self.image_generation_repository else None
-            if generation and not generation.manual_takeover and generation.phase not in {"stopped", "create_failed"} and (
-                generation.remote is None or generation.remote.status not in {"failed", "blocked", "stopped"}
-            ) and generation.import_status != "adopted":
-                raise PublishPreconditionError("生图尚未完成审核或成品采用，请先处理图片区，或明确转为人工补图")
-            if generation is None and review.image_generation.get("status") in {"pending", "ready", "awaiting_adoption"}:
-                raise PublishPreconditionError("生图尚未完成审核或成品采用，请先处理图片区，或明确转为人工补图")
+            if review.retrying_capabilities:
+                raise PublishPreconditionError("能力重试尚未结束，暂不能组装或发布")
+            if require_confirmation and review.confirmed_revision != revision:
+                raise PublishPreconditionError("商品资料确认已失效")
+            generation = (
+                self.image_generation_repository.get(task_id)
+                if self.image_generation_repository
+                else None
+            )
+            if (
+                generation
+                and not generation.manual_takeover
+                and generation.phase not in {"stopped", "create_failed"}
+                and (
+                    generation.remote is None
+                    or generation.remote.status not in {"failed", "blocked", "stopped"}
+                )
+                and generation.import_status != "adopted"
+            ):
+                raise PublishPreconditionError(
+                    "生图尚未完成审核或成品采用，请先处理图片区，或明确转为人工补图"
+                )
+            if generation is None and review.image_generation.get("status") in {
+                "pending",
+                "ready",
+                "awaiting_adoption",
+            }:
+                raise PublishPreconditionError(
+                    "生图尚未完成审核或成品采用，请先处理图片区，或明确转为人工补图"
+                )
             if not review.collection_complete and task.state not in {
                 TaskState.DRAFT_READY,
                 TaskState.READY_FOR_PUBLISH,
@@ -812,14 +954,21 @@ class ListingReviewService:
                 review.product = WorkingProduct.model_validate(formal.model_dump())
                 if assemble_only:
                     review.assembled_revision = review.revision + 1
+                    if require_confirmation:
+                        review.confirmed_revision = review.revision + 1
                     return self._write(review)
                 self.payload_workflow.prepare_unlocked(task_id)
                 manifest = self.artifacts.read_json(task_id, "publish_manifest.json")
                 review.payload_sha256 = manifest["payload_sha256"]
                 review.prepared_revision = review.revision + 1
                 review.assembled_revision = review.revision + 1
+                if require_confirmation:
+                    review.confirmed_revision = review.revision + 1
                 review.product = WorkingProduct.model_validate(formal.model_dump())
             except AssetPendingError as exc:
+                if require_confirmation:
+                    # 等待不会改变资料版本，父图恢复后仍使用同一次确认授权。
+                    raise
                 review.issues.append(
                     DraftValidationIssue(code="ASSET_PENDING", field="assets", message=str(exc))
                 )

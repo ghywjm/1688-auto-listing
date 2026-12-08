@@ -8,8 +8,13 @@ Agent Run 同时启动标题和属性能力；选择生图时，在执行入口�
 - `attributes`：本地代码化属性图，调用同行属性服务、聚水潭、1688 类目和 Schema。
 - 图片：独立生图 API 2.0，拥有自己的任务、运行轮次与审核断点；不导入生图源码，不共享父图 checkpoint。
 
-标题和属性能力独立保存执行账本和 checkpoint。任一能力等待外部服务或人工处理时，另一能力可以继续；
-恢复操作不得再次提交已经获得远端 ID 的任务。
+标题、属性是上架父图中直接注册的原生 LangGraph 子图。父图打开一个配置明确的 SQLite saver，
+两个子图通过 `compile(checkpointer=True)` 继承该 saver，使用各自命名空间保存内部步骤；
+不再独立编译执行能力、不另开能力 thread，也不回填兄弟结果。
+
+正常外部等待保留中断，由 Scheduler 的 tick 恢复原任务；已取得远端 ID 的任务不再次提交。
+节点失败记录原因并交付可用成果，另一分支继续。验证码或登录问题按失败处理，不再产生独立人工等待交互。
+两个子图结束后汇合到商品资料处理点；图片仍独立执行，组装前继续检查成品采用或人工接管状态。
 
 ## 标题能力
 
@@ -82,7 +87,7 @@ Coze 和旧同进程接入保持移除。创建页可启用独立生图 API，�
 成品依据 role 与 position 分类和排序，以稳定视觉规格键对应平台 SKU combination_key，支持一对多。
 原始成品核对摘要、格式、尺寸后原样保存，另经现有压缩服务生成平台上传副本。
 下载失败只重做下载；已有人工 images／skus 整组不自动覆盖，历史版本必须明确采用。
-失败保留产物并锁定发布前确认，可转人工补全。审核、商品资料确认、草稿组装和正式发布相互独立。
+失败保留产物并转商品资料处理点，可转人工补全。生图审核和成品采用不代表商品发布授权。
 
 接口、部署与验证见 [实施记录](plans/2026-12-07-image-api-listing-implementation.md) 与
 [README 生图接口](../README.md#独立生图-api-20)。
@@ -96,15 +101,30 @@ GET /api/v2/agent/sessions/{session_id}/capabilities
 ```
 
 每个能力返回技术状态、业务状态、远端 ID、已用次数、剩余次数、最近错误和可用操作。可用操作
-由统一 `CapabilityStateService` 从 Agent Run、执行账本和规范化产物生成。工作台、AI 助手事实
+由统一 `CapabilityStateService` 从当前父图结果及商品资料中的重试记录生成。工作台、AI 助手事实
 快照和命令权限读取同一结果，前端不复制恢复规则。
 
 ```text
 POST /api/v2/agent/sessions/{session_id}/capabilities/{capability}/resume
 ```
 
-验证码、登录态或人工确认通过 pending interaction 暴露。用户完成外部操作后，工作台提交
-`interaction_id` 和服务端给出的选项，再从原 checkpoint 继续。
+该接口只在两路汇合、目标能力未完成且没有活跃 Run 时允许操作；每个失败子图最多人工重试一次。
+重试沿原输入和子图断点复用成功步骤，正常外部任务继续查询原 ID。属性的新证据会重新计算受影响的表单和动态 Schema。
+次数仅表示人工重试，不替代节点已有技术重试与模型修复预算。旧三次远程执行账本不再参与运行或展示。
+
+重试期间允许保存和上传素材，禁止确认、组装和准备。重试结果只保存为候选，不覆盖当前商品资料；
+通过 `POST /api/v2/tasks/{task_id}/review/candidates/{capability}/adopt` 携带 `expected_revision` 明确采用。
+人工修改标题、属性、SKU、图片或类目不自动重跑能力；所有后续发布以确认的商品资料版本为准。
+
+`POST /api/v2/tasks/{task_id}/review/confirm` 接收 `expected_revision` 和 `confirmed=true`，
+返回 202 与 Run ID，恢复同一父图继续组装、准备和发布。`review/publish` 是同一操作的别名，
+不再直接调用发布服务。正常路径不增加第二个确认点；平台字段或准备失败回到同一资料处理点。
+`review/assemble` 和 `review/prepare` 保留为资料维护/校验入口，单独调用不会授予发布权限。
+
+命令使用已有 Run ID 记录是否已被父图接受；进程恢复不会重复提交已接受的确认或重试。
+Scheduler 后续外部轮询只携带恢复指令，不携带历史兄弟成果。
+停止、DRAFT_ONLY、版本摘要和发布未知禁止重发继续生效。旧人工交互可读，恢复接口返回退役说明。
+旧独立图 checkpoint 明确拒绝自动执行，已有资料和素材保留；本轮不提供旧断点的自动迁移。
 
 ## AI 助手
 

@@ -1,6 +1,6 @@
 # 1688 商品自动上架服务
 
-当前生产主链以 Agent Session 为唯一创建入口。标题和属性由本地代码化能力执行；
+当前生产主链以 Agent Session 为唯一创建入口。标题和属性以原生 LangGraph 子图接入上架父图，共用持久化并隔离内部状态；
 商品图片可手动管理，也可通过独立生图 API 2.0 制作。生图任务单独持久化与后台查询，
 通过接口整轮审核后导入成品，再确认商品资料、组装草稿和发布。
 
@@ -61,7 +61,7 @@ cp .env.example .env
 5. `POST /api/v2/agent/sessions/{session_id}/runs` 启动 Agent Run。
 6. 读取任务、Run、事件、标题与属性能力和待处理交互；独立生图任务通过接口审核、返工并导入成品，图片待审不阻断标题和属性。
 7. 单能力失败或等待人工处理时，只恢复对应能力，不重跑已完成分支。
-8. 自动处理后确认完整商品资料并组装草稿，准备发布参数后明确发布。生图审核不等于商品发布。
+8. 自动处理后在草稿组装前统一补全、编辑和确认完整商品资料；确认后父图继续组装、准备与发布。生图审核不等于商品发布。
 
 AI 助手第一版可以检查输入缺口、查询任务进度和错误、修改草稿、创建任务，以及在服务端允许时
 恢复或重试单能力、停止任务。查询直接返回；修改、创建、恢复、重试和停止会先持久化为待确认
@@ -145,16 +145,23 @@ DELETE /api/v2/tasks/{task_id}
 GET    /api/v2/tasks/{task_id}/events
 ```
 
-商品资料确认、草稿组装、参数准备及明确发布使用下列 v2 接口：
+商品资料和父图推进使用下列 v2 接口：
 
 ```text
-POST /api/v2/tasks/{task_id}/assemble-draft
-POST /api/v2/tasks/{task_id}/videos
-POST /api/v2/tasks/{task_id}/prepare-payload
-GET  /api/v2/tasks/{task_id}/payload
-GET  /api/v2/tasks/{task_id}/validation
-POST /api/v2/tasks/{task_id}/publish
+GET   /api/v2/tasks/{task_id}/review
+PATCH /api/v2/tasks/{task_id}/review
+POST  /api/v2/tasks/{task_id}/review/media
+POST  /api/v2/agent/sessions/{session_id}/capabilities/{capability}/resume
+POST  /api/v2/tasks/{task_id}/review/candidates/{capability}/adopt
+POST  /api/v2/tasks/{task_id}/review/confirm
 ```
+
+`resume` 每个失败能力最多人工发起一次，重试成功步骤复用，结果仅存候选；采用候选需携带
+`expected_revision`。重试期间可保存资料，不能确认继续。
+`confirm` 携带 `expected_revision` 与 `confirmed=true`，返回 202 和 Run ID；确认授权父图继续组装、准备和发布。
+`review/publish` 是相同确认入口的别名。仅草稿策略保持不发布；版本变化或平台校验失败回同一资料处理点。
+维护用组装、准备、视频、参数读取接口保留，不能绕过商品资料确认授权。
+标题与属性断点由父图统一保存，旧独立图断点不自动迁移或重跑，已有任务资料和素材保留。
 
 发布成功后任务返回 `published_item_id` 和 `product_url`。`PUBLISH_UNKNOWN` 表示远端结果
 不确定，必须先到 1688 后台核对，不能自动重试发布。

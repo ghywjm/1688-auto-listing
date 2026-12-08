@@ -27,17 +27,27 @@ class NodeEventRecorder(BaseCallbackHandler):
         self.active: dict[UUID, dict] = {}
 
     def _append(self, node: dict, status: str, message: str = "") -> None:
-        self.repository.append_event(self.session_id, "NODE_" + status, {
-            **node, "run_id": self.run_id, "status": status, "message": message[:3000],
-        })
+        self.repository.append_event(
+            self.session_id,
+            "NODE_" + status,
+            {
+                **node,
+                "run_id": self.run_id,
+                "status": status,
+                "message": message[:3000],
+            },
+        )
 
     def on_chain_start(self, serialized, inputs, *, run_id, metadata=None, **kwargs):
         metadata = metadata or {}
         node = metadata.get("langgraph_node")
         if not node or kwargs.get("name") != node:
             return
-        item = {"node": node, "capability": metadata.get("listing_scope", "main"),
-                "execution_id": str(run_id)}
+        item = {
+            "node": node,
+            "capability": metadata.get("listing_scope", "main"),
+            "execution_id": str(run_id),
+        }
         self.active[run_id] = item
         self._append(item, "RUNNING")
 
@@ -57,7 +67,9 @@ class NodeEventRecorder(BaseCallbackHandler):
                 if execution in {"FAILED", "WAITING_USER", "WAITING_EXTERNAL"}:
                     status = execution
                     error = result.get("failure_reason") or result.get("error_message") or error
-        self._append(item, "FAILED" if error and status == "COMPLETED" else status, str(error or ""))
+        self._append(
+            item, "FAILED" if error and status == "COMPLETED" else status, str(error or "")
+        )
 
     def on_chain_error(self, error, *, run_id, **kwargs):
         item = self.active.pop(run_id, None)
@@ -66,7 +78,9 @@ class NodeEventRecorder(BaseCallbackHandler):
         if isinstance(error, GraphInterrupt):
             interrupts = error.args[0] if error.args else ()
             value = interrupts[0].value if interrupts else {}
-            status = "WAITING_EXTERNAL" if value.get("type") == "WAITING_EXTERNAL" else "WAITING_USER"
+            status = (
+                "WAITING_EXTERNAL" if value.get("type") == "WAITING_EXTERNAL" else "WAITING_USER"
+            )
             self._append(item, status, str(value.get("message") or "等待继续执行"))
         else:
             self._append(item, "FAILED", str(error))
@@ -81,9 +95,9 @@ def record_node_events(repository: AgentSessionRepository, session_id: str, run_
         _recorder.reset(token)
 
 
-def node_event_config(nodes) -> dict:
+def node_event_config() -> dict:
+    """父图仅注入回调；子图节点显式标明自身所属能力。"""
     recorder = _recorder.get()
     if recorder is None:
         return {}
-    scope = "main" if "execute_title" in nodes else "title" if "collect_image_search" in nodes else "attributes"
-    return {"callbacks": [recorder], "metadata": {"listing_scope": scope}}
+    return {"callbacks": [recorder]}

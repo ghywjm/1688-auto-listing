@@ -2,31 +2,29 @@
 
 ## 输入边界
 
-属性能力由 Agent Run 内部启动，不再提供单独 HTTP 提交端点。它读取当前 Session 中的：
+属性能力由上架父图以原生 LangGraph 子图启动，不提供独立编译运行入口或单独 HTTP 提交端点。首次输入在父图固定，读取 Session 中的：
 
 - 商品名称。
 - 目标类目名称，不要求用户填写类目 ID。
 - 与标题能力共用的主图。
-- SKU 颜色。
+
+运营填写的 SKU 颜色保存在父图和商品资料上下文；属性 SKU、库存与报价以聚水潭事实为来源。
 
 类目 ID 必须由 1688 类目搜索结果唯一匹配得到，不能使用模拟值或用户手填值绕过。
 
 ## 节点顺序
 
-1. `prepare_input`：规范化商品名称、类目和主图。
-2. `submit_peer_data` / `wait_peer_data`：提交并查询同行属性异步服务。
-3. `clean_peer_data`：清洗同行商品、属性和值，并计算跨同行频次。
-4. `query_category`：查询真实 1688 类目候选。
-5. `query_jushuitan`：按商品名称查询聚水潭商品与 SKU 事实。
-6. `match_category`：匹配唯一叶子类目。
-7. `query_schema`：用类目 ID 获取完整属性表单。
-8. `parse_schema`：拆分普通属性、销售属性、动态组件和待填表单。
-9. `query_customization`：查询并选择一个合法定制服务。
-10. `load_fixed_config`：加载统一固定业务策略。
-11. `filter_peer_relevance`：多模态模型只筛除与当前商品明显不相关的同行证据。
-12. `fill_base_attributes`：按优先级填写基础属性。
-13. 动态 Schema 循环：带上已填值查询 SubSchema，直到结构与值稳定。
-14. `finalize`：输出可供草稿汇合的严格结果。
+1. `initialize` / `prepare_input`：初始化本轮状态，规范化商品名称、类目和主图。
+2. `search_category` / `query_jushuitan`：取得官方候选与真实商品、SKU 事实。
+3. `resolve_category` / `query_schema` / `split_schema`：匹配唯一叶子类目并拆分官方表单。
+4. `query_customization`：查询并选择合法定制服务。
+5. `submit_peer_data` / `poll_peer_data` / `wait_peer_data`：提交同行采集，正常运行时沿中断查询原任务。
+6. `clean_peer_data`：清洗同行商品、属性和值，保留跨同行频次及出处。
+7. `fixed_config` / `evaluate_peer_relevance`：加载策略，多模态模型只筛选真实同行证据。
+8. `fill_attributes` / `dynamic_schema`：按来源优先级填写，迭代至 Schema 和表单稳定。
+9. `finalize`：返回规范化结果、失败节点、缺项及可用成果。
+
+节点失败后跳过缺失依赖的步骤，其余能够完成的工作继续；子图结果交给父图统一汇合。
 
 ## 取值优先级
 
@@ -41,9 +39,15 @@
 
 ## 恢复与幂等
 
-同行属性服务是异步接口。提交前记录 submission intent，拿到任务 ID 后写入执行账本。轮询、
-验证码恢复或进程重启都复用同一个同行任务 ID。只有服务端明确给出 `retry` 动作时才能创建新
-尝试。
+同行属性服务是异步接口。提交前记录 submission intent，拿到任务 ID 后写入子图 checkpoint；
+进程重启和正常外部轮询都复用同一 ID。提交结果未知时拒绝盲目重复 POST。
+
+子图继承父图 saver，以独立命名空间保存成功节点、原任务 ID、失败节点与等待起点。
+登录或验证码需求转失败结果，在商品资料处理点简短说明；运营完成外部处理后，可主动重试一次，
+继续原同行任务。不是通过旧人工交互中断恢复，也不取消尚在正常运行的外部任务。
+
+人工重试复用 Schema、JST 和成功采集。新同行证据会使依赖它的填写、动态 Schema 步骤重新计算；
+未完成的动态收敛可继续本轮尝试。新结果只进入候选，明确采用后才更新商品资料。
 
 模型调用使用统一重试服务；超时或额度错误按配置退避，并在允许时切换备用模型。确定性的契约
 错误不重试。
