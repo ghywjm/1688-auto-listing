@@ -1,4 +1,4 @@
-"""验证生产入口只暴露 Agent 主链和当前工作台。"""
+"""验证生产入口只暴露 Agent 主链与业务 API。"""
 
 from pathlib import Path
 
@@ -84,9 +84,8 @@ def test_retired_route_modules_and_frontend_tree_are_removed() -> None:
         "src/auto_listing/web/directory_ai_routes.py",
         "src/auto_listing/web/full_pipeline_routes.py",
         "src/auto_listing/web/input_upload_routes.py",
-        "frontend/src/pages",
-        "frontend/public/sample-api.js",
-        "frontend/public/sample-nav.js",
+        "frontend",
+        "tests/frontend",
         "docs/ui-preview",
     )
 
@@ -102,44 +101,3 @@ def test_production_bootstrap_does_not_read_retired_bailian_configuration() -> N
     assert "settings.bailian_app_id" not in bootstrap
     assert "settings.bailian_attribute_api_key" not in bootstrap
     assert "settings.bailian_attribute_app_id" not in bootstrap
-
-
-def test_frontend_router_has_one_production_page_set() -> None:
-    """前端不得继续装配第二套 live 页面或 preview 别名。"""
-    router = (ROOT / "frontend/src/router.js").read_text(encoding="utf-8")
-    main = (ROOT / "frontend/src/main.js").read_text(encoding="utf-8")
-
-    assert "/live/" not in router
-    assert "/preview/" not in router
-    assert "./pages/" not in main
-    assert "./api/client.js" not in main
-    assert "sampleTasks" not in main
-
-
-def test_current_workbench_can_resolve_publish_confirmation() -> None:
-    """移除旧详情页前，现用工作台必须能完成 Agent 发布确认。"""
-    api = (ROOT / "frontend/src/api/client.js").read_text(encoding="utf-8")
-    page = (ROOT / "frontend/src/components/ListingReview.vue").read_text(encoding="utf-8")
-    review = (ROOT / "frontend/src/composables/useListingReview.js").read_text(encoding="utf-8")
-
-    assert "getInteractions" in api
-    assert "resolveInteraction" in api
-    assert '我已审阅当前版本的商品资料' in page
-    assert 'canPublish && !confirm' in page
-    assert '/publish' in review and 'payload_sha256' in review
-
-
-def test_current_create_page_only_uses_session_assistant_api() -> None:
-    """助手只能进入 Agent Session 主链，不能重新引入已删除的作业接口。"""
-    api = (ROOT / "frontend/src/api/client.js").read_text(encoding="utf-8")
-    page = (ROOT / "frontend/src/composables/useCreateDraft.js").read_text(encoding="utf-8")
-
-    for endpoint in (
-        "/api/v2/agent/sessions",
-        "/assistant/turns",
-        "/assistant/actions/",
-    ):
-        assert endpoint in api
-    for obsolete in ("/api/jobs/", "full-pipeline", "submit-from-directory"):
-        assert obsolete not in api
-        assert obsolete not in page

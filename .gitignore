@@ -15,8 +15,6 @@ server.log
 .idea/
 .vscode/
 .worktrees/
-node_modules
-frontend/dist/
 .spreadsheet-preview/
 *.inspect.ndjson
 logs/

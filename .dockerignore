@@ -15,7 +15,4 @@ __pycache__/
 output/
 inputs/
 data/
-frontend/node_modules/
-frontend/dist/
-docs/ui-preview/
 tests/

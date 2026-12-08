@@ -30,3 +30,20 @@ def test_legacy_job_endpoint_is_removed(tmp_path: Path) -> None:
     response = _client(tmp_path).get("/api/jobs/JOB-001")
 
     assert response.status_code == 404
+
+
+def test_removed_ui_entrypoints_return_not_found(tmp_path: Path) -> None:
+    """所有旧页面与静态资源入口均不再提供界面。"""
+    client = _client(tmp_path)
+    for path in ("/", "/index.html", "/sample.html", "/help.html", "/assets/index.js"):
+        assert client.get(path).status_code == 404
+
+
+def test_oauth_callback_returns_data_without_embedded_ui(tmp_path: Path) -> None:
+    """授权回调保留输入数据，不再嵌入旧 HTML 或执行脚本。"""
+    response = _client(tmp_path).get(
+        "/callback", params={"code": "test-auth-code", "state": "test-state"}
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {"code": "test-auth-code", "state": "test-state"}

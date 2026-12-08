@@ -2,10 +2,10 @@
 
 当前生产主链以 Agent Session 为唯一创建入口。标题和属性由本地代码化能力执行；
 商品图片可手动管理，也可通过独立生图 API 2.0 制作。生图任务单独持久化与后台查询，
-在工作台整轮审核后导入成品，再确认商品资料、组装草稿和发布。
+通过接口整轮审核后导入成品，再确认商品资料、组装草稿和发布。
 
-浏览器使用一套 Web 工作区：任务列表、创建任务、执行工作台和运营配置。旧 `/api/jobs/*`、
-目录提交、同步属性、full-pipeline、旧 Vue 页面和静态预览均已下线。
+当前为纯 API 项目。原有前端页面、组件、样式、静态预览和构建产物已于 2026-12-08 删除，
+新 UI 尚未实现。任务、标题、属性、生图、人工审核、发布及运营配置接口继续保留。
 
 ## 本地启动
 
@@ -15,25 +15,17 @@
 cd "/Users/bln/1688商品发布/1688上架"
 python -m venv .venv
 .venv/bin/pip install -r requirements.txt
-cd frontend && npm ci
 ```
 
-后端和前端分别启动：
+启动后端：
 
 ```bash
 cd "/Users/bln/1688商品发布/1688上架"
 ./start_backend.sh
 ```
 
-```bash
-cd "/Users/bln/1688商品发布/1688上架"
-./frontend/start.sh
-```
-
-访问 `http://127.0.0.1:8080/#/tasks`。后端默认监听 `127.0.0.1:4060`，健康检查为
-`GET /health`。启动脚本读取项目根目录 `.env`，浏览器不保存 API Key。
-
-![当前工作区](img.png)
+后端默认监听 `127.0.0.1:4060`，健康检查为 `GET /health`。启动脚本读取项目根目录 `.env`。
+业务请求使用 `X-API-Key` 或 Bearer Token 鉴权。8080 页面服务已移除。
 
 ## 必要配置
 
@@ -55,27 +47,26 @@ cp .env.example .env
 浏览器自动化服务运行在运营电脑时，云端通过 Tailscale、WireGuard 等私网访问这些服务；
 不要直接把自动化端口暴露到公网。
 
-## Web 主流程
+## Session 与任务接口
 
-创建页左侧表单和右侧 AI 助手共用同一个草稿 Session。首次填写、上传素材或发送消息时按需
-创建 Session；文字草稿用 revision 做 CAS 更新，素材选择后立即上传，因此刷新页面可以恢复
-表单、素材、消息和待确认动作。
+商品资料与 AI 助手共用同一个草稿 Session。文字草稿使用 revision 做 CAS 更新，
+素材、消息、待确认动作和执行状态持久化到服务端，供后续客户端恢复。
 
-创建页面依次执行：
+调用顺序：
 
 1. `POST /api/v2/agent/sessions` 创建 Session。
 2. `PATCH /api/v2/agent/sessions/{session_id}/draft` 同步商品事实和发布策略。
 3. `POST /api/v2/agent/sessions/{session_id}/assets` 分槽位上传商品原图、SKU 图、细节图和视频；选择生图时确认正面图、原图用途及逐视觉规格依据。
 4. `POST /api/v2/agent/sessions/{session_id}/commit` 固化输入并创建 v2 任务。
 5. `POST /api/v2/agent/sessions/{session_id}/runs` 启动 Agent Run。
-6. 工作台读取任务、Run、事件、标题与属性能力和待处理交互；独立生图任务在工作台审核、返工并导入成品，图片待审不阻断标题和属性。
+6. 读取任务、Run、事件、标题与属性能力和待处理交互；独立生图任务通过接口审核、返工并导入成品，图片待审不阻断标题和属性。
 7. 单能力失败或等待人工处理时，只恢复对应能力，不重跑已完成分支。
-8. 自动处理后在商品表单确认完整资料并组装草稿，准备发布参数后明确发布。生图审核不等于商品发布。
+8. 自动处理后确认完整商品资料并组装草稿，准备发布参数后明确发布。生图审核不等于商品发布。
 
 AI 助手第一版可以检查输入缺口、查询任务进度和错误、修改草稿、创建任务，以及在服务端允许时
 恢复或重试单能力、停止任务。查询直接返回；修改、创建、恢复、重试和停止会先持久化为待确认
-动作，用户确认后才调用与页面按钮相同的命令服务。模型只解析白名单意图，不能直接执行业务；
-发布、删除任务和修改运营配置仍使用原页面操作。
+动作，用户确认后才调用命令服务。模型只解析白名单意图，不能直接执行业务；
+发布、删除任务和修改运营配置使用各自的业务接口。
 
 助手接口：
 
@@ -99,7 +90,7 @@ POST /api/v2/agent/sessions/{session_id}/assistant/actions/{action_id}/cancel
 }
 ```
 
-工作台读取与恢复接口：
+任务读取与恢复接口：
 
 ```text
 GET  /api/v2/tasks/{task_id}
@@ -154,7 +145,7 @@ DELETE /api/v2/tasks/{task_id}
 GET    /api/v2/tasks/{task_id}/events
 ```
 
-商品资料工作表单负责确认、草稿组装、参数准备及明确发布。下列 v2 接口保留给人工维护和故障排查：
+商品资料确认、草稿组装、参数准备及明确发布使用下列 v2 接口：
 
 ```text
 POST /api/v2/tasks/{task_id}/assemble-draft
@@ -170,12 +161,12 @@ POST /api/v2/tasks/{task_id}/publish
 
 ## 运营配置
 
-`config/operations.xlsx` 由运营配置页维护：
+`config/operations.xlsx` 通过运营配置接口维护：
 
 - `pricing_rules`：按款式编码配置数量报价阶梯。
 - `logistics_profiles`：按款式编码匹配运费模板。
 
-页面通过 `/api/v2/operations-config` 读取和保存，也支持 Excel 导入导出。任务汇合时锁定
+通过 `/api/v2/operations-config` 读取和保存，也支持 Excel 导入导出。任务汇合时锁定
 工作簿摘要，恢复任务不会静默换用后来修改的配置。
 
 ## 测试
@@ -183,16 +174,15 @@ POST /api/v2/tasks/{task_id}/publish
 ```bash
 .venv/bin/python -m compileall -q src
 .venv/bin/pytest -q
-cd frontend && npm run build
 git diff --check
 ```
 
-单元测试和构建成功只证明代码契约；真实发布验收仍需要可用的本地自动化登录态、模型额度、
+单元测试成功只证明代码契约；真实发布验收仍需要可用的本地自动化登录态、模型额度、
 1688 Token 和商品素材。
 
 ## 云端部署
 
-云服务器部署使用 Docker Compose，Nginx 托管前端并在服务端注入 API Key，FastAPI 只暴露
+云服务器部署使用 Docker Compose，Nginx 仅转发 API 并在服务端注入 API Key，FastAPI 只暴露
 在容器网络中。完整步骤见 [阿里云 ECS 部署](docs/deployment-aliyun.md)。
 
 ```bash

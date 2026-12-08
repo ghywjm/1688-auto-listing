@@ -11,18 +11,22 @@ BACKEND_DOCKERFILE = (ROOT / "Dockerfile").read_text(encoding="utf-8")
 SERVER = (ROOT / "src/auto_listing/web/server.py").read_text(encoding="utf-8")
 
 
-def test_only_frontend_publishes_a_host_port_and_backend_is_internal() -> None:
-    """验证宿主机只暴露前端端口，后端仅在容器网络可见。"""
+def test_only_api_gateway_publishes_a_host_port_and_backend_is_internal() -> None:
+    """移除页面后，API 仍通过网关访问，后端保持内部监听。"""
     assert '${WEB_PORT:-80}:80' in COMPOSE
-    backend = COMPOSE.split("frontend:", 1)[0]
+    backend = COMPOSE.split("api-gateway:", 1)[0]
     assert "ports:" not in backend
     assert 'expose:\n      - "4060"' in backend
 
 
-def test_nginx_injects_server_side_key_and_supports_spa_and_large_uploads() -> None:
-    """验证代理注入密钥并支持单页路由与任务快照体积。"""
+def test_nginx_preserves_api_proxy_without_serving_ui() -> None:
+    """保留密钥注入和上传代理，页面请求不再回落到旧 SPA。"""
     assert 'X-API-Key "${AUTO_LISTING_API_KEY}"' in NGINX
-    assert "try_files $uri $uri/ /index.html" in NGINX
+    assert "return 404;" in NGINX
+    assert "index.html" not in NGINX
+    assert "/usr/share/nginx/html" not in NGINX
+    assert "frontend:" not in COMPOSE
+    assert "/etc/nginx/templates/default.conf.template:ro" in COMPOSE
     assert "client_max_body_size 320m" in NGINX
     assert "proxy_pass http://backend:4060" in NGINX
 

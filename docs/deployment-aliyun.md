@@ -1,10 +1,10 @@
-# 阿里云 ECS 首版部署
+# 阿里云 ECS API 服务部署
 
-本方案面向混合部署：云服务器运行一个 Nginx 前端容器和一个 FastAPI 后端容器，浏览器自动化服务继续运行在运营电脑。云端与运营电脑必须先加入同一个 Tailscale、WireGuard 等私网，禁止把自动化服务端口直接暴露到公网。
+本方案面向混合部署：云服务器运行一个 Nginx API 网关容器和一个 FastAPI 后端容器，浏览器自动化服务继续运行在运营电脑。云端与运营电脑必须先加入同一个 Tailscale、WireGuard 等私网，禁止把自动化服务端口直接暴露到公网。
 
-用户打开同一个 Web 链接即可使用，不需要在浏览器输入 API Key；后端端口不对公网开放。
+当前仓库不提供 UI。网关继续转发 API，其他页面路径返回 404，后端端口不对公网开放。
 
-> 当前没有登录页面。Nginx 会代替浏览器给所有同源 API 请求注入密钥，因此任何能打开该网址的人都具备创建任务和正式发布能力。上线初期至少应通过 ECS 安全组只允许公司出口 IP；需要公开互联网访问时，应尽快在 SLB/应用网关或系统内补登录鉴权。
+> 网关会注入 API Key，能够访问网关的人具有业务操作权限。保留现有 ECS 安全组与私网限制；不要将网关公开给未授权访问者。
 
 ## 1. ECS 与目录准备
 
@@ -18,7 +18,7 @@ sudo chown -R 10001:10001 data config
 chmod 600 .env
 ```
 
-仓库中的 `config/operations.xlsx` 是当前运营工作簿；首次部署前确认它已存在。后续页面在线修改会直接写入这个挂载目录，升级镜像不会覆盖。
+仓库中的 `config/operations.xlsx` 是当前运营工作簿；首次部署前确认它已存在。后续接口修改会直接写入这个挂载目录，升级镜像不会覆盖。
 
 ## 2. 填写生产环境变量
 
@@ -36,12 +36,14 @@ TITLE_SEMANTIC_REVIEWER_MODEL=qwen3.6-plus-2026-04-02
 TITLE_SLOT_REPAIR_MODEL=qwen3.6-plus
 IMAGE_KEYWORD_FILTER_MODEL=qwen3.6-plus
 
-# 图片由用户素材表单管理，不配置自动生图服务。
+# 独立生图 API 配置；不使用时可留空。
+AUTO_LISTING_IMAGE_SERVICE_BASE_URL=
+AUTO_LISTING_IMAGE_SERVICE_API_TOKEN=
 ALIBABA_APP_KEY=
 ALIBABA_APP_SECRET=
 ALIBABA_ACCESS_TOKEN=
 
-# 云端 Web 入口；若前面还有反向代理，可改为 127.0.0.1:8080。
+# API 网关入口；可绑定指定内网地址。
 WEB_PORT=80
 AUTO_LISTING_PUBLIC_BASE_URL=https://<云端域名>
 
@@ -63,9 +65,9 @@ MODEL_FALLBACK_API_KEY=
 MODEL_FALLBACK_MODEL=
 ```
 
-不要把 `.env` 上传到 Git、镜像仓库、工单或聊天记录。修改 API Key 后需要同时重建/重启前后端容器，Compose 会把同一个值分别交给后端校验和 Nginx 注入。
+不要把 `.env` 上传到 Git、镜像仓库、工单或聊天记录。修改 API Key 后需要同时重启后端与 API 网关容器，Compose 会把同一个值分别交给后端校验和 Nginx 注入。
 
-云服务器应能通过私网访问上述本地服务。本机休眠、关机、断网或浏览器服务未启动时，依赖它们的能力会进入等待或失败状态，云端前端与任务历史仍可访问。
+云服务器应能通过私网访问上述本地服务。本机休眠、关机、断网或浏览器服务未启动时，依赖它们的能力会进入等待或失败状态，云端任务查询接口仍可访问。
 
 部署前从云服务器逐项检查私网连通性，路径按各服务真实健康接口填写：
 
@@ -75,7 +77,7 @@ curl --fail http://<运营电脑私网IP>:5090/health
 curl --fail http://<运营电脑私网IP>:<同行属性服务端口>/healthz
 ```
 
-标题图搜服务只接受图片 URL 或该服务机器上的本地路径。配置 `AUTO_LISTING_PUBLIC_BASE_URL` 后，标题节点会把云容器中的 Session 主图路径转换成同源素材 URL；本地图搜服务通过该 URL 下载图片。素材接口仍经过 Nginx 的服务端 API Key 注入，不在浏览器或 URL 中暴露密钥。
+标题图搜服务只接受图片 URL 或该服务机器上的本地路径。配置 `AUTO_LISTING_PUBLIC_BASE_URL` 后，标题节点会把云容器中的 Session 主图路径转换成同源素材 URL；本地图搜服务通过该 URL 下载图片。素材接口仍经过 API 网关 的服务端 API Key 注入，不在浏览器或 URL 中暴露密钥。
 
 ## 3. 校验并启动
 
@@ -87,7 +89,7 @@ docker compose ps
 curl --fail http://127.0.0.1/health
 ```
 
-浏览器访问 `http://<ECS 公网 IP>/#/tasks`。ECS 安全组只需要放行实际使用的 Web 端口（默认 TCP 80）；不要放行 4060。
+API 入口为 `http://<ECS 地址>/api/v2/`，不再提供 `/#/tasks` 等页面。ECS 安全组只需要放行实际使用的网关端口（默认 TCP 80）；不要放行 4060。
 
 若使用域名，建议在阿里云负载均衡或另一层受管网关终止 HTTPS，并将流量回源到本机 80。正式对公网开放前必须使用 HTTPS，避免运营数据在网络中明文传输。
 
@@ -95,12 +97,12 @@ curl --fail http://127.0.0.1/health
 
 按顺序完成一次非正式发布验收：
 
-1. `/health` 返回 `200`，任务列表可打开且浏览器请求中看不到 API Key。
-2. 创建测试任务，四类图片与两个视频都能形成同一份输入快照。
-3. 标题、属性的状态和最后错误可见，商品图片通过人工表单管理。
+1. `/health` 返回 `200`，`GET /api/v2/tasks` 可读取，`GET /` 返回 404。
+2. 创建测试任务，素材上传、Session 提交与 Run 创建可用。
+3. 标题、属性的状态和最后错误可通过接口读取，独立生图审核接口可用。
 4. 组装草稿后确认运营配置摘要已锁定。
 5. 智能详情页主动降级一次，确认仍可准备发布参数。
-6. 检查结构化校验结果，但不要在验收环境输入正式发布确认词。
+6. 检查结构化校验结果，但不要调用正式发布接口。
 7. 重启容器后确认任务、输入、运营配置仍存在。
 
 ## 5. 日常操作与回滚
@@ -110,7 +112,7 @@ curl --fail http://127.0.0.1/health
 ```bash
 docker compose ps
 docker compose logs --tail=200 backend
-docker compose logs --tail=200 frontend
+docker compose logs --tail=200 api-gateway
 ```
 
 升级前先做一致性备份。为了避免复制 SQLite 写入中的中间状态，先短暂停止服务：
@@ -126,9 +128,11 @@ docker compose up -d
 ```bash
 git pull --ff-only
 docker compose build
-docker compose up -d
+docker compose up -d --remove-orphans
 curl --fail http://127.0.0.1/health
 ```
+
+从旧 UI 版本升级时，`--remove-orphans` 用于移除原 `frontend` 容器，避免旧容器继续占用网关端口或提供历史页面。
 
 若新版本验收失败，切回已知可用提交，再重新构建启动；`data/` 和 `config/` 不随镜像回滚：
 

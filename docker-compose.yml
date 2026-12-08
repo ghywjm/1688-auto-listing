@@ -32,10 +32,10 @@ services:
         max-size: 20m
         max-file: "5"
 
-  frontend:
-    build:
-      context: .
-      dockerfile: frontend/Dockerfile
+  api-gateway:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./deploy/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
     restart: unless-stopped
     depends_on:
       backend:
