@@ -27,6 +27,7 @@ from auto_listing.services.attribute_result_v2_assembler import build_preflight_
 from auto_listing.services.draft_validation_service import validate_attribute_values
 from auto_listing.services.pricing_sku_compatibility import PricingSkuCompatibilityProtocol
 from auto_listing.services.schema_service import merge_sub_schema, parse_schema
+from auto_listing.services.title_validator import calculate_char_units
 
 REVIEW_PATH = "listing_review.json"
 EDITABLE = frozenset(
@@ -178,7 +179,17 @@ class ListingReviewService:
                     review.manual_required = True
                     review.failures[branch] = raw.get("failure_reason") or "自动结果不完整"
                 if branch == "title":
-                    incoming["title_candidates"] = raw.get("all_candidates", [])
+                    incoming["title_candidates"] = (
+                        [item["title"] for item in raw["review_candidates"]]
+                        if raw.get("review_candidates")
+                        else list(
+                            dict.fromkeys(
+                                title
+                                for title in raw.get("all_candidates", [])
+                                if calculate_char_units(title) == 60
+                            )
+                        )
+                    )
                     if raw.get("selected_title"):
                         incoming["selected_title"] = raw["selected_title"]
                 else:
@@ -511,7 +522,17 @@ class ListingReviewService:
                 if not raw.get("selected_title"):
                     raise PublishPreconditionError("候选没有可采用的最终标题")
                 incoming["selected_title"] = raw["selected_title"]
-                incoming["title_candidates"] = raw.get("all_candidates", [])
+                incoming["title_candidates"] = (
+                    [item["title"] for item in raw["review_candidates"]]
+                    if raw.get("review_candidates")
+                    else list(
+                        dict.fromkeys(
+                            title
+                            for title in raw.get("all_candidates", [])
+                            if calculate_char_units(title) == 60
+                        )
+                    )
+                )
             else:
                 partial = raw.get("partial_artifacts") or {}
                 candidate_category = partial.get("selected_category") or (

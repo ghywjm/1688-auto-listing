@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, JsonValue
 
 
 class ExecutionStatus(StrEnum):
@@ -33,6 +33,18 @@ class BusinessStatus(StrEnum):
     PARTIAL_SUCCESS = "PARTIAL_SUCCESS"  # 部分成功（有候选但质量不足）
     FAILED = "FAILED"  # 业务失败（无可用结果）
     NOT_APPLICABLE = "NOT_APPLICABLE"  # 不适用（如跳过）
+
+
+class TitleReviewCandidate(BaseModel):
+    """供运营选择的长度合格原文，其他硬校验和语义意见逐条保留。"""
+
+    title: str
+    round: int
+    char_units: int
+    hard_pass: bool
+    failure_codes: list[str] = Field(default_factory=list)
+    failure_reasons: list[str] = Field(default_factory=list)
+    semantic_review: dict[str, JsonValue] | None = None
 
 
 class TitleCapabilityResult(BaseModel):
@@ -75,14 +87,17 @@ class TitleCapabilityResult(BaseModel):
         description="所有候选标题（包括不合格的）。",
     )
 
+    review_candidates: list[TitleReviewCandidate] = Field(
+        default_factory=list,
+        description="所有轮次中长度合格的去重候选，交运营选择，不代表自动审核通过",
+    )
+
     # 质量信息
     valid_count: int = Field(default=0, ge=0, description="通过质量检查的候选数量")
     iterations: int = Field(default=0, ge=0, description="总迭代次数")
 
     # 失败原因
-    failure_reason: str | None = Field(
-        default=None, description="业务失败或执行失败的原因"
-    )
+    failure_reason: str | None = Field(default=None, description="业务失败或执行失败的原因")
 
     # 证据溯源
     evidence_artifact: str | None = Field(
@@ -147,9 +162,9 @@ def evaluate_title_result(
         valid_titles = [check.title for check in quality_checks if check.is_valid]
     else:
         candidate_set = set(candidates)
-        valid_titles = list(dict.fromkeys(
-            title for title in validated_candidates if title in candidate_set
-        ))
+        valid_titles = list(
+            dict.fromkeys(title for title in validated_candidates if title in candidate_set)
+        )
     expected_count = requested_count if requested_count is not None else len(candidates)
 
     # 确定执行状态

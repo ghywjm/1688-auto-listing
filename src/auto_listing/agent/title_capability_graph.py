@@ -20,6 +20,7 @@ from langgraph.graph.message import add_messages
 from auto_listing.domain.keyword_planning import NormalizedKeywordPlan
 from auto_listing.domain.title_capability import (
     TitleCapabilityResult,
+    TitleReviewCandidate,
     evaluate_title_result,
 )
 from auto_listing.domain.title_models import SlotIssue, TitleCandidate
@@ -100,6 +101,7 @@ class TitleGraphState(TitleGraphInput):
     platform_rules: str | None  # 平台规则（30条）
     title_candidates: list[TitleCandidate]
     validation_results: list[TitleValidationResult]
+    review_candidates: list[dict]
     semantic_review_result: dict | None
     identified_issues: list[SlotIssue]
     locked_valid_candidates: list[dict]
@@ -894,8 +896,21 @@ def validate_titles_node(state: TitleGraphState) -> dict:
         )
         validation_results.append(result)
 
+    choices = {item["title"]: dict(item) for item in state.get("review_candidates", [])}
+    for candidate, check in zip(title_candidates, validation_results):
+        if check.char_units == 60 and candidate.title not in choices:
+            choices[candidate.title] = {
+                "title": candidate.title,
+                "round": state.get("iteration", 0) + 1,
+                "char_units": check.char_units,
+                "hard_pass": check.is_valid,
+                "failure_codes": check.failure_codes,
+                "failure_reasons": check.failure_reasons,
+                "semantic_review": None,
+            }
     return {
         "validation_results": validation_results,
+        "review_candidates": list(choices.values()),
     }
 
 
@@ -952,6 +967,10 @@ def identify_issues_node(state: TitleGraphState) -> dict:
         for item in review_result.get("candidate_checks", [])
         if isinstance(item, dict)
     }
+    choices = {item["title"]: dict(item) for item in state.get("review_candidates", [])}
+    for candidate in title_candidates:
+        if candidate.title in choices and candidate.candidate_index in semantic_checks:
+            choices[candidate.title]["semantic_review"] = semantic_checks[candidate.candidate_index]
     locked_by_index: dict[int, dict[str, Any]] = {
         int(item["candidate_index"]): dict(item)
         for item in state.get("locked_valid_candidates", [])
@@ -1026,6 +1045,7 @@ def identify_issues_node(state: TitleGraphState) -> dict:
         "locked_valid_candidates": locked,
         "failed_candidate_slots": failed_slots,
         "identified_issues": identified_issues,
+        "review_candidates": list(choices.values()),
     }
 
 
@@ -1133,6 +1153,9 @@ def finalize_node(state: TitleGraphState) -> dict:
             max(1, state.get("max_iterations", 4)),
         ),
     )
+    result.review_candidates = [
+        TitleReviewCandidate.model_validate(item) for item in state.get("review_candidates", [])
+    ]
 
     # 持久化结果到 Artifact Store
     if session_id:
@@ -1192,6 +1215,7 @@ def initialize_title_node(state):
         "platform_rules": None,
         "title_candidates": [],
         "validation_results": [],
+        "review_candidates": [],
         "semantic_review_result": None,
         "identified_issues": [],
         "locked_valid_candidates": [],

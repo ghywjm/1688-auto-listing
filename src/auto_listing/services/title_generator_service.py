@@ -26,10 +26,7 @@ class TitleCandidate(BaseModel):
     title: str = Field(description="标题文本")
     title_direction: str = Field(description="标题方向")
     used_template_name: str = Field(description="使用的模板名称")
-    difference_tags: list[str] = Field(
-        default_factory=list,
-        description="差异化标签"
-    )
+    difference_tags: list[str] = Field(default_factory=list, description="差异化标签")
     risk_notes: str = Field(default="", description="风险提示")
 
 
@@ -60,7 +57,9 @@ class TitleGeneratorService:
         from auto_listing.config.model_config import get_service_model, get_service_temperature
 
         self.model_name = model_name or get_service_model("title_generator")
-        self.temperature = temperature if temperature is not None else get_service_temperature("title_generator")
+        self.temperature = (
+            temperature if temperature is not None else get_service_temperature("title_generator")
+        )
         self.retry_config = retry_config or ModelRetryConfig.from_env()
 
     def generate_titles(
@@ -110,10 +109,12 @@ class TitleGeneratorService:
         )
 
         # 构建 Prompt
-        prompt = ChatPromptTemplate.from_messages([
-            ("system", self._get_system_prompt()),
-            ("human", self._get_user_prompt()),
-        ])
+        prompt = ChatPromptTemplate.from_messages(
+            [
+                ("system", self._get_system_prompt()),
+                ("human", self._get_user_prompt()),
+            ]
+        )
 
         # 准备输入
         import json
@@ -455,6 +456,7 @@ secondary_core只是其中排序靠前的一个，不是唯一辅助核心。
 # TitleSemanticReviewer - 标题语义质检节点
 # ============================================================
 
+
 class CandidateCheck(BaseModel):
     """单个候选标题的质检结果。"""
 
@@ -465,14 +467,42 @@ class CandidateCheck(BaseModel):
     template_status: str = Field(description="模板检查：pass/fail")
     difference_status: str = Field(description="差异性检查：pass/fail")
     semantic_score: int = Field(ge=0, le=100, description="语义质量分数（0-100）")
-    failure_codes: list[str] = Field(
-        default_factory=list,
-        description="失败码列表"
-    )
-    failure_reasons: list[str] = Field(
-        default_factory=list,
-        description="失败原因列表"
-    )
+    failure_codes: list[str] = Field(default_factory=list, description="失败码列表")
+    failure_reasons: list[str] = Field(default_factory=list, description="失败原因列表")
+    warning_codes: list[str] = Field(default_factory=list, description="非阻断审核提示")
+    warning_reasons: list[str] = Field(default_factory=list, description="供运营参考的审核建议")
+
+    @model_validator(mode="after")
+    def difference_is_advisory(self):
+        """候选差异只提示运营，不能使一条自身合格的标题失效。"""
+        if self.difference_status == "fail" or "DIFFERENCE_INSUFFICIENT" in self.failure_codes:
+            self.warning_codes = list(
+                dict.fromkeys([*self.warning_codes, "DIFFERENCE_INSUFFICIENT"])
+            )
+            if "DIFFERENCE_INSUFFICIENT" in self.failure_codes:
+                self.warning_reasons = list(
+                    dict.fromkeys([*self.warning_reasons, *self.failure_reasons])
+                )
+            elif not self.warning_reasons:
+                self.warning_reasons = ["与其他候选表达方向相近，请运营比较选择"]
+            self.failure_codes = [
+                code for code in self.failure_codes if code != "DIFFERENCE_INSUFFICIENT"
+            ]
+            if (
+                not self.failure_codes
+                and all(
+                    status == "pass"
+                    for status in (
+                        self.stacking_status,
+                        self.fluency_status,
+                        self.template_status,
+                    )
+                )
+                and self.semantic_score >= 75
+            ):
+                self.overall_status = "pass"
+                self.failure_reasons = []
+        return self
 
 
 class SemanticReviewResult(BaseModel):
@@ -512,7 +542,11 @@ class TitleSemanticReviewer:
         from auto_listing.config.model_config import get_service_model, get_service_temperature
 
         self.model_name = model_name or get_service_model("title_semantic_reviewer")
-        self.temperature = temperature if temperature is not None else get_service_temperature("title_semantic_reviewer")
+        self.temperature = (
+            temperature
+            if temperature is not None
+            else get_service_temperature("title_semantic_reviewer")
+        )
         self.retry_config = retry_config or ModelRetryConfig.from_env()
 
     def review_titles(
@@ -544,10 +578,12 @@ class TitleSemanticReviewer:
         )
 
         # 构建 Prompt
-        prompt = ChatPromptTemplate.from_messages([
-            ("system", self._get_system_prompt()),
-            ("human", self._get_user_prompt()),
-        ])
+        prompt = ChatPromptTemplate.from_messages(
+            [
+                ("system", self._get_system_prompt()),
+                ("human", self._get_user_prompt()),
+            ]
+        )
 
         # 准备输入
         import json
@@ -612,7 +648,7 @@ class TitleSemanticReviewer:
 4. 不存在语义断裂、矛盾或生硬拼接；
 5. 不存在为了补足长度而机械填词；
 6. 符合该标题实际使用的模板；
-7. 与其他本轮标题及已经锁定标题具有实质差异，不是只调整词序或替换少量同义词。
+7. 比较候选间的表达差异并给出建议；候选相似不影响单条标题自身是否合格。
 
 ────────────────────────
 一、检查边界
@@ -689,10 +725,10 @@ class TitleSemanticReviewer:
 
 4. difference_status
 - pass：与其他本轮标题及锁定标题存在实质差异；
-- fail：只是词序调整、同义替换或方向高度重复。
+- fail：只是词序调整、同义替换或方向高度重复；仅作提示，不影响overall_status。
 
 5. semantic_score
-取值范围为0到100，仅用于合格标题之间的最终排序：
+取值范围为0到100，按单条标题自身质量评分，不得因与其他候选相似扣分；合格标题之间按此分数排序：
 - 90～100：表达优秀，方向清晰，组合自然；
 - 80～89：表达良好；
 - 75～79：基本合格；
@@ -703,7 +739,6 @@ class TitleSemanticReviewer:
 - stacking_status=pass；
 - fluency_status=pass；
 - template_status=pass；
-- difference_status=pass；
 - semantic_score大于等于75。
 否则必须为fail。
 
@@ -716,10 +751,11 @@ class TitleSemanticReviewer:
 - KEYWORD_STACKING：存在明显关键词堆砌；
 - SEMANTIC_NOT_FLUENT：标题不自然或修饰关系不清楚；
 - TEMPLATE_NOT_MATCHED：标题与标记模板不匹配；
-- DIFFERENCE_INSUFFICIENT：与其他标题缺少实质差异；
 - SEMANTIC_CONFLICT：标题内部存在明显语义冲突；
 - UNNATURAL_LENGTH_FILLING：存在明显为凑长度机械填词；
 - FACT_CONFLICT：标题表达与商品信息存在明显事实冲突。
+
+差异不足只写入warning_codes=["DIFFERENCE_INSUFFICIENT"]和warning_reasons，不能写入failure_codes，也不能据此降低总体合格判定。
 
 通过时：
 
