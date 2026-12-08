@@ -18,7 +18,7 @@
 2. `search_category` / `query_jushuitan`：取得官方候选与真实商品、SKU 事实。
 3. `resolve_category` / `query_schema` / `split_schema`：匹配唯一叶子类目并拆分官方表单。
 4. `query_customization`：查询并选择合法定制服务。
-5. `submit_peer_data` / `poll_peer_data` / `wait_peer_data`：提交同行采集，正常运行时沿中断查询原任务。
+5. `submit_peer_data` / `poll_peer_data`：提交同行采集，正常运行时在异步轮询节点查询原任务。
 6. `clean_peer_data`：清洗同行商品、属性和值，保留跨同行频次及出处。
 7. `fixed_config` / `evaluate_peer_relevance`：加载策略，多模态模型只筛选真实同行证据。
 8. `fill_attributes` / `dynamic_schema`：按来源优先级填写，迭代至 Schema 和表单稳定。
@@ -40,9 +40,16 @@
 ## 恢复与幂等
 
 同行属性服务是异步接口。提交前记录 submission intent，拿到任务 ID 后写入子图 checkpoint；
-进程重启和正常外部轮询都复用同一 ID。提交结果未知时拒绝盲目重复 POST。
+提交成功后同时保存等待起点，之前的类目、库存查询和提交耗时不消耗等待预算。
+进程重启和正常轮询都复用同一 ID。提交结果未知时拒绝盲目重复 POST。
 
 子图继承父图 saver，以独立命名空间保存成功节点、原任务 ID、失败节点与等待起点。
+同行正常排队或运行时，`poll_peer_data` 在线程中执行有超时限制的 HTTP 查询，通过异步等待让出事件循环。
+它不再发出 `WAITING_EXTERNAL` 中断，也不依赖标题结束后 Scheduler 才能发出的恢复 tick。
+轮询节点内部循环不增加图步数，不影响现有递归预算。
+恢复时先查询原任务：已完成则接收结果，远端失败/验证码则保留真实原因；只有仍运行且预算耗尽才超时。
+轮询前已持久化 ID 和等待起点，进程中断后重新执行轮询节点，不重提远端任务或重跑成功兄弟节点。
+
 登录或验证码需求转失败结果，在商品资料处理点简短说明；运营完成外部处理后，可主动重试一次，
 继续原同行任务。不是通过旧人工交互中断恢复，也不取消尚在正常运行的外部任务。
 

@@ -53,8 +53,10 @@ def test_submit_journal_prevents_repeat_after_checkpoint_gap(tmp_path):
     peer = Mock()
     peer.submit.return_value = "real-task-id"
     deps = AttributeCapabilityDependencies(peer_collector=peer, submission_journal_dir=tmp_path)
-    assert submit_peer_data_node(initial(), deps) == {"peer_task_id": "real-task-id"}
-    assert submit_peer_data_node(initial(), deps) == {"peer_task_id": "real-task-id"}
+    submitted = submit_peer_data_node(initial(), deps)
+    assert submitted["peer_task_id"] == "real-task-id"
+    assert submitted["peer_started_at"] > 0
+    assert submit_peer_data_node(initial(), deps) == submitted
     peer.submit.assert_called_once()
 
 

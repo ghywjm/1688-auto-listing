@@ -8,8 +8,6 @@ from dataclasses import dataclass
 from typing import Any, TypedDict
 
 from langgraph.graph import START, END, StateGraph
-from langgraph.types import interrupt
-from langgraph.errors import GraphInterrupt
 
 from auto_listing.domain.attribute_facts import (
     JushuitanProductFacts,
@@ -118,7 +116,6 @@ def prepare_input_node(state):
         "product_name": state["product_name"].strip(),
         "category_name": state["category_name"].strip(),
         "error": None,
-        "peer_started_at": state.get("peer_started_at", time.time()),
     }
 
 
@@ -140,7 +137,10 @@ def submit_peer_data_node(state, deps):
         if journal.exists():
             record = json.loads(journal.read_text())
             if record.get("task_id"):
-                return {"peer_task_id": record["task_id"]}
+                return {
+                    "peer_task_id": record["task_id"],
+                    "peer_started_at": record.get("peer_started_at", state.get("peer_started_at")),
+                }
             raise ValueError("同行提交结果不确定，需核对服务队列并补回 task_id；禁止自动重复 POST")
         with journal.open("x") as handle:
             handle.write(json.dumps({"status": "SUBMITTING"}))
@@ -151,57 +151,57 @@ def submit_peer_data_node(state, deps):
         target_product_count=state.get("target_product_count", 10),
         minimum_comment_count=state.get("minimum_comment_count", 10),
     )
+    started_at = time.time()
     if journal is not None:
         temp = journal.with_suffix(".tmp")
-        temp.write_text(json.dumps({"status": "SUBMITTED", "task_id": task_id}))
+        temp.write_text(
+            json.dumps({"status": "SUBMITTED", "task_id": task_id, "peer_started_at": started_at})
+        )
         temp.replace(journal)
-    return {"peer_task_id": task_id}
+    return {"peer_task_id": task_id, "peer_started_at": started_at}
 
 
 async def poll_peer_data_node(state, deps):
-    if state.get("peer_started_at") is None:
-        raise TimeoutError("同行属性旧断点缺少等待起点，请人工补全")
-    if time.time() - state["peer_started_at"] > deps.poll_timeout_seconds:
-        raise TimeoutError("同行属性等待已超时，保留已有资料并转人工补全")
+    """异步查询原同行任务，独立于标题推进；终态先于等待预算判断。"""
     collector = _required(deps.peer_collector, "同行属性异步服务未配置")
     if (
         state.get("attribute_retry_count", 0) > 0
         and state.get("peer_status", {}).get("status") == "WAITING_FOR_HUMAN"
     ):
-        await asyncio.to_thread(collector.resume, state["peer_task_id"])
-    snapshot = await asyncio.to_thread(collector.poll, state["peer_task_id"])
-    status = snapshot["status"]
-    if status == "COMPLETED":
-        return {"peer_raw": snapshot, "peer_status": snapshot}
-    if status == "WAITING_FOR_HUMAN":
-        return {
-            "peer_status": snapshot,
-            "node_failures": {
-                **state.get("node_failures", {}),
-                "poll_peer_data": "同行采集需要人工处理登录或验证码",
-            },
-            "failed_node": state.get("failed_node") or "poll_peer_data",
-        }
-    if status == "FAILED":
-        raise ValueError(
-            f"同行采集任务失败：{state['peer_task_id']}；{snapshot.get('error') or snapshot.get('error_message') or ''}"
+        await asyncio.wait_for(
+            asyncio.to_thread(collector.resume, state["peer_task_id"]),
+            timeout=deps.poll_timeout_seconds,
         )
-    if status not in {"WAITING_FOR_HUMAN", "QUEUED", "RUNNING"}:
-        raise ValueError(f"同行未知任务状态：{status}")
-    return {"peer_status": snapshot}
-
-
-async def wait_peer_data_node(state):
-    status = state["peer_status"]["status"]
-    interrupt(
-        {
-            "type": "WAITING_EXTERNAL",
-            "task_id": state["peer_task_id"],
-            "status": status,
-            "message": "同行任务仍在运行，继续查询原任务",
-        }
-    )
-    return {}
+    while True:
+        snapshot = await asyncio.wait_for(
+            asyncio.to_thread(collector.poll, state["peer_task_id"]),
+            timeout=deps.poll_timeout_seconds,
+        )
+        status = snapshot["status"]
+        if status == "COMPLETED":
+            return {"peer_raw": snapshot, "peer_status": snapshot}
+        if status == "WAITING_FOR_HUMAN":
+            return {
+                "peer_status": snapshot,
+                "node_failures": {
+                    **state.get("node_failures", {}),
+                    "poll_peer_data": "同行采集需要人工处理登录或验证码",
+                },
+                "failed_node": state.get("failed_node") or "poll_peer_data",
+            }
+        if status == "FAILED":
+            raise ValueError(
+                f"同行采集任务失败：{state['peer_task_id']}；"
+                f"{snapshot.get('error') or snapshot.get('error_message') or ''}"
+            )
+        if status not in {"QUEUED", "RUNNING"}:
+            raise ValueError(f"同行未知任务状态：{status}")
+        if state.get("peer_started_at") is None:
+            raise TimeoutError("同行属性旧断点缺少等待起点，请人工补全")
+        remaining = deps.poll_timeout_seconds - (time.time() - state["peer_started_at"])
+        if remaining <= 0:
+            raise TimeoutError("同行属性等待已超时，保留已有资料并转人工补全")
+        await asyncio.sleep(min(deps.poll_interval_seconds, remaining))
 
 
 def clean_peer_data_node(state, deps):
@@ -448,7 +448,6 @@ def create_attribute_capability_graph(dependencies=None):
         ("query_customization", lambda s: query_customization_node(s, deps)),
         ("submit_peer_data", lambda s: submit_peer_data_node(s, deps)),
         ("poll_peer_data", lambda s: poll_peer_data_node(s, deps)),
-        ("wait_peer_data", wait_peer_data_node),
         ("clean_peer_data", lambda s: clean_peer_data_node(s, deps)),
         ("fixed_config", lambda s: fixed_config_node(s, deps)),
         ("evaluate_peer_relevance", lambda s: evaluate_peer_relevance_node(s, deps)),
@@ -482,23 +481,20 @@ def create_attribute_capability_graph(dependencies=None):
                 missing = [key for key in prerequisites.get(name, ()) if not state.get(key)]
                 if missing:
                     raise ValueError("等待人工补全依赖：" + "、".join(missing))
-                if name in {"poll_peer_data", "wait_peer_data"}:
+                if name == "poll_peer_data":
                     result = await fn(state)
                 else:
                     result = await asyncio.wait_for(
                         asyncio.to_thread(fn, state), timeout=deps.poll_timeout_seconds
                     )
                 if (
-                    name == "wait_peer_data"
-                    or name == "poll_peer_data"
+                    name == "poll_peer_data"
                     and not result.get("peer_raw")
                     or name == "dynamic_schema"
                     and not result["dynamic_resolution"].get("is_converged")
                 ):
                     return result
                 return {**result, "completed_nodes": [*state.get("completed_nodes", []), name]}
-            except GraphInterrupt:
-                raise
             except Exception as exc:
                 return {
                     "node_failures": {
@@ -551,17 +547,6 @@ def create_attribute_capability_graph(dependencies=None):
     graph.add_edge("initialize", nodes[0][0])
     for index, (name, _) in enumerate(nodes):
         next_name = nodes[index + 1][0] if index + 1 < len(nodes) else "finalize"
-        if name == "poll_peer_data":
-            graph.add_conditional_edges(
-                name,
-                lambda s: (
-                    "done"
-                    if s.get("peer_raw") or "poll_peer_data" in s.get("node_failures", {})
-                    else "wait"
-                ),
-                {"done": "clean_peer_data", "wait": "wait_peer_data"},
-            )
-        else:
-            graph.add_edge(name, "poll_peer_data" if name == "wait_peer_data" else next_name)
+        graph.add_edge(name, next_name)
     graph.add_edge("finalize", END)
     return graph

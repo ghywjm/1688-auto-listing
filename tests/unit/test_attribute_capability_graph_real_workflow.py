@@ -169,11 +169,12 @@ async def test_external_peer_wait_has_persisted_deadline():
 
     deps = dependencies()
     deps.poll_timeout_seconds = 1
+    deps.peer_collector.poll.return_value = {"status": "RUNNING"}
     with pytest.raises(TimeoutError, match="等待已超时"):
         await poll_peer_data_node(
             {"peer_task_id": "task-1", "peer_started_at": time.time() - 2}, deps
         )
-    deps.peer_collector.poll.assert_not_called()
+    assert deps.peer_collector.poll.call_count == 1
     with pytest.raises(TimeoutError, match="旧断点缺少等待起点"):
         await poll_peer_data_node({"peer_task_id": "task-1"}, deps)
-    deps.peer_collector.poll.assert_not_called()
+    assert deps.peer_collector.poll.call_count == 2

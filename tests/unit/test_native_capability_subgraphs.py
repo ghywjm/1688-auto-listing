@@ -126,10 +126,9 @@ async def test_retry_uses_same_subgraph_and_preserves_successful_sibling(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_external_wait_survives_parent_rebuild_without_resubmission(tmp_path):
-    """正常外部等待恢复原任务，标题已经成功的节点不重复执行。"""
+async def test_normal_external_polling_finishes_without_parent_interrupt(tmp_path):
+    """正常采集在一次父图调用内持续查询；已完成父图再次读取不重复执行。"""
     deps = dependencies()
-    deps.peer_collector.poll.return_value = {"status": "RUNNING"}
     calls = []
 
     def title(_):
@@ -154,23 +153,23 @@ async def test_external_wait_survives_parent_rebuild_without_resubmission(tmp_pa
         image_urls=["https://example.test/main.jpg"],
         review_handler=Mock(return_value=True),
     )
-    waiting = await run_listing_agent(session, "", **args)
-    assert waiting["session_status"] == "WAITING_EXTERNAL"
-    args["review_handler"].assert_not_called()
-    for _ in range(2):
-        waiting = await run_listing_agent(session, "", resume_external=True, **args)
-        assert waiting["session_status"] == "WAITING_EXTERNAL"
-        args["review_handler"].assert_not_called()
-    deps.peer_collector.poll.return_value = {
-        "status": "COMPLETED",
-        "result": {"products": [{"attributes": {"材质": "棉", "功能": "保暖"}}]},
-    }
-    complete = await run_listing_agent(session, "", resume_external=True, **args)
+    ready = deps.peer_collector.poll.return_value
+    deps.peer_collector.poll.side_effect = [
+        {"status": "RUNNING"},
+        {"status": "QUEUED"},
+        {"status": "RUNNING"},
+        ready,
+    ]
+    complete = await run_listing_agent(session, "", **args)
     assert complete["attribute_result"].publishable
     assert complete["session_status"] == "REVIEW_REQUIRED"
     assert calls == ["title"]
     deps.peer_collector.submit.assert_called_once()
     assert deps.peer_collector.poll.call_count == 4
+    args["review_handler"].assert_called_once()
+    await run_listing_agent(session, "", **args)
+    assert deps.peer_collector.poll.call_count == 4
+    assert calls == ["title"]
 
 
 @pytest.mark.asyncio
