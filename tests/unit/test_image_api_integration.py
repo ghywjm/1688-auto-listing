@@ -83,6 +83,7 @@ def test_image_client_connects_directly_despite_environment_proxies(
                 monkeypatch.setattr(application, "create_app", inspect_application)
                 monkeypatch.setattr(application.uvicorn, "run", serve)
                 monkeypatch.setattr(application, "AssistantIntentParser", lambda: object())
+                monkeypatch.setattr(application, "configure_model_runtime_environment", lambda _settings: None)
                 settings = Settings(
                     project_root=tmp_path,
                     _env_file=None,
