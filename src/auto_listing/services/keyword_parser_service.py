@@ -12,14 +12,8 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field, model_validator
 
-from auto_listing.services.model_fallback_service import (
-    build_fallback_model_call,
-    model_request_timeout_seconds,
-)
-from auto_listing.services.retry_service import (
-    ModelRetryConfig,
-    invoke_model_with_fallback,
-)
+from auto_listing.services.model_fallback_service import invoke_listing_model
+from auto_listing.services.retry_service import ModelRetryConfig
 
 
 class RelevanceCheck(BaseModel):
@@ -198,57 +192,35 @@ class KeywordParserService:
             'task_type': task_type,
             'clean_titles': '\n'.join(f'{i+1}. {t}' for i, t in enumerate(clean_titles)),
         }
-        return invoke_model_with_fallback(
-            lambda: parse_keyword_response(self._generate_raw_once(prompt_input)),
-            self._fallback_call(prompt_input, parse_result=True),
-            self.retry_config,
-            operation="keyword_parser",
-        )
+        return self._call_model(prompt_input)[1]
 
     def generate_raw(self, prompt_input: dict) -> str:
         """调用模型并返回原始文本，结果校验由独立节点负责。"""
-        return invoke_model_with_fallback(
-            lambda: self._generate_raw_once(prompt_input),
-            self._fallback_call(prompt_input),
-            self.retry_config,
-            operation="keyword_parser",
-        )
+        return self._call_model(prompt_input)[0]
 
-    def _fallback_call(self, prompt_input: dict, *, parse_result: bool = False):
-        """为同一个关键词请求构造惰性备用调用。"""
-        def invoke_model(model):
-            """说明 invoke_model 的职责。"""
-            raw = self._generate_raw_once(prompt_input, model=model)
-            return parse_keyword_response(raw) if parse_result else raw
-
-        return build_fallback_model_call(
-            model_factory=ChatOpenAI,
-            primary_model_name=self.model_name,
-            temperature=self.temperature,
-            invoke_model=invoke_model,
-        )
-
-    def _generate_raw_once(self, prompt_input: dict, *, model=None) -> str:
-        """执行一次模型调用，并校验文本可被当前关键词契约解析。"""
-        llm = model or ChatOpenAI(
-            model=self.model_name,
-            temperature=self.temperature,
-            timeout=model_request_timeout_seconds(),
-            max_retries=0,
-        )
-
-        # 构建 Prompt
+    def _call_model(self, prompt_input: dict) -> tuple[str, KeywordParseResult]:
+        """提交关键词解析请求，同时返回模型原文和已校验的结果。"""
         prompt = ChatPromptTemplate.from_messages([
             ("system", self._get_system_prompt()),
             ("human", self._get_user_prompt()),
         ])
 
-        chain = prompt | llm
-        result = chain.invoke(prompt_input)
-        if not isinstance(result.content, str):
-            raise ValueError('关键词模型未返回文本响应')
-        parse_keyword_response(result.content)
-        return result.content
+        def invoke_model(model) -> tuple[str, KeywordParseResult]:
+            """读取 Chat Completions 或 Responses 返回的文本并解析。"""
+            message = (prompt | model).invoke(prompt_input)
+            raw = message.content if isinstance(message.content, str) else message.text
+            if not raw:
+                raise ValueError("关键词模型未返回文本响应")
+            return raw, parse_keyword_response(raw)
+
+        return invoke_listing_model(
+            model_factory=ChatOpenAI,
+            model_name=self.model_name,
+            temperature=self.temperature,
+            invoke_model=invoke_model,
+            retry_config=self.retry_config,
+            operation="keyword_parser",
+        )
 
     def _get_system_prompt(self) -> str:
         """获取系统提示词。"""

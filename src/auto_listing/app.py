@@ -64,17 +64,17 @@ DELETE_CONFIRMATION = "DELETE_EXPIRED_TASKS"
 def configure_model_runtime_environment(settings: Settings) -> None:
     """把 Settings 已解析的节点模型配置注入代码化模型运行时。"""
     values = {
-        "KEYWORD_PARSER_MODEL": settings.keyword_parser_model,
+        "LISTING_MODEL": settings.listing_model,
+        "LISTING_MODEL_BASE_URL": settings.listing_model_base_url,
+        "LISTING_MODEL_API_KEY": _secret_value(settings.listing_model_api_key),
+        "LISTING_MODEL_PROTOCOL": settings.listing_model_protocol,
+        "LISTING_MODEL_FALLBACK_BASE_URL": settings.listing_model_fallback_base_url,
+        "LISTING_MODEL_FALLBACK_API_KEY": _secret_value(settings.listing_model_fallback_api_key),
         "KEYWORD_PARSER_TEMPERATURE": settings.keyword_parser_temperature,
-        "KEYWORD_PLANNER_MODEL": settings.keyword_planner_model,
         "KEYWORD_PLANNER_TEMPERATURE": settings.keyword_planner_temperature,
-        "TITLE_GENERATOR_MODEL": settings.title_generator_model,
         "TITLE_GENERATOR_TEMPERATURE": settings.title_generator_temperature,
-        "TITLE_SEMANTIC_REVIEWER_MODEL": settings.title_semantic_reviewer_model,
         "TITLE_SEMANTIC_REVIEWER_TEMPERATURE": settings.title_semantic_reviewer_temperature,
-        "TITLE_SLOT_REPAIR_MODEL": settings.title_slot_repair_model,
         "TITLE_SLOT_REPAIR_TEMPERATURE": settings.title_slot_repair_temperature,
-        "IMAGE_KEYWORD_FILTER_MODEL": settings.image_keyword_filter_model,
         "IMAGE_KEYWORD_FILTER_TEMPERATURE": settings.image_keyword_filter_temperature,
         "ASSISTANT_MODEL": settings.assistant_model,
         "ASSISTANT_TEMPERATURE": settings.assistant_temperature,
@@ -174,7 +174,7 @@ def build_jushuitan_client(
 
 
 def build_attribute_dependencies(settings, http_client, alibaba_client=None):
-    """共用平台客户端，同行服务独立配置；缺配置不回退到百炼。"""
+    """装配属性链路的共享平台客户端、独立同行服务和模型筛选器。"""
     from auto_listing.agent.attribute_capability_graph import AttributeCapabilityDependencies
     from auto_listing.adapters.jushuitan_facts_gateway import JushuitanFactsGatewayAdapter
     from auto_listing.adapters.peer_attribute_http import PeerAttributeHttpAdapter
@@ -195,11 +195,7 @@ def build_attribute_dependencies(settings, http_client, alibaba_client=None):
         jushuitan_gateway=JushuitanFactsGatewayAdapter(jst) if jst else None,
         peer_collector=PeerAttributeHttpAdapter(base, key, client=http_client) if base else None,
         customization_gateway=alibaba,
-        peer_relevance_evaluator=PeerAttributeRelevanceEvaluator(
-            model_name=settings.attribute_relevance_model,
-            api_key=_secret_value(settings.attribute_model_api_key) or None,
-            base_url=settings.attribute_model_base_url,
-        ),
+        peer_relevance_evaluator=PeerAttributeRelevanceEvaluator(),
         poll_interval_seconds=settings.peer_attribute_poll_interval_seconds,
         poll_timeout_seconds=settings.peer_attribute_poll_timeout_seconds,
         submission_journal_dir=settings.resolved_output_dir / ".state" / "peer_submissions",
@@ -315,14 +311,12 @@ def run_cleanup(
 def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     """装配单一 v2 运行时并启动 API 服务。"""
     configure_model_runtime_environment(settings)
-    # 代码化标题/属性 Graph 内部使用 LangChain OpenAI 兼容客户端。
-    # Settings 会读取 .env，但 LangChain 只读取进程环境，因此在装配主图前
-    # 显式同步凭证，避免把代码化能力误判为旧百炼工作流缺少凭证。
-    model_api_key = _secret_value(settings.attribute_model_api_key)
+    # 会话助手通过 LangChain 读取进程环境中的 OpenAI 配置。
+    model_api_key = _secret_value(settings.assistant_model_api_key)
     if model_api_key and not os.environ.get("OPENAI_API_KEY"):
         os.environ["OPENAI_API_KEY"] = model_api_key
-    if settings.attribute_model_base_url and not os.environ.get("OPENAI_BASE_URL"):
-        os.environ["OPENAI_BASE_URL"] = settings.attribute_model_base_url
+    if settings.assistant_model_base_url and not os.environ.get("OPENAI_BASE_URL"):
+        os.environ["OPENAI_BASE_URL"] = settings.assistant_model_base_url
     api_key = _secret_value(settings.api_key)
     if not api_key:
         raise ExternalConfigurationError("启动服务需要设置 AUTO_LISTING_API_KEY")

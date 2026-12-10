@@ -9,14 +9,18 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field, JsonValue
 
-from auto_listing.config.model_config import get_service_model, get_service_temperature
+from auto_listing.config.model_config import (
+    get_model_fallback_config,
+    get_service_model,
+    get_service_temperature,
+)
 from auto_listing.domain.assistant import (
     AssistantContextSnapshot,
     AssistantIntent,
     AssistantTurnIntent,
 )
 from auto_listing.services.model_fallback_service import (
-    build_fallback_model_call,
+    build_provider_model_call,
     model_request_timeout_seconds,
 )
 from auto_listing.services.retry_service import (
@@ -97,9 +101,10 @@ class AssistantIntentParser:
                 """使用注入的备用模型解析同一组消息。"""
                 return invoke(self.fallback_model)
         else:
-            fallback_call = build_fallback_model_call(
+            fallback_call = build_provider_model_call(
+                get_model_fallback_config(),
                 model_factory=ChatOpenAI,
-                primary_model_name=self.model_name,
+                model_name=self.model_name,
                 temperature=self.temperature,
                 invoke_model=invoke,
             )

@@ -114,7 +114,7 @@ def test_text_model_timeout_switches_to_configured_fallback(monkeypatch) -> None
     def fake_chat_openai(**kwargs):
         """说明 fake_chat_openai 的职责。"""
         created.append(kwargs)
-        if kwargs.get("base_url"):
+        if kwargs.get("base_url") == "https://fallback.example/v1":
             return RunnableLambda(lambda _: AIMessage(content=raw))
 
         def timeout(_):
@@ -126,9 +126,11 @@ def test_text_model_timeout_switches_to_configured_fallback(monkeypatch) -> None
     from auto_listing.services import keyword_parser_service as service_module
 
     monkeypatch.setattr(service_module, "ChatOpenAI", fake_chat_openai)
-    monkeypatch.setenv("MODEL_FALLBACK_BASE_URL", "https://fallback.example/v1")
-    monkeypatch.setenv("MODEL_FALLBACK_API_KEY", "fallback-key")
-    monkeypatch.setenv("MODEL_FALLBACK_MODEL", "fallback-text-vision")
+    monkeypatch.setenv("LISTING_MODEL_BASE_URL", "https://primary.example/v1")
+    monkeypatch.setenv("LISTING_MODEL_API_KEY", "primary-key")
+    monkeypatch.setenv("LISTING_MODEL_PROTOCOL", "responses")
+    monkeypatch.setenv("LISTING_MODEL_FALLBACK_BASE_URL", "https://fallback.example/v1")
+    monkeypatch.setenv("LISTING_MODEL_FALLBACK_API_KEY", "fallback-key")
 
     result = KeywordParserService(
         model_name="primary-text",
@@ -143,11 +145,13 @@ def test_text_model_timeout_switches_to_configured_fallback(monkeypatch) -> None
     assert result.product_anchor == "手套"
     assert len(created) == 2
     assert created[0]["model"] == "primary-text"
-    assert created[1]["model"] == "fallback-text-vision"
+    assert created[0]["use_responses_api"] is True
+    assert created[1]["use_responses_api"] is False
+    assert created[1]["model"] == "primary-text"
     assert created[1]["base_url"] == "https://fallback.example/v1"
 
 
-@pytest.mark.skip(reason="需要真实 OPENAI_API_KEY，手动集成测试")
+@pytest.mark.skip(reason="需要标题模型通道的真实凭证，手动集成测试")
 def test_parse_keywords_real_llm() -> None:
     """验证 test_parse_keywords_real_llm 对应的业务约束。"""
     parser = KeywordParserService(model_name="gpt-4o-mini")

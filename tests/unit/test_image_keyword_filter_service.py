@@ -100,7 +100,7 @@ class _FailoverChatOpenAI:
     def with_structured_output(self, schema, *, include_raw=False):
         """说明 with_structured_output 的职责。"""
         return _FailoverStructuredModel(
-            fallback=bool(self.kwargs.get("base_url")),
+            fallback=self.kwargs["base_url"] == "https://fallback.example/v1",
             expected=self.expected,
         )
 
@@ -121,6 +121,8 @@ def test_retries_once_when_model_returns_schema_list(monkeypatch):
         },
     ]
     monkeypatch.setattr(service_module, "ChatOpenAI", _FakeChatOpenAI)
+    monkeypatch.setenv("LISTING_MODEL_BASE_URL", "https://primary.example/v1")
+    monkeypatch.setenv("LISTING_MODEL_API_KEY", "primary-key")
 
     result = ImageKeywordFilterService(retry_config=ModelRetryConfig(max_attempts=2, initial_delay=0)).filter_candidate_terms(
         image_url="data:image/jpeg;base64,AA==",
@@ -142,6 +144,8 @@ def test_reports_raw_shape_after_structured_output_retries_exhausted(monkeypatch
     }
     _FakeChatOpenAI.responses = [malformed, malformed]
     monkeypatch.setattr(service_module, "ChatOpenAI", _FakeChatOpenAI)
+    monkeypatch.setenv("LISTING_MODEL_BASE_URL", "https://primary.example/v1")
+    monkeypatch.setenv("LISTING_MODEL_API_KEY", "primary-key")
 
     try:
         ImageKeywordFilterService(retry_config=ModelRetryConfig(max_attempts=2, initial_delay=0)).filter_candidate_terms(
@@ -165,9 +169,10 @@ def test_multimodal_timeout_switches_to_configured_fallback(monkeypatch):
     _FailoverChatOpenAI.created = []
     _FailoverChatOpenAI.expected = expected
     monkeypatch.setattr(service_module, "ChatOpenAI", _FailoverChatOpenAI)
-    monkeypatch.setenv("MODEL_FALLBACK_BASE_URL", "https://fallback.example/v1")
-    monkeypatch.setenv("MODEL_FALLBACK_API_KEY", "fallback-key")
-    monkeypatch.setenv("MODEL_FALLBACK_MODEL", "fallback-text-vision")
+    monkeypatch.setenv("LISTING_MODEL_BASE_URL", "https://primary.example/v1")
+    monkeypatch.setenv("LISTING_MODEL_API_KEY", "primary-key")
+    monkeypatch.setenv("LISTING_MODEL_FALLBACK_BASE_URL", "https://fallback.example/v1")
+    monkeypatch.setenv("LISTING_MODEL_FALLBACK_API_KEY", "fallback-key")
 
     result = ImageKeywordFilterService(
         model_name="primary-vision",
@@ -181,5 +186,5 @@ def test_multimodal_timeout_switches_to_configured_fallback(monkeypatch):
     assert result == expected
     assert len(_FailoverChatOpenAI.created) == 2
     assert _FailoverChatOpenAI.created[0]["model"] == "primary-vision"
-    assert _FailoverChatOpenAI.created[1]["model"] == "fallback-text-vision"
+    assert _FailoverChatOpenAI.created[1]["model"] == "primary-vision"
     assert _FailoverChatOpenAI.created[1]["api_key"] == "fallback-key"

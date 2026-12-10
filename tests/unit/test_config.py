@@ -93,9 +93,9 @@ def test_settings_load_local_browser_automation_endpoints(tmp_path: Path) -> Non
 def test_settings_expose_current_ai_provider_configuration(tmp_path: Path) -> None:
     """验证代码化标题和属性模型配置可用。"""
     settings = Settings(project_root=tmp_path)
-    assert hasattr(settings, "attribute_model_api_key")
-    assert hasattr(settings, "attribute_model_base_url")
-    assert hasattr(settings, "title_generator_model")
+    assert hasattr(settings, "listing_model_api_key")
+    assert hasattr(settings, "listing_model_base_url")
+    assert hasattr(settings, "listing_model")
 
 def test_settings_expose_operations_workbook_configuration(
     tmp_path: Path,

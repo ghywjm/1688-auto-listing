@@ -4,46 +4,68 @@ import importlib
 
 from auto_listing.config import Settings
 from auto_listing.config.model_config import (
+    get_listing_model_provider,
     get_model_config,
     get_model_fallback_config,
     get_service_model,
 )
 
 
-
-
-def test_settings_loads_per_node_model_configuration(tmp_path, monkeypatch) -> None:
-    """节点模型配置不能因为仅由 model_config 读取 os.environ 而丢失。"""
-    monkeypatch.delenv("IMAGE_KEYWORD_FILTER_MODEL", raising=False)
+def test_settings_loads_shared_listing_model_configuration(tmp_path, monkeypatch) -> None:
+    """统一模型和单节点温度都从项目环境文件读取。"""
+    monkeypatch.delenv("LISTING_MODEL", raising=False)
+    monkeypatch.delenv("IMAGE_KEYWORD_FILTER_TEMPERATURE", raising=False)
     env_file = tmp_path / ".env"
     env_file.write_text(
-        "IMAGE_KEYWORD_FILTER_MODEL=qwen3.5-plus\n"
+        "LISTING_MODEL=listing-test-model\n"
         "IMAGE_KEYWORD_FILTER_TEMPERATURE=0.25\n",
         encoding="utf-8",
     )
 
     settings = Settings(_env_file=env_file, project_root=tmp_path)
 
-    assert settings.image_keyword_filter_model == "qwen3.5-plus"
+    assert settings.listing_model == "listing-test-model"
     assert settings.image_keyword_filter_temperature == 0.25
 
 
 def test_runtime_applies_settings_to_model_registry(monkeypatch) -> None:
-    """服务运行时必须使用 Settings 中的节点模型，禁止静默回退默认模型。"""
-    monkeypatch.delenv("IMAGE_KEYWORD_FILTER_MODEL", raising=False)
+    """标题和属性使用同一模型名称，并按通道使用相应的接口。"""
+    monkeypatch.setenv("TITLE_GENERATOR_MODEL", "legacy-title-model")
+    monkeypatch.setenv("ATTRIBUTE_RELEVANCE_MODEL", "legacy-attribute-model")
+    for name in (
+        "LISTING_MODEL", "LISTING_MODEL_BASE_URL", "LISTING_MODEL_API_KEY",
+        "LISTING_MODEL_PROTOCOL", "LISTING_MODEL_FALLBACK_BASE_URL",
+        "LISTING_MODEL_FALLBACK_API_KEY", "IMAGE_KEYWORD_FILTER_TEMPERATURE",
+    ):
+        monkeypatch.delenv(name, raising=False)
     app_module = importlib.import_module("auto_listing.app")
     configure = getattr(app_module, "configure_model_runtime_environment", None)
     assert callable(configure)
     settings = Settings(
         _env_file=None,
-        image_keyword_filter_model="qwen3.5-plus",
+        listing_model="listing-test-model",
+        listing_model_base_url="https://primary.example/v1",
+        listing_model_api_key="primary-test-key",
+        listing_model_protocol="responses",
+        listing_model_fallback_base_url="https://fallback.example/v1",
+        listing_model_fallback_api_key="fallback-test-key",
         image_keyword_filter_temperature=0.25,
     )
 
     configure(settings)
 
-    assert get_service_model("image_keyword_filter") == "qwen3.5-plus"
+    listing_nodes = (
+        "keyword_parser", "keyword_planner", "title_generator", "title_semantic_reviewer",
+        "title_slot_repair", "image_keyword_filter", "attribute_relevance",
+    )
+    assert {get_service_model(node) for node in listing_nodes} == {"listing-test-model"}
     assert get_model_config()["image_keyword_filter"]["temperature"] == 0.25
+    primary = get_listing_model_provider()
+    fallback = get_listing_model_provider(fallback=True)
+    assert primary.enabled and primary.base_url == "https://primary.example/v1"
+    assert primary.use_responses_api is True
+    assert fallback.enabled and fallback.base_url == "https://fallback.example/v1"
+    assert fallback.use_responses_api is False
 
 
 def test_runtime_applies_six_minute_model_request_timeout(monkeypatch) -> None:

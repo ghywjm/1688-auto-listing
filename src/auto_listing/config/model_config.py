@@ -1,74 +1,58 @@
-"""模型配置管理。
-
-从环境变量加载模型配置，支持不同节点使用不同模型。
-"""
+"""读取标题、属性与会话助手的模型配置。"""
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 
 
 @dataclass(frozen=True)
-class ModelFallbackConfig:
-    """OpenAI 兼容备用模型 Provider 配置。"""
+class ModelProviderConfig:
+    """OpenAI 兼容模型服务的连接配置。"""
 
     base_url: str
-    api_key: str
-    model: str
+    api_key: str = field(repr=False)
+    model: str = ""
+    use_responses_api: bool | None = None
 
     @property
     def enabled(self) -> bool:
-        """只有地址和 Key 都存在时才允许执行外部切换。"""
+        """地址和密钥齐备时启用该服务。"""
         return bool(self.base_url and self.api_key)
 
 
 @lru_cache(maxsize=1)
 def get_model_config() -> dict[str, dict[str, str | float]]:
-    """获取模型配置。
-
-    从环境变量读取，支持为不同服务配置不同模型。
-
-    Returns:
-        配置字典，key 为服务名，value 为 {model, temperature}
-    """
+    """为标题和属性使用同一个模型名称，并读取各节点的温度。"""
+    listing_model = os.getenv("LISTING_MODEL", "gpt-6.1-sol")
     return {
-        # 1. 关键词解析（从同行标题提取关键词）
         "keyword_parser": {
-            "model": os.getenv("KEYWORD_PARSER_MODEL", "qwen3.6-flash"),
+            "model": listing_model,
             "temperature": float(os.getenv("KEYWORD_PARSER_TEMPERATURE", "0.3")),
         },
-
-        # 2. 关键词规划（P0/P1/P2/P3 分组）
         "keyword_planner": {
-            "model": os.getenv("KEYWORD_PLANNER_MODEL", "deepseek-v3.2"),
+            "model": listing_model,
             "temperature": float(os.getenv("KEYWORD_PLANNER_TEMPERATURE", "0.3")),
         },
-
-        # 3. 标题生成
         "title_generator": {
-            "model": os.getenv("TITLE_GENERATOR_MODEL", "qwen3.6-plus"),
+            "model": listing_model,
             "temperature": float(os.getenv("TITLE_GENERATOR_TEMPERATURE", "0.7")),
         },
-
-        # 4. 语义质检
         "title_semantic_reviewer": {
-            "model": os.getenv("TITLE_SEMANTIC_REVIEWER_MODEL", "qwen3.6-plus-2026-04-02"),
+            "model": listing_model,
             "temperature": float(os.getenv("TITLE_SEMANTIC_REVIEWER_TEMPERATURE", "0.3")),
         },
-
-        # 5. 槽位修复
         "title_slot_repair": {
-            "model": os.getenv("TITLE_SLOT_REPAIR_MODEL", "qwen3.6-plus"),
+            "model": listing_model,
             "temperature": float(os.getenv("TITLE_SLOT_REPAIR_TEMPERATURE", "0.5")),
         },
-
-        # 6. 多模态图片关键词相关性审核（过滤不相关词）
         "image_keyword_filter": {
-            "model": os.getenv("IMAGE_KEYWORD_FILTER_MODEL", "qwen3.6-plus"),
+            "model": listing_model,
             "temperature": float(os.getenv("IMAGE_KEYWORD_FILTER_TEMPERATURE", "0.3")),
         },
-
-        # 7. Session AI 助手意图解析
+        "attribute_relevance": {
+            "model": listing_model,
+            "temperature": 0.0,
+        },
         "assistant": {
             "model": os.getenv("ASSISTANT_MODEL", "qwen3.6-plus"),
             "temperature": float(os.getenv("ASSISTANT_TEMPERATURE", "0.2")),
@@ -102,19 +86,19 @@ def get_service_temperature(service_name: str) -> float:
     return float(config.get(service_name, {}).get("temperature", 0.3))
 
 
-def get_openai_api_key() -> str:
-    """获取 OpenAI API Key。"""
-    return os.getenv("OPENAI_API_KEY", "")
+def get_listing_model_provider(*, fallback: bool = False) -> ModelProviderConfig:
+    """读取标题和属性共用的主通道或备用通道。"""
+    prefix = "LISTING_MODEL_FALLBACK" if fallback else "LISTING_MODEL"
+    return ModelProviderConfig(
+        base_url=os.getenv(f"{prefix}_BASE_URL", "").strip().rstrip("/"),
+        api_key=os.getenv(f"{prefix}_API_KEY", "").strip(),
+        use_responses_api=not fallback and os.getenv("LISTING_MODEL_PROTOCOL") == "responses",
+    )
 
 
-def get_openai_base_url() -> str | None:
-    """获取 OpenAI Base URL。"""
-    return os.getenv("OPENAI_BASE_URL")
-
-
-def get_model_fallback_config() -> ModelFallbackConfig:
-    """读取备用中转站；模型名留空时由调用节点沿用主模型名。"""
-    return ModelFallbackConfig(
+def get_model_fallback_config() -> ModelProviderConfig:
+    """读取会话助手的备用通道，模型名留空时沿用助手主模型。"""
+    return ModelProviderConfig(
         base_url=os.getenv(
             "MODEL_FALLBACK_BASE_URL",
             "https://gpt.wlc-fyj.asia/v1",

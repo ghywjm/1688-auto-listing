@@ -38,8 +38,9 @@ cp .env.example .env
 主要配置分组：
 
 - 服务：`AUTO_LISTING_API_KEY`、输出目录、输入目录和请求体上限。
-- 代码化标题：图搜、生意参谋、搜索建议服务以及模型配置。
-- 代码化属性：同行属性异步服务、聚水潭、1688 类目与 Schema 凭证、相关性模型。
+- 代码化标题使用图搜、生意参谋和搜索建议服务。
+- 代码化属性使用同行属性异步服务、聚水潭、1688 类目与 Schema 凭证。
+- `LISTING_MODEL` 统一设置关键词解析、视觉审词、关键词规划、标题生成与质检、槽位修复及同行属性筛选的模型。主通道未启用时，调用 `LISTING_MODEL_FALLBACK_*` 配置的备用通道。
 - 图片：`AUTO_LISTING_IMAGE_SERVICE_BASE_URL` 与 `AUTO_LISTING_IMAGE_SERVICE_API_TOKEN` 成对配置独立生图服务；后台间隔由 `AUTO_LISTING_IMAGE_SERVICE_POLL_SECONDS` 配置。留空时手动管理图片。
 - 发布：1688 App Key、App Secret、Access Token、相册和运营工作簿。
 - 模型重试：统一超时、指数退避和备用 OpenAI 兼容中转站。

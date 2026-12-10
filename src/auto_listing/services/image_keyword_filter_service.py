@@ -10,15 +10,8 @@ from langchain_core.messages import HumanMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
-from auto_listing.services.model_fallback_service import (
-    build_fallback_model_call,
-    model_request_timeout_seconds,
-)
-from auto_listing.services.retry_service import (
-    ModelOutputError,
-    ModelRetryConfig,
-    invoke_model_with_fallback,
-)
+from auto_listing.services.model_fallback_service import invoke_listing_model
+from auto_listing.services.retry_service import ModelOutputError, ModelRetryConfig
 
 
 class VisualProductAnchor(BaseModel):
@@ -127,14 +120,6 @@ class ImageKeywordFilterService:
         Returns:
             ImageKeywordFilterResult: 过滤结果
         """
-        # 创建支持 Vision 的 LLM
-        llm = ChatOpenAI(
-            model=self.model_name,
-            temperature=self.temperature,
-            timeout=model_request_timeout_seconds(),
-            max_retries=0,
-        )
-
         # 构建多模态消息
         messages = [
             HumanMessage(
@@ -178,16 +163,12 @@ class ImageKeywordFilterService:
                 f"raw_content={raw_content!r}"[:1000]
             )
 
-        fallback_call = build_fallback_model_call(
+        return invoke_listing_model(
             model_factory=ChatOpenAI,
-            primary_model_name=self.model_name,
+            model_name=self.model_name,
             temperature=self.temperature,
             invoke_model=invoke_model,
-        )
-        return invoke_model_with_fallback(
-            lambda: invoke_model(llm),
-            fallback_call,
-            self.retry_config,
+            retry_config=self.retry_config,
             operation="image_keyword_filter",
         )
 

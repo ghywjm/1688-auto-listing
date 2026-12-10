@@ -9,14 +9,8 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
-from auto_listing.services.model_fallback_service import (
-    build_fallback_model_call,
-    model_request_timeout_seconds,
-)
-from auto_listing.services.retry_service import (
-    ModelRetryConfig,
-    invoke_model_with_fallback,
-)
+from auto_listing.services.model_fallback_service import invoke_listing_model
+from auto_listing.services.retry_service import ModelRetryConfig
 
 
 class KeywordItem(BaseModel):
@@ -123,14 +117,6 @@ class KeywordPlannerService:
         Returns:
             KeywordPlanningResult: 规划结果
         """
-        # 创建 LLM
-        llm = ChatOpenAI(
-            model=self.model_name,
-            temperature=self.temperature,
-            timeout=model_request_timeout_seconds(),
-            max_retries=0,
-        )
-
         # 构建 Prompt
         prompt = ChatPromptTemplate.from_messages([
             ("system", self._get_system_prompt()),
@@ -158,16 +144,12 @@ class KeywordPlannerService:
                 chains[id(model)] = chain
             return KeywordPlanningResult.model_validate(chain.invoke(prompt_input))
 
-        fallback_call = build_fallback_model_call(
+        return invoke_listing_model(
             model_factory=ChatOpenAI,
-            primary_model_name=self.model_name,
+            model_name=self.model_name,
             temperature=self.temperature,
             invoke_model=invoke_model,
-        )
-        return invoke_model_with_fallback(
-            lambda: invoke_model(llm),
-            fallback_call,
-            self.retry_config,
+            retry_config=self.retry_config,
             operation="keyword_planner",
         )
 

@@ -5,12 +5,10 @@ import json
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from auto_listing.config.model_config import get_service_model, get_service_temperature
 from auto_listing.domain.attribute_facts import PeerAttributeCandidate
-from auto_listing.services.model_fallback_service import build_fallback_model_call
-from auto_listing.services.retry_service import (
-    ModelRetryConfig,
-    invoke_model_with_fallback,
-)
+from auto_listing.services.model_fallback_service import invoke_listing_model
+from auto_listing.services.retry_service import ModelRetryConfig
 
 
 class RankedPeerValue(BaseModel):
@@ -141,40 +139,21 @@ class PeerAttributeRelevanceEvaluator:
         *,
         model=None,
         model_name=None,
-        api_key=None,
-        base_url=None,
         timeout_seconds=240,
         retry_config: ModelRetryConfig | None = None,
     ):
+        """设置同行筛选的模型、请求超时和重试配置。"""
         self.model = model
         self.model_name = model_name
-        self.api_key = api_key
-        self.base_url = base_url
         self.timeout_seconds = timeout_seconds
         self.retry_config = retry_config or ModelRetryConfig.from_env()
 
     def evaluate(self, image_url, evidence):
         """只把主图和清洗后的同行属性发送给模型。"""
-        import os
         from langchain_core.messages import HumanMessage, SystemMessage
         from langchain_openai import ChatOpenAI
-        from auto_listing.config.model_config import get_service_model
         from auto_listing.services.main_image_input import model_image_url
 
-        active_model_name = (
-            self.model_name
-            or os.getenv("ATTRIBUTE_RELEVANCE_MODEL")
-            or get_service_model("image_keyword_filter")
-        )
-        model = self.model or ChatOpenAI(
-            model=active_model_name,
-            api_key=self.api_key,
-            base_url=self.base_url,
-            temperature=0,
-            timeout=self.timeout_seconds,
-            # 重试与 Provider 切换由统一模型边界控制，避免 SDK 内层重复重试。
-            max_retries=0,
-        )
         peer_data = peer_data_for_prompt(evidence)
         messages = [
             SystemMessage(content=SYSTEM_PROMPT),
@@ -209,18 +188,15 @@ class PeerAttributeRelevanceEvaluator:
             self.validate_result(result, evidence)
             return result
 
-        fallback_call = build_fallback_model_call(
+        return invoke_listing_model(
             model_factory=ChatOpenAI,
-            primary_model_name=active_model_name,
-            temperature=0,
+            model_name=self.model_name or get_service_model("attribute_relevance"),
+            temperature=get_service_temperature("attribute_relevance"),
             invoke_model=invoke_model,
-            timeout_seconds=self.timeout_seconds,
-        )
-        return invoke_model_with_fallback(
-            lambda: invoke_model(model),
-            fallback_call,
-            self.retry_config,
+            retry_config=self.retry_config,
             operation="peer_attribute_relevance",
+            timeout_seconds=self.timeout_seconds,
+            primary_model=self.model,
         )
 
     @staticmethod

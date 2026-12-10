@@ -26,15 +26,22 @@ chmod 600 .env
 
 ```dotenv
 AUTO_LISTING_API_KEY=<使用 openssl rand -hex 32 生成>
-# 代码化标题与属性模型（OpenAI 兼容接口）。
+# 标题和属性共用模型名称。主通道须允许后端 SDK 接入。
+LISTING_MODEL=gpt-6.1-sol
+LISTING_MODEL_BASE_URL=https://xingchiapi.com/v1
+LISTING_MODEL_PROTOCOL=responses
+LISTING_MODEL_API_KEY=
+# 主通道密钥留空时直接调用 Galaxy Data 的 Chat Completions。
+LISTING_MODEL_FALLBACK_BASE_URL=https://api.galaxydata.pro/v1
+LISTING_MODEL_FALLBACK_API_KEY=
+
+# 会话助手独立使用以下模型通道。
 OPENAI_API_KEY=
 OPENAI_BASE_URL=
-KEYWORD_PARSER_MODEL=qwen3.6-flash
-KEYWORD_PLANNER_MODEL=deepseek-v3.2
-TITLE_GENERATOR_MODEL=qwen3.6-plus
-TITLE_SEMANTIC_REVIEWER_MODEL=qwen3.6-plus-2026-04-02
-TITLE_SLOT_REPAIR_MODEL=qwen3.6-plus
-IMAGE_KEYWORD_FILTER_MODEL=qwen3.6-plus
+ASSISTANT_MODEL=qwen3.6-plus
+MODEL_FALLBACK_BASE_URL=https://gpt.wlc-fyj.asia/v1
+MODEL_FALLBACK_API_KEY=
+MODEL_FALLBACK_MODEL=
 
 # 独立生图 API 配置；不使用时可留空。
 AUTO_LISTING_IMAGE_SERVICE_BASE_URL=
@@ -57,12 +64,9 @@ SUGGEST_API_KEY=
 PEER_ATTRIBUTE_BASE_URL=http://<运营电脑私网IP>:<同行属性服务端口>
 PEER_ATTRIBUTE_API_KEY=
 
-# 模型调用统一重试与备用中转站。
+# 模型调用统一超时与重试。
 MODEL_REQUEST_TIMEOUT_SECONDS=360
 MODEL_RETRY_MAX_ATTEMPTS=3
-MODEL_FALLBACK_BASE_URL=https://gpt.wlc-fyj.asia/v1
-MODEL_FALLBACK_API_KEY=
-MODEL_FALLBACK_MODEL=
 ```
 
 不要把 `.env` 上传到 Git、镜像仓库、工单或聊天记录。修改 API Key 后需要同时重启后端与 API 网关容器，Compose 会把同一个值分别交给后端校验和 Nginx 注入。

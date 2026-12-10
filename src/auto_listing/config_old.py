@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -147,57 +147,48 @@ class Settings(BaseSettings):
     )
     peer_attribute_poll_interval_seconds: float = Field(default=2, gt=0)
     peer_attribute_poll_timeout_seconds: float = Field(default=60, gt=0)
-    attribute_relevance_model: str = Field(default="", validation_alias=AliasChoices("ATTRIBUTE_RELEVANCE_MODEL"))
-    attribute_model_api_key: SecretStr | None = Field(default=None, validation_alias=AliasChoices("OPENAI_API_KEY"))
-    attribute_model_base_url: str | None = Field(default=None, validation_alias=AliasChoices("OPENAI_BASE_URL"))
-    keyword_parser_model: str = Field(
-        default="qwen3.6-flash",
-        validation_alias=AliasChoices("KEYWORD_PARSER_MODEL"),
+    listing_model: str = Field(default="gpt-6.1-sol", validation_alias="LISTING_MODEL")
+    listing_model_base_url: str = Field(default="", validation_alias="LISTING_MODEL_BASE_URL")
+    listing_model_api_key: SecretStr | None = Field(
+        default=None, validation_alias="LISTING_MODEL_API_KEY",
+    )
+    listing_model_protocol: Literal["chat_completions", "responses"] = Field(
+        default="chat_completions", validation_alias="LISTING_MODEL_PROTOCOL",
+    )
+    listing_model_fallback_base_url: str = Field(
+        default="", validation_alias="LISTING_MODEL_FALLBACK_BASE_URL",
+    )
+    listing_model_fallback_api_key: SecretStr | None = Field(
+        default=None, validation_alias="LISTING_MODEL_FALLBACK_API_KEY",
     )
     keyword_parser_temperature: float = Field(
         default=0.3,
         validation_alias=AliasChoices("KEYWORD_PARSER_TEMPERATURE"),
     )
-    keyword_planner_model: str = Field(
-        default="deepseek-v3.2",
-        validation_alias=AliasChoices("KEYWORD_PLANNER_MODEL"),
-    )
     keyword_planner_temperature: float = Field(
         default=0.3,
         validation_alias=AliasChoices("KEYWORD_PLANNER_TEMPERATURE"),
-    )
-    title_generator_model: str = Field(
-        default="qwen3.6-plus",
-        validation_alias=AliasChoices("TITLE_GENERATOR_MODEL"),
     )
     title_generator_temperature: float = Field(
         default=0.7,
         validation_alias=AliasChoices("TITLE_GENERATOR_TEMPERATURE"),
     )
-    title_semantic_reviewer_model: str = Field(
-        default="qwen3.6-plus-2026-04-02",
-        validation_alias=AliasChoices("TITLE_SEMANTIC_REVIEWER_MODEL"),
-    )
     title_semantic_reviewer_temperature: float = Field(
         default=0.3,
         validation_alias=AliasChoices("TITLE_SEMANTIC_REVIEWER_TEMPERATURE"),
-    )
-    title_slot_repair_model: str = Field(
-        default="qwen3.6-plus",
-        validation_alias=AliasChoices("TITLE_SLOT_REPAIR_MODEL"),
     )
     title_slot_repair_temperature: float = Field(
         default=0.5,
         validation_alias=AliasChoices("TITLE_SLOT_REPAIR_TEMPERATURE"),
     )
-    image_keyword_filter_model: str = Field(
-        default="qwen3.6-plus",
-        validation_alias=AliasChoices("IMAGE_KEYWORD_FILTER_MODEL"),
-    )
     image_keyword_filter_temperature: float = Field(
         default=0.3,
         validation_alias=AliasChoices("IMAGE_KEYWORD_FILTER_TEMPERATURE"),
     )
+    assistant_model_api_key: SecretStr | None = Field(
+        default=None, validation_alias="OPENAI_API_KEY",
+    )
+    assistant_model_base_url: str | None = Field(default=None, validation_alias="OPENAI_BASE_URL")
     assistant_model: str = Field(
         default="qwen3.6-plus",
         validation_alias=AliasChoices("ASSISTANT_MODEL"),
