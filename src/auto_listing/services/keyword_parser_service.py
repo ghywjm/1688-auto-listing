@@ -19,7 +19,10 @@ from auto_listing.services.retry_service import ModelRetryConfig
 class RelevanceCheck(BaseModel):
     """相关性检查结果。"""
 
-    is_reliable: bool = Field(default=True, description="竞品标题是否可靠")
+    is_reliable: bool = Field(
+        default=True,
+        description="相关样本是否足以提取同类商品关键词，允许夹杂个别不相关样本或款式差异",
+    )
     relevance_status: str = Field(default="related", description="相关性状态：related/unrelated/partial")
     relevance_reason: str = Field(default="", description="相关性判断理由")
 
@@ -140,7 +143,7 @@ class KeywordParseResult(BaseModel):
             relevance_status="related"
         )
     )
-    product_anchor: str = Field(default="", description="商品主体锚点")
+    product_anchor: str = Field(default="", description="当前商品名称，只填写一个字符串")
     keyword_groups: KeywordGroups = Field(default_factory=KeywordGroups)
     risk_control: RiskControl = Field(default_factory=RiskControl)
 
@@ -192,10 +195,10 @@ class KeywordParserService:
             'task_type': task_type,
             'clean_titles': '\n'.join(f'{i+1}. {t}' for i, t in enumerate(clean_titles)),
         }
-        return self._call_model(prompt_input)[1]
+        return _require_usable_keywords(self._call_model(prompt_input)[1])
 
     def generate_raw(self, prompt_input: dict) -> str:
-        """调用模型并返回原始文本，结果校验由独立节点负责。"""
+        """返回通过结构约束的模型原文，供图节点保存和解析。"""
         return self._call_model(prompt_input)[0]
 
     def _call_model(self, prompt_input: dict) -> tuple[str, KeywordParseResult]:
@@ -207,11 +210,16 @@ class KeywordParserService:
 
         def invoke_model(model) -> tuple[str, KeywordParseResult]:
             """读取 Chat Completions 或 Responses 返回的文本并解析。"""
-            message = (prompt | model).invoke(prompt_input)
+            structured = model.with_structured_output(KeywordParseResult, include_raw=True)
+            response = (prompt | structured).invoke(prompt_input)
+            parsed = response["parsed"]
+            if parsed is None:
+                raise ValueError(f"关键词模型未返回有效的结构化结果：{response['parsing_error']}")
+            message = response["raw"]
             raw = message.content if isinstance(message.content, str) else message.text
             if not raw:
                 raise ValueError("关键词模型未返回文本响应")
-            return raw, parse_keyword_response(raw)
+            return raw, parsed
 
         return invoke_listing_model(
             model_factory=ChatOpenAI,
@@ -240,7 +248,7 @@ class KeywordParserService:
 8. keyword_groups 必须包含下面列出的全部分类字段，缺少对应词时明确输出空数组。
 
 【关键词分类标准】
-1. product_anchor：当前商品主体锚点，优先来自商品信息。
+1. product_anchor：单个商品名称字符串，优先来自商品信息。例如商品为保暖手套时，该字段的值为“手套”。
 2. core_keywords：核心商品词，可以是多个，第一个必需是最基础、最稳定、最能代表商品主体的标准主商品词。除第一个主商品词外，只要竞品标题中真实出现的词能够独立作为该商品名称、近义品类词、市场叫法、搜索叫法、行业叫法、同类商品泛称或可能用于指代当前商品，就应尽量保留在 core_keywords 中。
 3. auxiliary_category_words：辅助品类词、或相关品类词，只作参考，不作为标题主核心堆叠，只有明显属于其他商品主体、与当前商品明显不同的商品名称，才放入 auxiliary_category_words。
 4. long_tail_keywords：较长搜索短语，通常由核心词加属性、功能、场景、用途、描述组成。只供后续拆解和参考，不代表必须整句进入标题。
@@ -275,7 +283,10 @@ class KeywordParserService:
 
 【处理要求】
 
-1. 判断竞品标题是否与商品信息相关。
+1. 判断相关同行标题是否足以提取同类商品关键词。若有足够的同类样本，个别异类商品、
+   款式差异或未经本品证实的功能不影响提词，标记为 partial 且 is_reliable=true，
+   仅从相关样本提词。只有缺少足够的同类样本时才设置 is_reliable=false。
+   同行标题中的款式、规格和功能需要后续核验，不能作为本品已确认属性。
 2. 确定 product_anchor。
 3. 提取核心关键词、辅助品类词、长尾关键词、属性词、定位词、语境词、描述词、卖点词。
 4. 识别品牌词、平台词、促销噪声词、店铺词、违规词和谨慎词。
@@ -343,7 +354,11 @@ def parse_keyword_response(raw: str) -> KeywordParseResult:
             context[key] = context[name]
         if key not in context:
             raise ValueError(f'语境词分类缺失：{key}')
-    result = KeywordParseResult.model_validate(data)
+    return _require_usable_keywords(KeywordParseResult.model_validate(data))
+
+
+def _require_usable_keywords(result: KeywordParseResult) -> KeywordParseResult:
+    """拒绝没有可靠同行样本或缺少关键商品词的解析结果。"""
     if not result.product_anchor.strip():
         raise ValueError('商品锚点为空')
     if not result.relevance_check.is_reliable or result.relevance_check.relevance_status == 'unrelated':

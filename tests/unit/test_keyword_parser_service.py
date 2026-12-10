@@ -1,6 +1,7 @@
 """关键词解析当前结构化输出契约测试。"""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -8,6 +9,7 @@ from langchain_core.runnables import RunnableLambda
 
 from auto_listing.services.keyword_parser_service import (
     KeywordGroups,
+    KeywordParseResult,
     KeywordParserService,
     parse_keyword_response,
 )
@@ -112,16 +114,28 @@ def test_text_model_timeout_switches_to_configured_fallback(monkeypatch) -> None
     created: list[dict] = []
 
     def fake_chat_openai(**kwargs):
-        """说明 fake_chat_openai 的职责。"""
+        """记录两个通道绑定的结构化输出及底层模型配置。"""
         created.append(kwargs)
-        if kwargs.get("base_url") == "https://fallback.example/v1":
-            return RunnableLambda(lambda _: AIMessage(content=raw))
 
-        def timeout(_):
-            """说明 timeout 的职责。"""
-            raise TimeoutError("primary request timed out")
+        def with_structured_output(schema, *, include_raw):
+            """主通道超时后，备用通道继续要求商品主体为字符串。"""
+            assert schema is KeywordParseResult
+            assert schema.model_json_schema()["properties"]["product_anchor"]["type"] == "string"
+            assert include_raw
+            if kwargs.get("base_url") == "https://fallback.example/v1":
+                return RunnableLambda(lambda _: {
+                    "raw": AIMessage(content=raw),
+                    "parsed": parse_keyword_response(raw),
+                    "parsing_error": None,
+                })
 
-        return RunnableLambda(timeout)
+            def timeout(_):
+                """模拟主模型尚未返回关键词时超时。"""
+                raise TimeoutError("primary request timed out")
+
+            return RunnableLambda(timeout)
+
+        return SimpleNamespace(with_structured_output=with_structured_output)
 
     from auto_listing.services import keyword_parser_service as service_module
 
