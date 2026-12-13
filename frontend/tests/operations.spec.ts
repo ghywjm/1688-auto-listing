@@ -5,6 +5,59 @@ const config = {
   pricing_rules: [{ style_code: '款式二', begin_amount: 3, unit_price: 2.5 }],
 }
 
+test('空表保持表头，键盘新增后可逐格编辑、校验缺项并保存', async ({ page }) => {
+  let saved: unknown
+  await page.route('**/api/**', route => {
+    if (route.request().method() === 'PUT') saved = route.request().postDataJSON()
+    return route.fulfill({ json: saved ?? { logistics_profiles: [], pricing_rules: [] } })
+  })
+  await page.goto('/06-operations.html')
+  const shipping = page.getByRole('grid', { name: '物流配置' })
+  const pricing = page.getByRole('grid', { name: '数量报价' })
+  await expect(shipping.getByRole('columnheader')).toHaveCount(3)
+  await expect(pricing.getByRole('columnheader')).toHaveCount(4)
+  await expect(shipping.getByText('没有物流配置')).toBeVisible()
+  await expect(pricing.getByText('没有数量报价')).toBeVisible()
+  await page.getByRole('region', { name: '物流配置' }).getByRole('button', { name: '新增' }).press('Enter')
+  const code = shipping.getByRole('textbox', { name: '款式编码' })
+  await expect(code).toBeFocused()
+  await page.keyboard.type('A1')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.type('B')
+  await expect(code).toHaveValue('AB1')
+  await page.keyboard.press('Tab')
+  const template = shipping.getByRole('textbox', { name: '运费模板名称' })
+  await expect(template).toBeFocused()
+  await page.keyboard.insertText('模板一')
+  await page.keyboard.press('Tab')
+  await expect(shipping.getByRole('button', { name: '删除' })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(template).toBeFocused()
+  await page.getByRole('region', { name: '数量报价' }).getByRole('button', { name: '新增' }).press('Enter')
+  await expect(pricing.getByRole('textbox', { name: '款式编码' })).toBeFocused()
+  await page.keyboard.type('AB1')
+  await page.keyboard.press('Tab')
+  await expect(pricing.getByRole('spinbutton', { name: '起订量' })).toBeFocused()
+  await page.keyboard.type('1')
+  await page.keyboard.press('ArrowUp')
+  await page.getByRole('button', { name: '保存' }).press('Enter')
+  await expect(pricing.getByRole('spinbutton', { name: '单价' })).toBeFocused()
+  expect(saved).toBeUndefined()
+  await page.keyboard.type('3.5')
+  const amount = pricing.getByRole('spinbutton', { name: '起订量' })
+  await amount.fill('0')
+  await page.getByRole('button', { name: '保存' }).click()
+  await expect(amount).toBeFocused()
+  expect(saved).toBeUndefined()
+  await amount.fill('2')
+  await page.keyboard.press('Enter')
+  await expect(page.getByText('运营配置已保存')).toBeVisible()
+  expect(saved).toEqual({
+    logistics_profiles: [{ style_code: 'AB1', freight_template_name: '模板一' }],
+    pricing_rules: [{ style_code: 'AB1', begin_amount: 2, unit_price: 3.5 }],
+  })
+})
+
 test('两张表独立增删，提示缺失字段，按接口约定保存并读回', async ({ page }) => {
   let saved = config
   let writes = 0

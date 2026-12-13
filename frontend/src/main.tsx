@@ -1,15 +1,17 @@
+import { lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from 'react-router'
 import { api, taskPath, type TaskPage } from './api'
-import { href, pages, type PageKey } from './ui'
-import Tasks from './tasks/Tasks'
-import Detail from './tasks/Detail'
-import Review from './review/Review'
-import Images from './images/Images'
-import Progress from './publish/Progress'
-import Operations from './Operations'
+import { href, Page, pages, type PageKey } from './ui'
 import './styles.css'
+
+const Tasks = lazy(() => import('./tasks/Tasks'))
+const Detail = lazy(() => import('./tasks/Detail'))
+const Review = lazy(() => import('./review/Review'))
+const Images = lazy(() => import('./images/Images'))
+const Progress = lazy(() => import('./publish/Progress'))
+const Operations = lazy(() => import('./Operations'))
 
 const client = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
@@ -46,13 +48,15 @@ function TaskView({ page }: { page: Exclude<PageKey, 'tasks' | 'ops'> }) {
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={client}>
     <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<Tasks />} />
-        {(Object.keys(pages) as PageKey[]).map(page =>
-          <Route key={page} path={href(page)} element={page === 'tasks' ? <Tasks />
-            : page === 'ops' ? <Operations /> : <TaskView page={page} />} />)}
-        <Route path="*" element={<Navigate replace to={href('tasks')} />} />
-      </Routes>
+      <Suspense fallback={<Page pending error={null}><p className="lead">正在加载页面…</p></Page>}>
+        <Routes>
+          <Route path="/" element={<Tasks />} />
+          {(Object.keys(pages) as PageKey[]).map(page =>
+            <Route key={page} path={href(page)} element={page === 'tasks' ? <Tasks />
+              : page === 'ops' ? <Operations /> : <TaskView page={page} />} />)}
+          <Route path="*" element={<Navigate replace to={href('tasks')} />} />
+        </Routes>
+      </Suspense>
     </BrowserRouter>
   </QueryClientProvider>,
 )

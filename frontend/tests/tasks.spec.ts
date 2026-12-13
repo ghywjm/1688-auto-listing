@@ -45,7 +45,9 @@ test('跨页筛选任务，仅将已完成的手动发布草稿归入已完成�
     'GET /api/v2/agent/sessions/offline': { status: 503, json: { detail: '会话读取失败' } },
   })
   await page.goto('/01-tasks.html')
-  const table = page.getByRole('table')
+  const table = page.getByRole('grid', { name: '任务列表' })
+  await expect(table.getByRole('columnheader')).toHaveCount(7)
+  await expect(table.getByRole('columnheader', { name: '操作' })).toHaveCount(1)
   await expect(page.getByRole('button', { name: '待人工' })).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByText('共 2 条')).toBeVisible()
   await expect(table).toContainText('待核实商品')
@@ -59,11 +61,32 @@ test('跨页筛选任务，仅将已完成的手动发布草稿归入已完成�
   await expect(table.getByRole('row').filter({ hasText: '上架商品' })).toContainText('已发布')
   await page.getByRole('button', { name: '全部' }).click()
   await expect(page.getByText('共 5 条')).toBeVisible()
-  await table.getByRole('row').filter({ hasText: task.product_name }).getByRole('link', { name: '去处理' }).click()
+  await table.getByRole('row').filter({ hasText: task.product_name }).getByRole('link', { name: '去处理' }).press('Enter')
   await expect(page).toHaveURL('/03-detail.html?task_id=F%2B2')
   await expect(page.getByRole('heading', { name: task.product_name })).toBeVisible()
   await page.goBack()
   await expect(page.getByRole('button', { name: '全部' })).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('空任务表保留列标题，键盘切换筛选后显示对应空状态，加载失败单独提示', async ({ page }) => {
+  let failed = false
+  await mockApi(page, {
+    'GET /api/v2/tasks?page=1&page_size=100': () => failed
+      ? { status: 503, json: { detail: '任务服务暂不可用' } }
+      : { json: { total_pages: 1, items: [] } },
+  })
+  await page.goto('/01-tasks.html')
+  const table = page.getByRole('grid', { name: '任务列表' })
+  await expect(table.getByRole('columnheader', { name: '商品' })).toBeVisible()
+  await expect(table.getByText('暂无待人工处理的任务')).toBeVisible()
+  await expect(page.getByText('共 0 条')).toBeVisible()
+  await page.getByRole('button', { name: '运行中' }).press('Space')
+  await expect(table.getByText('暂无运行中的任务')).toBeVisible()
+  await expect(table.getByRole('link')).toHaveCount(0)
+  failed = true
+  await page.reload()
+  await expect(table.getByText('任务列表读取失败。任务服务暂不可用')).toBeVisible()
+  await expect(table.getByText('暂无运行中的任务')).toHaveCount(0)
 })
 
 test('缺省详情优先选择飞书任务，保留任务编号并提示同一记录的最新任务', async ({ page }) => {

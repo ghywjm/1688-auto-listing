@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { Button, Card, Chip, Label, ListBox, Select, TextArea, TextField, ToggleButton } from '@heroui/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { api, ApiError, json, taskPath, type Review, type Task } from '../api'
@@ -8,6 +9,14 @@ import {
   decisionLabels, imageId, prepareSubmission, readDraft, slotName, targetLabels,
   type Decision, type Decisions, type Generation, type Round, type Slot,
 } from './model'
+
+const stage = 'mt-[18px] grid grid-cols-[minmax(0,1fr)_340px] gap-x-4 gap-y-5 max-[761px]:grid-cols-1'
+const previewColumn = 'm-0 grid min-w-0 content-start justify-items-center gap-2.5'
+const previewFrame = 'grid aspect-[3/4] w-full max-w-[360px] scroll-mt-3 grid-cols-1 grid-rows-1 place-items-center overflow-hidden rounded-panel border border-solid border-line bg-white p-2 text-[14px] text-muted max-[761px]:max-w-[300px]'
+const rail = 'panel flex min-w-0 flex-col gap-3 self-start p-[18px] [&_h2]:m-0 [&_p]:m-0 [&_.lane-top]:m-0'
+const gallery = 'col-span-full grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-2.5'
+const hint = 'text-[13px] leading-[1.55] text-muted'
+const field = 'mt-1.5 w-full rounded-[10px] border border-solid border-line bg-white px-2.5 py-2 font-sans text-[13px] font-semibold text-ink enabled:hover:border-hovered focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[#2563eb]'
 
 export default function Images({ taskId, taskError }: TaskProps) {
   const path = taskPath(taskId)
@@ -32,12 +41,12 @@ export default function Images({ taskId, taskError }: TaskProps) {
     return <Page error={error} pending={pending}>
       <Heading taskId={taskId} progress={error ? `没有读到生图审核：${error.message}`
         : pending ? '正在读取生图审核…' : '这条任务还没有生图轮次。'} />
-      <div className="stage">
-        <figure className="review-main">
-          <div className="big-frame"><span>{error ? '图片读取失败' : pending ? '正在读取图片…' : '没有生图候选'}</span></div>
+      <div className={stage}>
+        <figure className={previewColumn}>
+          <div className={previewFrame}><span>{error ? '图片读取失败' : pending ? '正在读取图片…' : '没有生图候选'}</span></div>
         </figure>
-        <aside className="card rail"><h2>本张决定</h2></aside>
-        <div className="film" role="group" aria-label="本轮所有图片" />
+        <Card render={props => <aside {...props} />} className={rail}><h2>本张决定</h2></Card>
+        <div className={gallery} role="group" aria-label="本轮所有图片" />
       </div>
     </Page>
   }
@@ -58,9 +67,29 @@ function Heading({ taskId, progress, status, onSubmit }: {
     </div>
     <div className="actions">
       <Link className="btn ghost" to={href('tasks', taskId)}>返回任务</Link>
-      <button type="button" className="btn" data-submit-review="" disabled={!onSubmit} onClick={onSubmit}>提交本轮审核</button>
+      <Button className="btn" data-submit-review="" isDisabled={!onSubmit} onPress={onSubmit}>提交本轮审核</Button>
     </div>
   </div>
+}
+
+function ReviewSelect<T extends string | number>({ label, options, disabled, value, onChange }: {
+  label: string; options: { id: T; text: string }[]; disabled: boolean; value?: T; onChange: (value: T) => void
+}) {
+  return <Select isDisabled={disabled} value={value ?? null} onChange={key => onChange(key as T)}>
+    <Label className={`${hint} font-semibold`}>{label}</Label>
+    <Select.Trigger className={`${field} flex items-center justify-between gap-2 text-left`}>
+      <Select.Value />
+      <Select.Indicator className="size-4 shrink-0" />
+    </Select.Trigger>
+    <Select.Popover className="w-(--trigger-width) overflow-auto rounded-[10px] border border-solid border-line bg-white p-1 shadow-panel">
+      <ListBox className="outline-none">
+        {options.map(({ id, text }) => <ListBox.Item key={id} id={id} textValue={text}
+          className="cursor-pointer rounded-md px-2.5 py-2 text-[13px] text-ink outline-none data-hovered:bg-soft data-focused:bg-canvas data-selected:font-semibold data-focus-visible:outline-2 data-focus-visible:outline-solid data-focus-visible:-outline-offset-2 data-focus-visible:outline-[#2563eb]">
+          {text}
+        </ListBox.Item>)}
+      </ListBox>
+    </Select.Popover>
+  </Select>
 }
 
 type EditorProps = {
@@ -71,6 +100,7 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly }
   const client = useQueryClient()
   const frame = useRef<HTMLDivElement>(null)
   const reason = useRef<HTMLTextAreaElement>(null)
+  const fileInput = useRef<HTMLInputElement>(null)
   const { generation_revision: revision, remote } = generation
   const { images: slots, run_no, review_token } = round
   const pending = slots.filter(slot => slot.available_decisions?.length)
@@ -148,6 +178,7 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly }
   const rejected = !queued && !!review_token && last?.status === 'rejected'
   const locked = readOnly || !review_token || queued || submit.isPending
   const disabled = locked || upload.isPending || !!(slot && replacement(slot))
+  const uploadDisabled = readOnly || upload.isPending || submit.isPending
 
   function select(nextIndex: number) {
     setFeedback('')
@@ -184,88 +215,84 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly }
   return <Page pending={false} error={null} flag={queued ? '审核已排队' : rejected ? '上次审核被拒绝' : undefined}>
     <Heading taskId={taskId} progress={progress} status={draftStatus}
       onSubmit={locked || upload.isPending || !pending.length ? undefined : submitRound} />
-    <div className="stage">
-      <figure className="review-main">
-        <div ref={frame} className="big-frame">
+    <div className={stage}>
+      <figure className={previewColumn}>
+        <div ref={frame} className={previewFrame}>
           {!slot ? <span>没有生图候选</span> : src
-            ? <img src={src} alt={slotName(slot) + (replacement(slot) ? ' · 运营替换图' : '')} />
+            ? <img className="block size-full object-contain" src={src} alt={slotName(slot) + (replacement(slot) ? ' · 运营替换图' : '')} />
             : `${slotName(slot)} 暂无图片`}
         </div>
-        {slot && <figcaption className="image-navigation">
-          <button type="button" className="chip" data-previous="" disabled={upload.isPending || index === 0}
-            onClick={() => select(index - 1)}>上一张</button>
+        {slot && <figcaption className="flex w-full max-w-[360px] items-center justify-between gap-2 text-[13px] tabular-nums">
+          <Button className="chip" data-previous="" isDisabled={upload.isPending || index === 0}
+            onPress={() => select(index - 1)}>上一张</Button>
           <span data-current-image="" role="status">{slotName(slot)} · {index + 1} / {slots.length}</span>
-          <button type="button" className="chip" data-next="" disabled={upload.isPending || index === slots.length - 1}
-            onClick={() => select(index + 1)}>下一张</button>
+          <Button className="chip" data-next="" isDisabled={upload.isPending || index === slots.length - 1}
+            onPress={() => select(index + 1)}>下一张</Button>
         </figcaption>}
       </figure>
-      <aside className="card rail">
-        {!slot ? <div className="lane-top"><h2>本张决定</h2><span className="tag mute">无图位</span></div> : <>
-          <div className="lane-top"><h2>{slotName(slot)}</h2><span className={`tag ${tagClass(status)}`}>{status}</span></div>
-          {slot.client_variant_id && <p className="small muted">规格编号 {slot.client_variant_id}</p>}
-          <div className="decisions">
-            {allowed.length ? allowed.map(choice => <button key={choice} type="button" disabled={disabled}
-              className={`chip${picked?.decision === choice ? ' on' : ''}`} aria-pressed={picked?.decision === choice}
-              data-decision={choice} onClick={() => update({ decision: choice, attempt_id: choice === 'use_attempt'
+      <Card render={props => <aside {...props} />} className={rail}>
+        {!slot ? <div className="lane-top"><h2>本张决定</h2><Chip className="tag mute">无图位</Chip></div> : <>
+          <div className="lane-top"><h2>{slotName(slot)}</h2><Chip className={`tag ${tagClass(status)}`}>{status}</Chip></div>
+          {slot.client_variant_id && <p className={`${hint} break-normal wrap-anywhere`}>规格编号 {slot.client_variant_id}</p>}
+          <div className="flex flex-wrap gap-2">
+            {allowed.length ? allowed.map(choice => <ToggleButton key={choice} isDisabled={disabled}
+              className="chip" isSelected={picked?.decision === choice}
+              data-decision={choice} onPress={() => update({ decision: choice, attempt_id: choice === 'use_attempt'
                 ? picked?.attempt_id ?? slot.current_attempt_id ?? slot.history?.[0]?.attempt_id
-                : slot.current_attempt_id ?? undefined })}>{decisionLabels[choice]}</button>)
-              : <span className="small muted">这个图位没有可选决定</span>}
+                : slot.current_attempt_id ?? undefined })}>{decisionLabels[choice]}</ToggleButton>)
+              : <span className={hint}>这个图位没有可选决定</span>}
           </div>
-          {picked?.decision === 'use_attempt' && <label className="f"><span className="lab small muted">历史版本</span>
-            <select data-attempt="" disabled={disabled} value={picked.attempt_id}
-              onChange={event => update({ attempt_id: Number(event.target.value) })}>
-              {slot.history?.map(attempt => <option key={attempt.attempt_id} value={attempt.attempt_id}>
-                尝试 {attempt.attempt_id}{attempt.attempt_id === slot.current_attempt_id && ' · 当前'}
-              </option>)}
-            </select>
-          </label>}
+          {picked?.decision === 'use_attempt' && <ReviewSelect label="历史版本" disabled={disabled} value={picked.attempt_id}
+            onChange={attempt_id => update({ attempt_id })} options={(slot.history ?? []).map(({ attempt_id }) => ({
+              id: attempt_id, text: `尝试 ${attempt_id}${attempt_id === slot.current_attempt_id ? ' · 当前' : ''}`,
+            }))} />}
           {picked?.decision === 'reject' && <>
-            <label className="f"><span className="lab small muted">返工说明（必填）</span>
-              <textarea ref={reason} data-reason="" rows={3} disabled={disabled} value={picked.reason || ''}
-                onChange={event => update({ reason: event.target.value })} />
-            </label>
-            <label className="f"><span className="lab small muted">返工目标</span>
-              <select data-target="" disabled={disabled} value={picked.target ?? 'writer'}
-                onChange={event => update({ target: event.target.value as Decision['target'] })}>
-                {targets.map(target => <option key={target} value={target}>{targetLabels[target]}</option>)}
-              </select>
-            </label>
+            <TextField isRequired isDisabled={disabled} value={picked.reason || ''} onChange={reason => update({ reason })}>
+              <Label className={`${hint} font-semibold`}>返工说明（必填）</Label>
+              <TextArea ref={reason} data-reason="" rows={3} className={`${field} block resize-y break-normal wrap-anywhere`} />
+            </TextField>
+            <ReviewSelect label="返工目标" disabled={disabled} value={picked.target ?? 'writer'}
+              onChange={target => update({ target })} options={targets.map(id => ({ id, text: targetLabels[id] }))} />
           </>}
-          <section className="image-replacement">
-            <h3>运营替换图片</h3>
-            <p className="small muted">{replacement(slot) ? '此图位已保存运营上传图片。'
+          <section className="grid gap-2.5 border-0 border-t border-solid border-line pt-3.5">
+            <h3 className="m-0 text-[14px]">运营替换图片</h3>
+            <p className={hint}>{replacement(slot) ? '此图位已保存运营上传图片。'
               : '上传自己制作的成品，替换当前图位。支持 JPG、PNG、WebP，最大 20 MB。'}</p>
-            <label className="btn ghost">{replacement(slot) ? '重新上传替换图' : '上传替换图'}
-              <input type="file" data-replacement-file="" accept="image/jpeg,image/png,image/webp" hidden
-                disabled={readOnly || upload.isPending || submit.isPending} onChange={event => {
-                  const file = event.target.files?.[0]
-                  event.target.value = ''
-                  if (!file) return
-                  if (file.size > 20 * 1024 * 1024) setFeedback('图片不能超过 20 MB')
-                  else upload.mutate(file)
-                }} />
-            </label>
-            <p className="small" data-replacement-feedback="" role="status">{readOnly ? '此任务当前为只读状态。'
+            <Button className="btn ghost justify-self-start" isDisabled={uploadDisabled} onPress={() => fileInput.current?.click()}>
+              {replacement(slot) ? '重新上传替换图' : '上传替换图'}
+            </Button>
+            <input ref={fileInput} type="file" data-replacement-file="" accept="image/jpeg,image/png,image/webp" hidden
+              disabled={uploadDisabled} onChange={event => {
+                const file = event.target.files?.[0]
+                event.target.value = ''
+                if (!file) return
+                if (file.size > 20 * 1024 * 1024) setFeedback('图片不能超过 20 MB')
+                else upload.mutate(file)
+              }} />
+            <p className="text-[13px] leading-[1.55] break-normal wrap-anywhere" data-replacement-feedback="" role="status">{readOnly ? '此任务当前为只读状态。'
               : upload.isPending ? '正在上传并保存…' : feedback}</p>
           </section>
-          {!!review_token && !!allowed.length && <p className="small muted">为本轮待审图片逐张选择审核结果后，点击「提交本轮审核」。</p>}
+          {!!review_token && !!allowed.length && <p className={hint}>为本轮待审图片逐张选择审核结果后，点击「提交本轮审核」。</p>}
         </>}
-      </aside>
-      <div className="film" role="group" aria-label="本轮所有图片">
+      </Card>
+      <div className={gallery} role="group" aria-label="本轮所有图片">
         {slots.map((item, i) => {
           const thumb = preview(item)
           const choice = decisions[item.image_key]?.decision
-          return <button key={item.image_key} type="button" className="cell" data-slot={i} aria-pressed={index === i}
-            disabled={upload.isPending} onClick={() => {
+          return <ToggleButton key={item.image_key} data-slot={i} isSelected={index === i}
+            className="flex min-w-0 flex-col items-stretch gap-[3px] rounded-[10px] border border-solid border-line bg-white p-1 pb-2 text-start text-[13px] text-ink hover:border-hovered aria-pressed:border-ink aria-pressed:shadow-[inset_0_0_0_1px_var(--color-ink)]"
+            isDisabled={upload.isPending} onPress={() => {
               select(i)
               const element = frame.current!
               const top = element.getBoundingClientRect().top
               if (top < 0 || top >= window.innerHeight) element.scrollIntoView({ block: 'start' })
             }}>
-            <span className="cell-picture">{thumb ? <img alt="" loading="lazy" src={thumb} /> : '暂无图片'}</span>
-            <strong>{slotName(item)}</strong>
-            <span className="cell-status">{replacement(item) ? '运营替换图' : decisionLabels[choice] || labelStatus(item.status)}</span>
-          </button>
+            <span className="grid aspect-square w-full grid-cols-1 grid-rows-1 place-items-center overflow-hidden rounded-md bg-soft">
+              {thumb ? <img className="block size-full object-contain" alt="" loading="lazy" src={thumb} /> : '暂无图片'}
+            </span>
+            <strong className="mx-1 mt-[3px]">{slotName(item)}</strong>
+            <span className="mx-1 text-[12px] text-muted">{replacement(item) ? '运营替换图' : decisionLabels[choice] || labelStatus(item.status)}</span>
+          </ToggleButton>
         })}
       </div>
     </div>

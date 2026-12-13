@@ -1,3 +1,5 @@
+import { Fragment } from 'react'
+import { Button, Card, Chip } from '@heroui/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { api, json, taskPath, type Review, type Task } from '../api'
@@ -60,18 +62,20 @@ export default function Progress({ taskId, taskError, page }: TaskProps & { page
       <div className="title-save-row">
         {!assembly && <Link className="btn ghost" to={href('assembly', taskId)}>返回组装</Link>}
         <Link className="btn ghost" to={href('review', taskId)}>{assembly ? '返回' : '处理'}商品资料</Link>
-        <button className="btn" data-publish="" type="button" hidden={!status?.canPublish || !!error}
-          disabled={publish.isPending} onClick={() => review && publish.mutate(review.revision)}>
+        {status?.canPublish && !error && review && <Button className="btn" data-publish=""
+          isDisabled={publish.isPending} onPress={() => publish.mutate(review.revision)}>
           {publish.isPending ? '正在提交发布…' : '发布到 1688'}
-        </button>
+        </Button>}
       </div>
     </div>
     <p className="action-feedback" data-publish-feedback="" data-kind={kind} role="status">{feedback}</p>
-    <div className="flow">
-      <span className="flow-step done">商品资料确认</span><span className="flow-arrow">→</span>
-      <span className={assembly ? 'flow-step on' : 'flow-step'}>组装</span><span className="flow-arrow">→</span>
-      <span className="flow-step">准备发布</span><span className="flow-arrow">→</span>
-      <span className={assembly ? 'flow-step' : 'flow-step on'}>发布结果</span>
+    <div role="group" aria-label="发布流程" className="mt-[18px] mb-1 flex flex-wrap items-center gap-2 text-[13px]">
+      {['商品资料确认', '组装', '准备发布', '发布结果'].map((step, index) => <Fragment key={step}>
+        {index > 0 && <span aria-hidden="true" className="text-hovered">→</span>}
+        <Chip aria-current={step === name ? 'step' : undefined}
+          className={`rounded-full border border-solid px-3 py-1.5 ${step === name ? 'border-ink bg-ink text-white'
+            : index === 0 ? 'border-line bg-white text-ink' : 'border-line bg-white text-muted'}`}>{step}</Chip>
+      </Fragment>)}
     </div>
     {assembly ? <Assembly task={task} review={review} />
       : <Result task={task} review={review} canPublish={!!status?.canPublish && !error && !publish.isPending} />}
@@ -96,30 +100,32 @@ function Assembly({ task, review }: Details) {
   }
   return <>
     <div className="lanes">
-      <section className="card lane">
-        <div className="lane-top"><h3>组装草稿</h3><span className={`tag ${assembled ? 'ok' : 'wait'}`}>
+      <Card className="panel lane">
+        <Card.Header className="lane-top"><Card.Title>组装草稿</Card.Title><Chip className={`tag ${assembled ? 'ok' : 'wait'}`}>
           {!review ? '未开始' : assembled ? '已组装' : '待组装'}
-        </span></div>
+        </Chip></Card.Header>
         <ul className="steps"><li><span className={`dot ${assembled ? 'ok' : 'wait'}`} />
           <span>{!review ? '正在读取组装进度…' : assembled ? '商品资料和图片已组装为商品草稿。'
             : review.confirmed_revision == null ? '请先核对并确认商品资料。' : '商品资料已确认，正在等待组装结果。'}</span>
         </li></ul>
-      </section>
-      <section className="card lane">
-        <div className="lane-top"><h3>准备发布</h3><span className={`tag ${prepared ? 'ok' : 'wait'}`}>
+      </Card>
+      <Card className="panel lane">
+        <Card.Header className="lane-top"><Card.Title>准备发布</Card.Title><Chip className={`tag ${prepared ? 'ok' : 'wait'}`}>
           {!review ? '读取中' : prepared ? '校验完成' : '待校验'}
-        </span></div>
+        </Chip></Card.Header>
         <ul className="steps"><li><span className={`dot ${prepared ? 'ok' : 'wait'}`} />
           <span>{!review ? '正在读取素材准备与校验结果…' : prepared ? '素材和发布资料已准备完成。'
             : '组装完成后，将准备素材并校验发布资料。'}</span>
         </li></ul>
-      </section>
-      <section className="card lane">
-        <div className="lane-top"><h3>处理提示</h3><span className={`tag ${task ? tagClass(label) : 'mute'}`}>{label}</span></div>
+      </Card>
+      <Card className="panel lane">
+        <Card.Header className="lane-top"><Card.Title>处理提示</Card.Title>
+          <Chip className={`tag ${task ? tagClass(label) : 'mute'}`}>{label}</Chip>
+        </Card.Header>
         <ul className="steps">{problems.size ? [...problems].map(message =>
           <li key={message}><span className="dot warn" /><span>{message}</span></li>)
           : <li><span className="dot" /><span>{review ? '当前没有待处理问题。' : '正在读取处理提示…'}</span></li>}</ul>
-      </section>
+      </Card>
     </div>
     <p className="note">{!review ? '正在读取发布设置…' : review.publish_policy === 'DRAFT_ONLY'
       ? '当前设置为准备后手动发布。完成校验后，点击“发布到 1688”即可正式上架。'
@@ -129,19 +135,25 @@ function Assembly({ task, review }: Details) {
 
 function Result({ task, review, canPublish }: Details & { canPublish: boolean }) {
   const label = task ? labelState(task.state) : '读取中'
+  const rows = [
+    ['发布设置', task ? policyText(review?.publish_policy) : '读取中'],
+    ['任务状态', label],
+    ['商品编号', task ? task.published_item_id || '还没有' : '读取中'],
+    ['商品链接', !task ? '读取中' : task.product_url ? <a href={task.product_url}>{task.product_url}</a> : '还没有'],
+  ] as const
   return <>
-    <section className="card pad">
-      <div className="lane-top"><h2>这条任务</h2>
-        <span className={`tag ${task ? tagClass(label) : 'mute'}`} data-policy="">{label}</span>
-      </div>
-      <table className="kv"><tbody data-result="">
-        <tr><th>发布设置</th><td>{task ? policyText(review?.publish_policy) : '读取中'}</td></tr>
-        <tr><th>任务状态</th><td>{label}</td></tr>
-        <tr><th>商品编号</th><td>{task ? task.published_item_id || '还没有' : '读取中'}</td></tr>
-        <tr><th>商品链接</th><td>{!task ? '读取中' : task.product_url
-          ? <a href={task.product_url}>{task.product_url}</a> : '还没有'}</td></tr>
-      </tbody></table>
-    </section>
+    <Card className="panel p-[22px]">
+      <Card.Header className="lane-top"><h2 id="result-heading">这条任务</h2>
+        <Chip className={`tag ${task ? tagClass(label) : 'mute'}`} data-policy="">{label}</Chip>
+      </Card.Header>
+      <dl data-result="" aria-labelledby="result-heading" className="m-0">
+        {rows.map(([key, value]) => <div key={key}
+          className="grid grid-cols-[140px_minmax(0,1fr)] items-center border-b [border-bottom-style:solid] border-line last:border-b-0">
+          <dt className="px-4 py-3.5 text-[12px] font-semibold text-muted">{key}</dt>
+          <dd className="m-0 p-4 text-[14px] break-normal wrap-anywhere">{value}</dd>
+        </div>)}
+      </dl>
+    </Card>
     <p className="note">{!task ? '正在读取发布设置…' : task.last_error ? cleanError(task.last_error)
       : task.state === 'PUBLISH_UNKNOWN' ? '请先核对 1688 商家后台中的商品记录，再处理此任务。'
       : canPublish && review?.publish_policy === 'DRAFT_ONLY'

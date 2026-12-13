@@ -1,8 +1,8 @@
-import { ToggleButton } from '@heroui/react'
+import { Card, Chip, Table, ToggleButton } from '@heroui/react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router'
 import { labelState, productName, sourceLabel, tagClass } from '../labels'
-import { href, Page } from '../ui'
+import { href, Page, tableControlProps } from '../ui'
 import { loadTasks, workflowFor, workflowText } from './model'
 
 const filters = {
@@ -20,43 +20,53 @@ export default function Tasks() {
   const rows = data?.filter(row => filter === 'all' || row.group === filter)
 
   return <Page pending={isPending} error={error}>
-    <div className="toolbar">
-      <div className="chips" role="group" aria-label="按任务状态筛选">
-        {keys.map(key => <ToggleButton key={key} className={`chip${filter === key ? ' on' : ''}`}
+    <div className="mt-[22px] mb-3.5 flex items-center justify-between gap-4 max-[961px]:flex-wrap max-[961px]:gap-2">
+      <div className="flex flex-wrap gap-2" role="group" aria-label="按任务状态筛选">
+        {keys.map(key => <ToggleButton key={key} className="chip"
           isSelected={filter === key} onPress={() => {
             params.set('filter', key)
             setParams(params, { replace: true })
           }}>{filters[key][0]}</ToggleButton>)}
       </div>
-      <span className="task-count" role="status">{rows && `共 ${rows.length} 条`}</span>
+      <span className="text-[13px] whitespace-nowrap text-muted tabular-nums" role="status">{rows && `共 ${rows.length} 条`}</span>
     </div>
-    <section className="card task-table" aria-label="任务列表">
-      <table>
-        <thead><tr><th>商品</th><th>来源</th><th>标题</th><th>属性</th><th>生图</th><th>任务状态</th><th /></tr></thead>
-        <tbody>
-          {error ? <tr><td colSpan={7}>任务列表读取失败。{error.message}</td></tr>
-            : !rows ? <tr><td colSpan={7}>正在读取任务列表…</td></tr>
-            : !rows.length ? <tr><td colSpan={7} className="empty-list">{filters[filter][1]}</td></tr>
-            : rows.map(({ task, draftDone }) => {
+    <Card className="panel relative overflow-x-auto p-2" role="region" aria-label="任务列表">
+      <Table>
+        <Table.Content aria-label="任务列表" aria-busy={isPending}>
+          <Table.Header>
+            <Table.Column isRowHeader>商品</Table.Column>
+            <Table.Column>来源</Table.Column>
+            <Table.Column>标题</Table.Column>
+            <Table.Column>属性</Table.Column>
+            <Table.Column>生图</Table.Column>
+            <Table.Column>任务状态</Table.Column>
+            <Table.Column><span className="sr-only">操作</span></Table.Column>
+          </Table.Header>
+          <Table.Body renderEmptyState={() => error ? `任务列表读取失败。${error.message}`
+            : isPending ? '正在读取任务列表…' : <div className="py-8 text-center text-muted">{filters[filter][1]}</div>}>
+            {(error ? [] : rows ?? []).map(({ task, draftDone }) => {
               const state = draftDone ? '草稿已完成' : labelState(task.state)
-              return <tr key={task.task_id}>
-                <td><div className="prod">
-                  <div className="thumb">任务</div>
-                  <div><div className="name">{productName(task)}</div><div className="sub">{task.task_id}</div></div>
-                </div></td>
-                <td><span className="tag mute">{sourceLabel(task.source)}</span></td>
+              return <Table.Row key={task.task_id} id={task.task_id} textValue={productName(task)}>
+                <Table.Cell><div className="flex items-center gap-3">
+                  <div className="grid size-11 shrink-0 place-items-center rounded-xl bg-[#ececee] text-[11px] text-[#a1a1aa]">任务</div>
+                  <div><div className="font-[650]">{productName(task)}</div><div className="sub">{task.task_id}</div></div>
+                </div></Table.Cell>
+                <Table.Cell><Chip className="tag mute">{sourceLabel(task.source)}</Chip></Table.Cell>
                 {(['title', 'attributes', 'images'] as const).map(branch => {
                   const text = workflowText(workflowFor(task, branch))
-                  return <td key={branch}><span className={`tag ${tagClass(text)}`} title={text}>
+                  return <Table.Cell key={branch}><Chip className={`tag ${tagClass(text)}`} title={text}>
                     {text.length > 28 ? text.slice(0, 28) + '…' : text}
-                  </span></td>
+                  </Chip></Table.Cell>
                 })}
-                <td><span className={`tag ${tagClass(state)}`}>{state}</span></td>
-                <td><Link className="btn" to={href('detail', task.task_id)}>去处理</Link></td>
-              </tr>
+                <Table.Cell><Chip className={`tag ${tagClass(state)}`}>{state}</Chip></Table.Cell>
+                <Table.Cell focusMode="child">
+                  <Link className="btn" to={href('detail', task.task_id)} {...tableControlProps}>去处理</Link>
+                </Table.Cell>
+              </Table.Row>
             })}
-        </tbody>
-      </table>
-    </section>
+          </Table.Body>
+        </Table.Content>
+      </Table>
+    </Card>
   </Page>
 }

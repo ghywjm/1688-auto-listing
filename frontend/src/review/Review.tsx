@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Button, Card, Chip, Disclosure, Label, TextArea, TextField, ToggleButton } from '@heroui/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router'
 import { api, json, taskPath, type Review, type Task } from '../api'
@@ -7,6 +8,8 @@ import { href, Page, type TaskProps } from '../ui'
 
 type Feedback = { text: string; kind?: 'ok' | 'error' }
 type Action = { kind: 'adopt' } | { kind: 'save' | 'confirm'; title: string }
+
+const candidate = 'mt-2.5 flex items-center justify-between gap-3 rounded-[14px] border border-solid border-line px-3.5 py-3 break-normal wrap-anywhere [&>div]:min-w-0 [&>.tag]:shrink-0'
 
 export default function ReviewPage({ taskId, taskError }: TaskProps) {
   const client = useQueryClient()
@@ -88,65 +91,66 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
         <p className="lead" data-confirm-description="">{error ? `没有读到商品资料：${error.message}`
           : review ? confirmation : '正在读取商品资料与发布设置…'}</p>
       </div>
-      <button className="btn" data-confirm="" type="button" disabled={disabled}
-        onClick={() => change.mutate({ kind: 'confirm', title })}>
+      <Button className="btn" data-confirm="" isDisabled={disabled}
+        onPress={() => change.mutate({ kind: 'confirm', title })}>
         {!review ? '确认并继续' : manual ? '确认并准备发布' : '确认并继续发布'}
-      </button>
+      </Button>
     </div>
-    <div className="split">
-      <section className="card pad">
+    <div className="mt-[18px] grid grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] gap-4 max-[761px]:grid-cols-1">
+      <Card className="panel min-w-0 p-[22px]">
         <h2>标题候选</h2>
         <p className="hint">有候选时，运营可以选用或修改。重试得到的结果只进入候选，不覆盖已经选过的标题。</p>
         <div data-titles="">
           {titles.length ? titles.map((text, index) => {
             const selected = text === savedTitle
-            return <button key={index} className={`cand title-candidate${selected ? ' on' : ''}`}
-              data-title-index={index} type="button" aria-pressed={selected} disabled={disabled}
-              onClick={() => change.mutate({ kind: 'save', title: text })}>
-              <div><b>{text}</b></div>{selected && <span className="tag ok">已选</span>}
-            </button>
-          }) : <div className="cand"><div>
+            return <ToggleButton key={index} data-title-index={index} isSelected={selected} isDisabled={disabled}
+              className={`${candidate} w-full bg-white text-left [font:inherit] text-inherit aria-pressed:border-ink aria-pressed:inset-ring-1 aria-pressed:inset-ring-ink enabled:hover:border-hovered`}
+              onPress={() => change.mutate({ kind: 'save', title: text })}>
+              <b className="min-w-0">{text}</b>{selected && <Chip className="tag ok">已选</Chip>}
+            </ToggleButton>
+          }) : <div className={candidate}><div>
             <b>{review ? '暂无候选标题' : '正在读取标题候选…'}</b>
             {review && <div className="sub">{cleanError(review.failures.title || review.failures['标题'] || result?.failure_reason || '')}</div>}
           </div></div>}
         </div>
-        <label className="f" style={{ marginTop: 16 }}>修改标题
-          <textarea className="t" data-title-input="" rows={3} placeholder="选择候选或填写商品标题"
-            disabled={disabled} value={title} onChange={event => {
-              const value = event.target.value
-              setDraft(value)
-              setTitleStatus({ text: value.trim() === savedTitle ? '' : '尚未保存' })
-            }} />
-        </label>
+        <TextField className="mt-4 flex flex-col gap-[7px] text-[13px] font-semibold" isDisabled={disabled} value={title}
+          onChange={value => {
+            setDraft(value)
+            setTitleStatus({ text: value.trim() === savedTitle ? '' : '尚未保存' })
+          }}>
+          <Label>修改标题</Label>
+          <TextArea data-title-input="" rows={3} placeholder="选择候选或填写商品标题"
+            className="w-full min-w-0 resize-y rounded-xl border border-solid border-line bg-white px-3 py-[11px] [font-family:inherit] text-[13px] font-[450] break-normal wrap-anywhere text-ink" />
+        </TextField>
         <div className="title-save-row">
-          <button className="btn ghost" data-save-title="" type="button"
-            disabled={disabled || !title.trim() || title.trim() === savedTitle}
-            onClick={() => change.mutate({ kind: 'save', title })}>保存标题</button>
+          <Button className="btn ghost" data-save-title=""
+            isDisabled={disabled || !title.trim() || title.trim() === savedTitle}
+            onPress={() => change.mutate({ kind: 'save', title })}>保存标题</Button>
           <p className="action-feedback" data-title-save-status="" role="status" data-kind={titleStatus.kind}>{titleStatus.text}</p>
         </div>
-      </section>
-      <section className="card pad">
+      </Card>
+      <Card className="panel min-w-0 p-[22px]">
         <h2>属性</h2>
         <p className="hint">属性阻塞以接口返回为准。</p>
         <div data-attrs="">
           {review ? <>
             <Attributes review={review} disabled={disabled} onAdopt={() => change.mutate({ kind: 'adopt' })} />
             <p className="action-feedback" data-attribute-save-status="" role="status" data-kind={attributeStatus.kind}>{attributeStatus.text}</p>
-          </> : <div className="cand"><div><b>正在读取属性…</b></div></div>}
+          </> : <div className={candidate}><b>正在读取属性…</b></div>}
         </div>
-        <h2 style={{ marginTop: 22 }}>确认</h2>
-        <p className="hint" data-confirm-policy="" style={{ margin: 0 }}>{review
+        <h2 className="mt-[22px]">确认</h2>
+        <p className="hint m-0" data-confirm-policy="">{review
           ? `当前设置为${policyText(review.publish_policy)}。${confirmation}` : '正在读取发布设置…'}</p>
-      </section>
+      </Card>
     </div>
-    <section className="card pad" data-product-images="" style={{ marginTop: 18 }}>
+    <Card className="panel mt-[18px] p-[22px]" data-product-images="">
       {task.data && <>
         <h2>商品图片</h2>
         <p className="hint">上传自制图片替换指定图位，在生图审核中保存后会进入最终商品图片。</p>
         <Link className="btn ghost" to={href('images', taskId)}>打开图片替换</Link>
         {task.data.state === 'WORKFLOW_STOPPED' && <p className="hint">此任务已停止，图片仅供查看。</p>}
       </>}
-    </section>
+    </Card>
   </Page>
 }
 
@@ -157,7 +161,7 @@ function Attributes({ review, disabled, onAdopt }: { review: Review; disabled: b
   const entries = Object.entries(attributes ?? {}).map(([id, attr]) => {
     const value = attr.text || attr.value
     if (value == null || value === '') return null
-    return <div className="cand" key={id}><div>
+    return <div className={candidate} key={id}><div>
       <b>{attr.label}</b><div className="sub">{Array.isArray(value) ? value.join('、') : value}</div>
     </div></div>
   })
@@ -169,32 +173,37 @@ function Attributes({ review, disabled, onAdopt }: { review: Review; disabled: b
   }
 
   return <>
-    {pending && <div className="cand">
+    {pending && <div className={candidate}>
       <div><b>属性候选已返回，待采用</b><div className="sub">采用后写入当前商品资料。</div></div>
-      <button className="btn ghost" data-adopt-attributes="" type="button" disabled={disabled} onClick={onAdopt}>采用属性候选</button>
+      <Button className="btn ghost" data-adopt-attributes="" isDisabled={disabled} onPress={onAdopt}>采用属性候选</Button>
     </div>}
     {entries}
-    {failure && <div className="cand"><div><b>{cleanError(failure)}</b></div><span className="tag warn">属性待处理</span></div>}
-    {(issues.length > 0 || failures.operations) && <h3 style={{ marginTop: 20 }}>商品资料待处理</h3>}
-    {failures.operations && <div className="cand">
+    {failure && <div className={candidate}><div><b>{cleanError(failure)}</b></div><Chip className="tag warn">属性待处理</Chip></div>}
+    {(issues.length > 0 || failures.operations) && <h3 className="mt-5">商品资料待处理</h3>}
+    {failures.operations && <div className={candidate}>
       <div><b>{failures.operations}</b><Link to={href('ops', review.task_id)}>查看运营配置</Link></div>
-      <span className="tag warn">报价配置</span>
+      <Chip className="tag warn">报价配置</Chip>
     </div>}
     {issues.map((issue, index) => {
       if (issue.field === 'preparation') return null
       const warning = issue.severity === 'warning'
-      return <div className="cand" key={index}>
+      return <div className={candidate} key={index}>
         <div><b>{issue.message}</b></div>
-        <span className={`tag ${warning ? 'mute' : 'warn'}`}>{warning ? '建议' : '待补全'}</span>
+        <Chip className={`tag ${warning ? 'mute' : 'warn'}`}>{warning ? '建议' : '待补全'}</Chip>
       </div>
     })}
-    {preparation && <div className="cand">
+    {preparation && <div className={candidate}>
       <div>
         <b>{authorization ? '上次组装未通过 1688 授权校验' : '上次组装失败'}</b>
         <div className="sub">{authorization ? '读取官方商品类目表单时，1688 返回 401，需要商家授权。' : cleanError(preparation)}</div>
-        <details><summary>查看错误详情</summary><p className="sub">{preparation}</p></details>
+        <Disclosure>
+          <Disclosure.Trigger className="group flex items-center gap-1 border-0 bg-transparent p-0 [font:inherit] text-inherit">
+            <span aria-hidden="true" className="text-[13px] group-aria-expanded:rotate-90">▶</span>查看错误详情
+          </Disclosure.Trigger>
+          <Disclosure.Content><p className="sub">{preparation}</p></Disclosure.Content>
+        </Disclosure>
       </div>
-      <span className="tag warn">组装</span>
+      <Chip className="tag warn">组装</Chip>
     </div>}
   </>
 }

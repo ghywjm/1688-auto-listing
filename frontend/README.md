@@ -18,6 +18,12 @@ npm run dev
 
 部署时请配套使用支持以下功能的后端。任务接口返回 `product_name`、`source` 和 `source_record_id`，以便识别飞书任务和同一商品的新任务。生图服务需要支持按图位上传替换图。仅草稿任务正式上架需要 `review/publish` 独立处理发布授权，旧版将它作为 `review/confirm` 的别名，无法完成这一步。
 
+## 界面开发约定
+
+- 七个页面由 React Router 按路由加载，组装和发布结果共用 `src/publish/Progress.tsx`。站内跳转使用 `Link` 和 `href()` 传递任务编号。
+- 表格、表单、按钮和状态标签使用 HeroUI v3。上传入口由按钮唤起浏览器原生文件选择器。表格中的编辑控件和链接使用 `tableControlProps` 保留逐格 Tab 导航。
+- `src/styles.css` 用 Tailwind CSS v4 的 `@theme` 管理工作台配色、字体和圆角，共用样式放在 `@layer components`，页面专用布局直接写在 TSX 中。工作台保留原有中文排版，未启用 Preflight 和 HeroUI 默认主题样式。
+
 ## 验证与构建
 
 ```sh

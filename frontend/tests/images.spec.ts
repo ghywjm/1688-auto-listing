@@ -40,8 +40,9 @@ async function openImages(page: Page, options: { state?: string; round?: Partial
 test('采用历史版本、恢复浏览器草稿并补全返工说明后提交整轮', async ({ page }) => {
   const submissions = await openImages(page)
   await page.getByRole('button', { name: '采用历史' }).click()
-  await page.getByLabel('历史版本').selectOption('1')
-  await expect(page.locator('.big-frame img')).toHaveAttribute('src', `${base}/images/old`)
+  await page.getByRole('button', { name: /历史版本/ }).click()
+  await page.getByRole('option', { name: '尝试 1' }).click()
+  await expect(page.getByRole('figure').getByRole('img')).toHaveAttribute('src', `${base}/images/old`)
   await page.getByRole('button', { name: '下一张' }).click()
   await page.getByRole('button', { name: '返工' }).click()
   await page.reload()
@@ -54,9 +55,10 @@ test('采用历史版本、恢复浏览器草稿并补全返工说明后提交�
   await expect(page.getByLabel('返工说明（必填）')).toBeFocused()
   expect(submissions).toEqual([])
   await page.getByLabel('返工说明（必填）').fill('颜色不符')
-  await page.getByLabel('返工目标').selectOption('plan')
+  await page.getByRole('button', { name: /返工目标/ }).click()
+  await page.getByRole('option', { name: '画面规划' }).click()
   await submit.click()
-  await expect(page.locator('.draft-flag')).toHaveText('审核已排队')
+  await expect(page.getByRole('banner').getByRole('status')).toHaveText('审核已排队')
   await expect(submit).toBeDisabled()
   expect(submissions).toEqual([{
     command_id: expect.any(String), expected_run_no: 3, review_token: 'token-a', items: [
@@ -77,15 +79,17 @@ test('运营换图后更新大图与缩略图，连续上传传递新版本，�
   })
   const file = { name: 'main.png', mimeType: 'image/png', buffer: Buffer.from('example') }
   for (const revision of [8, 9]) {
-    await page.locator('[data-replacement-file]').setInputFiles(file)
-    await expect(page.locator('.big-frame img')).toHaveAttribute('src', `${base}/images/r${revision}`)
+    const chooser = page.waitForEvent('filechooser')
+    await page.getByRole('button', { name: /上传替换图/ }).click()
+    await (await chooser).setFiles(file)
+    await expect(page.getByRole('figure').getByRole('img')).toHaveAttribute('src', `${base}/images/r${revision}`)
     await expect(page.locator('[data-slot="0"] img')).toHaveAttribute('src', `${base}/images/r${revision}`)
   }
   expect(versions).toEqual(['7', '8'])
   await expect(page.locator('[data-decision="drop"]')).toBeDisabled()
   await expect(page.locator('[data-decision="drop"]')).toHaveAttribute('aria-pressed', 'true')
   await page.locator('[data-submit-review]').click()
-  await expect(page.locator('.draft-flag')).toHaveText('审核已排队')
+  await expect(page.getByRole('banner').getByRole('status')).toHaveText('审核已排队')
   expect(submissions).toMatchObject([{ items: [{ image_key: 'main_1', decision: 'drop' }] }])
 })
 
@@ -103,11 +107,28 @@ test('审核凭据冲突时重新加载候选，新轮次不复用旧决定', as
 
 test('发布中禁止上传和审核，仍可查看其他图位', async ({ page }) => {
   await openImages(page, { state: 'PUBLISHING' })
+  await expect(page.getByRole('button', { name: '上传替换图' })).toBeDisabled()
   await expect(page.locator('[data-replacement-file]')).toBeDisabled()
   await expect(page.locator('[data-decision="approve"]')).toBeDisabled()
   await expect(page.locator('[data-submit-review]')).toBeDisabled()
   await page.locator('[data-next]').click()
   await expect(page.getByText('规格编号 green')).toBeVisible()
+})
+
+test('窄屏按大图、决定和缩略图纵向排列，选择缩略图后能继续审核', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 780 })
+  await openImages(page)
+  const preview = page.getByRole('figure')
+  const rail = page.getByRole('complementary')
+  const gallery = page.getByRole('group', { name: '本轮所有图片' })
+  const [picture, controls, strip] = await Promise.all([preview.boundingBox(), rail.boundingBox(), gallery.boundingBox()])
+  expect(controls!.y).toBeGreaterThanOrEqual(picture!.y + picture!.height)
+  expect(strip!.y).toBeGreaterThanOrEqual(controls!.y + controls!.height)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  await gallery.getByRole('button', { name: /规格图 1/ }).click()
+  await expect(preview.getByRole('img', { name: '规格图 1' })).toBeInViewport()
+  await rail.getByRole('button', { name: '通过' }).click()
+  await expect(gallery.getByRole('button', { name: '规格图 1 通过' })).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('换图遇到商品资料版本冲突时保留现有候选和决定，提示刷新', async ({ page }) => {
@@ -119,7 +140,7 @@ test('换图遇到商品资料版本冲突时保留现有候选和决定，提�
     name: 'main.png', mimeType: 'image/png', buffer: Buffer.from('example'),
   })
   await expect(page.locator('[data-replacement-feedback]')).toContainText('资料版本冲突 请刷新页面后重试。')
-  await expect(page.locator('.big-frame img')).toHaveAttribute('src', `${base}/images/new`)
+  await expect(page.getByRole('figure').getByRole('img')).toHaveAttribute('src', `${base}/images/new`)
   await expect(page.locator('[data-decision="approve"]')).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('[data-replacement-file]')).toBeEnabled()
 })

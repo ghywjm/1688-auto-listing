@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Button } from '@heroui/react'
+import { Button, Card, Chip } from '@heroui/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { api, ApiError, taskPath, type Branch, type Capability, type Review, type Task, type TaskPage } from '../api'
@@ -21,15 +21,16 @@ function ShopAuthorization() {
     queryKey: ['shops'], queryFn: () => api<{ shops: Shop[] }>('/api/v2/shops?active_only=false'),
   })
   const date = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' })
-  return <section id="shop-authorization" className="auth-details" aria-label="店铺授权详情">
-    <p>类目查询使用上架服务配置的 1688 凭证。以下是店铺管理中的授权记录。</p>
+  return <section id="shop-authorization" aria-label="店铺授权详情"
+    className="mt-3 border-0 border-t border-solid border-line pt-3 text-[13px] leading-[1.6] break-normal wrap-anywhere">
+    <p className="m-0 mb-2 text-muted">类目查询使用上架服务配置的 1688 凭证。以下是店铺管理中的授权记录。</p>
     <div role="status">
       {error ? `店铺授权读取失败：${error.message}` : !data ? '正在读取店铺授权…'
         : !data.shops.length ? '店铺管理中暂无授权记录。' : data.shops.map(shop =>
-          <dl key={shop.shop_id}>
-            <dt>{shop.shop_name} · {shop.is_active ? '已启用' : '已停用'}</dt>
-            <dd>访问凭证到期时间 {date.format(new Date(shop.access_token_expires_at))}</dd>
-            <dd>刷新凭证到期时间 {date.format(new Date(shop.refresh_token_expires_at))}</dd>
+          <dl key={shop.shop_id} className="m-0 mt-1.5">
+            <dt className="font-semibold">{shop.shop_name} · {shop.is_active ? '已启用' : '已停用'}</dt>
+            <dd className="m-0 my-0.5">访问凭证到期时间 {date.format(new Date(shop.access_token_expires_at))}</dd>
+            <dd className="m-0 my-0.5">刷新凭证到期时间 {date.format(new Date(shop.refresh_token_expires_at))}</dd>
           </dl>)}
     </div>
   </section>
@@ -37,11 +38,11 @@ function ShopAuthorization() {
 
 function Lane({ name, status, line, children }: { name: string; status: string; line?: string; children: ReactNode }) {
   const kind = tagClass(status)
-  return <section className="card lane">
-    <div className="lane-top"><h2>{name}</h2><span className={`tag ${kind}`}>{status}</span></div>
+  return <Card className="panel lane">
+    <Card.Header className="lane-top"><h2>{name}</h2><Chip className={`tag ${kind}`}>{status}</Chip></Card.Header>
     <ul className="steps">{line && <li><span className={`dot ${kind}`} /><span>{line}</span></li>}</ul>
     {children}
-  </section>
+  </Card>
 }
 
 type CapabilityLaneProps = {
@@ -92,7 +93,7 @@ function CapabilityLane({ branch, task, review, capability, error }: CapabilityL
   else if (resume.isSuccess) feedback = `${name}恢复请求已受理。`
 
   return <Lane name={name} status={!task ? '读取中' : needsAuth ? '类目未授权' : labelStatus(status)} line={line}>
-    <div className="lane-actions">
+    <div className="actions mt-3.5 empty:hidden">
       {!!showTitles && <Link className="btn ghost" to={href('review', task?.task_id)}>查看候选标题</Link>}
       {task?.session_id && capability?.available_actions.includes('resume') && business !== 'SUCCESS' &&
         <Button className="btn ghost" isDisabled={resume.isPending} onPress={() => resume.mutate(task.session_id!)}>恢复{name}</Button>}
@@ -161,9 +162,9 @@ export default function Detail({ taskId, taskError }: TaskProps) {
       {(['title', 'attributes'] as const).map(branch => <CapabilityLane key={branch} branch={branch} task={task}
         review={review.data} error={capabilities.error} capability={capabilities.data?.capabilities.find(item => item.name === branch)} />)}
       <Lane name="生图" status={imageLabel} line={imageLine}>
-        <div className="lane-actions"><Link className="btn" to={href('images', taskId)}>去审核图片</Link></div>
+        <div className="actions mt-3.5"><Link className="btn" to={href('images', taskId)}>去审核图片</Link></div>
       </Lane>
     </div>
-    <section className="card pad mt-4"><h2>当前下一步</h2><p className="hint" style={{ marginBottom: 0 }}>{next}</p></section>
+    <Card className="panel mt-4 p-[22px]"><h2>当前下一步</h2><Card.Description className="hint mb-0">{next}</Card.Description></Card>
   </Page>
 }
