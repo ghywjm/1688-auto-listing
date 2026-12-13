@@ -20,6 +20,7 @@ class JushuitanSkuFact(AttributeFactModel):
     sku_code: str = Field(min_length=1)
     properties_value: str = ""
     cost_price: Decimal | None = Field(default=None, ge=0)
+    purchase_price: Decimal | None = Field(default=None, ge=0)
     sale_price: Decimal | None = Field(default=None, ge=0)
     stock: int = Field(default=0, ge=0)
     weight_g: Decimal | None = Field(default=None, ge=0)

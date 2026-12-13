@@ -27,7 +27,8 @@ from auto_listing.domain.draft import (
 )
 from auto_listing.domain.errors import DraftValidationError
 from auto_listing.domain.marketplace import NormalizedSchema, SchemaProperty
-from auto_listing.domain.operations import EffectiveOperationsProfile
+from auto_listing.domain.operations import EffectiveOperationsProfile, QuantityPricingRule
+from auto_listing.services.schema_service import category_property_visibility
 
 
 def assemble_attribute_result_v2(
@@ -102,7 +103,17 @@ def build_partial_attribute_result_v2(
 ) -> ProductDraft:
     """构造允许未完成字段的中间草稿，供详情页人工补全。"""
     attributes: dict[str, DraftAttribute] = {}
+    visible = category_property_visibility(
+        schema,
+        {
+            name: value.text
+            for name, value in attribute_result.cat_prop.items()
+            if value is not None
+        },
+    )
     for prop in schema.item_properties:
+        if not visible[prop.name]:
+            continue
         raw = attribute_result.cat_prop.get(prop.name)
         text = raw.text.strip() if raw is not None else ""
         value = raw.value if raw is not None else None
@@ -150,18 +161,26 @@ def build_preflight_data_body(
     draft: ProductDraft,
     *,
     force_specification: bool = False,
+    schema: NormalizedSchema | None = None,
 ) -> dict[str, object]:
     """构造不含正式相册 URL 的 getSubSchema 候选值。
 
     数量报价模式下第一阶段需要以规格报价 (skuTable) 模式预检，让 Schema
     携带 SKU 初始化字段；最后再切换到数量报价状态收敛规则。
     """
+    visible = (
+        category_property_visibility(
+            schema, {name: value.text for name, value in draft.attributes.items()}
+        )
+        if schema is not None
+        else {}
+    )
     form_values: dict[str, object] = {
         "title": draft.selected_title,
         "catProp": {
             name: {"value": item.value, "text": item.text}
             for name, item in draft.attributes.items()
-            if item.value is not None
+            if item.value is not None and visible.get(name, True)
         },
         "saleProp": {
             name: [{"value": item.value, "text": item.text} for item in prop.values]
@@ -186,8 +205,7 @@ def build_preflight_data_body(
         # 让 Schema 携带 SKU 初始化字段，不参与最终发布参数。
         placeholder_price = (
             format(draft.pricing.quantity_ranges[0].unit_price, ".4f")
-            if draft.pricing.mode is DraftPricingMode.QUANTITY
-            and draft.pricing.quantity_ranges
+            if draft.pricing.mode is DraftPricingMode.QUANTITY and draft.pricing.quantity_ranges
             else None
         )
         form_values["skuTable"] = [
@@ -219,7 +237,17 @@ def _build_attributes(
     # schema drift: Bailian may output property IDs no longer in live schema — silently skip them
     attributes: dict[str, DraftAttribute] = {}
     issues: list[str] = []
+    property_texts = {
+        name: value.text for name, value in result.cat_prop.items() if value is not None
+    }
+    if existing_draft:
+        property_texts.update(
+            {name: value.text for name, value in existing_draft.attributes.items() if value.text}
+        )
+    visible = category_property_visibility(schema, property_texts)
     for prop in schema.item_properties:
+        if not visible[prop.name]:
+            continue
         raw = result.cat_prop.get(prop.name)
         override = existing_draft.attributes.get(prop.name) if existing_draft else None
         text = (
@@ -363,21 +391,25 @@ def _validate_inventory(result: AttributeWorkflowOutputV2) -> None:
 
 def _build_pricing(
     result: AttributeWorkflowOutputV2,
-    operations: EffectiveOperationsProfile,
+    operations: EffectiveOperationsProfile | None = None,
+    *,
+    pricing_rule: QuantityPricingRule | None = None,
 ) -> DraftPricing:
     """按工作流报价决策选择规格价格或运营数量阶梯。"""
     total_sales = sum(sku.stock for sku in result.sku_table)
+    rule = operations.pricing if operations is not None else pricing_rule
     if (
         result.pricing_values.quotation_type is not None
         and result.pricing_values.quotation_type.value == 2
-        and operations.pricing is not None
+    ) or (
+        result.pricing_values.quotation_type is None and result.pricing_values.mode == "quantity"
     ):
         return DraftPricing(
             mode=DraftPricingMode.QUANTITY,
-            quantity_ranges=operations.pricing.ranges,
+            quantity_ranges=rule.ranges if rule else [],
             total_sales=total_sales,
-            matched_rule_id=operations.pricing.rule_id,
-            rule_version=operations.pricing.rule_version,
+            matched_rule_id=rule.rule_id if rule else "",
+            rule_version=rule.rule_version if rule else "",
         )
     return DraftPricing(
         mode=DraftPricingMode.SPECIFICATION,
@@ -409,8 +441,7 @@ def _build_sku(
                 (
                     name
                     for name, raw in result.sale_prop.items()
-                    if name != attribute.name
-                    and any(v.text == attribute.text for v in raw.values)
+                    if name != attribute.name and any(v.text == attribute.text for v in raw.values)
                 ),
                 None,
             )

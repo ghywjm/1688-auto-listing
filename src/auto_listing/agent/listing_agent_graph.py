@@ -161,12 +161,16 @@ def create_listing_agent_graph(
                 goto="execute_title" if name == "title" else "execute_attributes",
             )
         revision = action["expected_revision"]
+        update = {
+            "confirmed_revision": revision,
+            "session_status": "EXECUTING",
+            "handled_command_id": action.get("command_id"),
+            "error": None,
+        }
+        if action.get("publish_policy"):
+            update.update(goal=action["goal"], publish_policy=action["publish_policy"])
         return Command(
-            update={
-                "confirmed_revision": revision,
-                "session_status": "EXECUTING",
-                "handled_command_id": action.get("command_id"),
-            },
+            update=update,
             goto="assemble_draft",
         )
 
@@ -268,6 +272,7 @@ async def run_listing_agent(
     resume_external=False,
     resume_capability=None,
     confirm_revision=None,
+    publish_confirmed=False,
     command_id=None,
 ) -> ListingGraphState:
     """只运行或恢复同一父图，能力状态不通过独立执行器回填。"""
@@ -295,7 +300,14 @@ async def run_listing_agent(
             )
             value: Command | bool | None
             if resume_capability or confirm_revision is not None:
-                if review_interrupt is None:
+                completed_draft = (
+                    publish_confirmed
+                    and confirm_revision is not None
+                    and not snapshot.next
+                    and not pending
+                    and snapshot.values.get("publish_decision") == "DRAFT_ONLY"
+                )
+                if review_interrupt is None and not completed_draft:
                     raise ValueError("当前能力尚在执行，暂不能重试或确认资料")
                 if resume_capability:
                     if resume_capability not in {"title", "attributes"}:
@@ -319,13 +331,35 @@ async def run_listing_agent(
                     if review_service is None:
                         raise ValueError("商品资料服务尚未配置")
                     # 在消耗持久化中断前检查版本；失败时原确认点仍可再次操作。
-                    review_service.confirm(snapshot.values["task_id"], confirm_revision)
+                    review_service.confirm(
+                        snapshot.values["task_id"],
+                        confirm_revision,
+                        authorize_publish=publish_confirmed,
+                    )
                     action = {
                         "action": "confirm",
                         "expected_revision": confirm_revision,
                         "command_id": command_id,
                     }
-                value = Command(resume={review_interrupt.id: action})
+                    if publish_confirmed:
+                        action.update(
+                            goal=session.goal,
+                            publish_policy=session.goal.publish_policy.value,
+                        )
+                if completed_draft:
+                    value = Command(
+                        update={
+                            "confirmed_revision": confirm_revision,
+                            "session_status": "EXECUTING",
+                            "handled_command_id": command_id,
+                            "goal": action["goal"],
+                            "publish_policy": action["publish_policy"],
+                            "error": None,
+                        },
+                        goto="assemble_draft",
+                    )
+                else:
+                    value = Command(resume={review_interrupt.id: action})
             elif pending:
                 external = {
                     item.id: True

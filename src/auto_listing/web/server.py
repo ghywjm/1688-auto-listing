@@ -1,6 +1,6 @@
 """创建只暴露 Agent 主链、v2 任务和业务支撑接口的 FastAPI 应用。"""
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 import asyncio
 
 from fastapi import FastAPI
@@ -92,9 +92,15 @@ def create_app(
             await commit_service.recover_pending_intents()
         if scheduler is not None:
             await scheduler.recover_runs()
+        feishu_intake = getattr(application.state, "feishu_intake_service", None)
+        feishu_worker = asyncio.create_task(feishu_intake.run()) if feishu_intake else None
         try:
             yield
         finally:
+            if feishu_worker is not None:
+                feishu_worker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await feishu_worker
             if image_worker is not None:
                 image_service.shutdown()
                 await image_worker

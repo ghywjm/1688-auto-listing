@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 import asyncio
+import re
 import time
 from functools import wraps
 from pathlib import Path
@@ -1179,11 +1180,20 @@ def finalize_node(state: TitleGraphState) -> dict:
 
 def initialize_title_node(state):
     """首次设置业务状态，人工重试沿失败位置继续并保留成功采集。"""
+    product_name = state.get("product_name") or ""
+    title_name = re.sub(r"[-‐‑‒–—﹣－_/／|｜·•]+", "", product_name).strip()
+    title_input = {
+        "product_name": title_name,
+        "product_info": (state.get("product_info") or "").replace(product_name, title_name)
+        if product_name
+        else state.get("product_info", ""),
+    }
     retry_count = state.get("title_retry_count", 0)
     if "last_retry_count" in state:
         if retry_count == state["last_retry_count"]:
-            return {}
+            return title_input
         return {
+            **title_input,
             "last_retry_count": retry_count,
             "error": None,
             "resume_until": state.get("failed_node") or "generate_titles",
@@ -1193,9 +1203,9 @@ def initialize_title_node(state):
         }
     initial_state = {
         "session_id": state["session_id"],
-        "product_name": state.get("product_name"),
+        "product_name": title_name,
         "image_urls": state.get("image_urls", []),
-        "product_info": state.get("product_info", ""),
+        "product_info": title_input["product_info"],
         "messages": [],
         "keyword_pool": None,
         "image_search_raw": {},

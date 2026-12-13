@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from auto_listing.domain.draft import DraftAttribute, DraftValidationIssue
 from auto_listing.domain.marketplace import NormalizedSchema, SchemaProperty
+from auto_listing.services.schema_service import category_property_visibility
 
 
 def validate_attribute_values(
@@ -13,7 +14,12 @@ def validate_attribute_values(
     """报告必填空值、未知字段、非法枚举值和展示文本不一致。"""
     issues: list[DraftValidationIssue] = []
     schema_by_name = {prop.name: prop for prop in schema.item_properties}
+    visible = category_property_visibility(
+        schema, {name: value.text for name, value in attributes.items()}
+    )
     for prop in schema.item_properties:
+        if not visible[prop.name]:
+            continue
         attribute = attributes.get(prop.name)
         if attribute is None or _is_empty(attribute.value):
             if prop.required:

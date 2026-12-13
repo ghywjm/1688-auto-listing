@@ -99,6 +99,14 @@ class Settings(BaseSettings):
     image_service_base_url: str = ""
     image_service_api_token: SecretStr | None = None
     image_service_poll_seconds: float = Field(default=10, ge=2, le=300)
+    feishu_enabled: bool = False
+    feishu_app_id: str = ""
+    feishu_app_secret: SecretStr | None = None
+    feishu_base_token: str = ""
+    feishu_table_id: str = ""
+    feishu_ready_field: str = Field(default="提交上架", min_length=1)
+    feishu_poll_seconds: float = Field(default=120, ge=5, le=3600)
+    feishu_max_active_tasks: int = Field(default=3, ge=1)
     image_search_base_url: str = Field(
         default="http://127.0.0.1:3000",
         validation_alias=AliasChoices(
@@ -122,7 +130,8 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("SYCM_API_TOKEN", "AUTO_LISTING_SYCM_API_TOKEN"),
     )
     sycm_shop_id: str = Field(
-        default="", pattern=r"^[a-zA-Z0-9_-]{0,64}$",
+        default="",
+        pattern=r"^[a-zA-Z0-9_-]{0,64}$",
         validation_alias=AliasChoices("SYCM_SHOP_ID", "AUTO_LISTING_SYCM_SHOP_ID"),
     )
     suggest_base_url: str = Field(
@@ -140,26 +149,40 @@ class Settings(BaseSettings):
         ),
     )
     peer_attribute_base_url: str = Field(
-        default="", validation_alias=AliasChoices("PEER_ATTRIBUTE_BASE_URL", "AUTO_LISTING_PEER_ATTRIBUTE_BASE_URL")
+        default="",
+        validation_alias=AliasChoices(
+            "PEER_ATTRIBUTE_BASE_URL", "AUTO_LISTING_PEER_ATTRIBUTE_BASE_URL"
+        ),
     )
     peer_attribute_api_key: SecretStr | None = Field(
-        default=None, validation_alias=AliasChoices("PEER_ATTRIBUTE_API_KEY", "AUTO_LISTING_PEER_ATTRIBUTE_API_KEY")
+        default=None,
+        validation_alias=AliasChoices(
+            "PEER_ATTRIBUTE_API_KEY", "AUTO_LISTING_PEER_ATTRIBUTE_API_KEY"
+        ),
     )
     peer_attribute_poll_interval_seconds: float = Field(default=2, gt=0)
     peer_attribute_poll_timeout_seconds: float = Field(default=60, gt=0)
-    listing_model: str = Field(default="gpt-6.1-sol", validation_alias="LISTING_MODEL")
+    listing_model: str = Field(default="gpt-6.3-astra", validation_alias="LISTING_MODEL")
     listing_model_base_url: str = Field(default="", validation_alias="LISTING_MODEL_BASE_URL")
     listing_model_api_key: SecretStr | None = Field(
-        default=None, validation_alias="LISTING_MODEL_API_KEY",
+        default=None,
+        validation_alias="LISTING_MODEL_API_KEY",
     )
     listing_model_protocol: Literal["chat_completions", "responses"] = Field(
-        default="chat_completions", validation_alias="LISTING_MODEL_PROTOCOL",
+        default="chat_completions",
+        validation_alias="LISTING_MODEL_PROTOCOL",
+    )
+    listing_model_headers: dict[str, str] = Field(
+        default_factory=dict,
+        validation_alias="LISTING_MODEL_HEADERS",
     )
     listing_model_fallback_base_url: str = Field(
-        default="", validation_alias="LISTING_MODEL_FALLBACK_BASE_URL",
+        default="",
+        validation_alias="LISTING_MODEL_FALLBACK_BASE_URL",
     )
     listing_model_fallback_api_key: SecretStr | None = Field(
-        default=None, validation_alias="LISTING_MODEL_FALLBACK_API_KEY",
+        default=None,
+        validation_alias="LISTING_MODEL_FALLBACK_API_KEY",
     )
     keyword_parser_temperature: float = Field(
         default=0.3,
@@ -186,7 +209,8 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("IMAGE_KEYWORD_FILTER_TEMPERATURE"),
     )
     assistant_model_api_key: SecretStr | None = Field(
-        default=None, validation_alias="OPENAI_API_KEY",
+        default=None,
+        validation_alias="OPENAI_API_KEY",
     )
     assistant_model_base_url: str | None = Field(default=None, validation_alias="OPENAI_BASE_URL")
     assistant_model: str = Field(
@@ -250,7 +274,9 @@ class Settings(BaseSettings):
     )
     alibaba_refresh_token: SecretStr | None = Field(
         default=None,
-        validation_alias=AliasChoices("ALIBABA_REFRESH_TOKEN", "AUTO_LISTING_ALIBABA_REFRESH_TOKEN"),
+        validation_alias=AliasChoices(
+            "ALIBABA_REFRESH_TOKEN", "AUTO_LISTING_ALIBABA_REFRESH_TOKEN"
+        ),
     )
     alibaba_album_name: str = "1688自动上架"
     alibaba_buyer_protection_fhbz_service_code: str = "ssbxsfh"

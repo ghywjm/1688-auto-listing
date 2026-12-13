@@ -110,6 +110,10 @@ class AgentSessionRepository(Protocol):
         """列出活跃 Session。"""
         ...
 
+    def list_unstarted_source_sessions(self, source: str) -> list[AgentSession]:
+        """列出该来源中已保存但尚未启动 Run 的 Session。"""
+        ...
+
     def save_message(self, message: AgentMessage) -> None:
         """保存 Session 消息。"""
         ...

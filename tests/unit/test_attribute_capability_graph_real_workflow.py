@@ -150,6 +150,29 @@ async def test_peer_failure_preserves_schema_and_jushuitan_and_continues_resolve
 
 
 @pytest.mark.asyncio
+async def test_peer_failure_reports_verification_and_collection_counts():
+    """同行服务失败时保留验证及采集统计信息。"""
+    from auto_listing.agent.attribute_capability_graph import poll_peer_data_node
+
+    deps = dependencies()
+    deps.peer_collector.poll.return_value = {
+        "status": "FAILED",
+        "error": "任务处理失败，详情请查看服务端日志",
+        "result": {
+            "errors": [{"error_code": "verification_required"}],
+            "summary": {
+                "unique_candidate_count": 20,
+                "success_count": 0,
+                "category_mismatched_count": 6,
+                "error_count": 10,
+            },
+        },
+    }
+    with pytest.raises(ValueError, match="部分同行商品详情需要验证.*候选 20 条.*成功 0 条"):
+        await poll_peer_data_node({"peer_task_id": "task-1"}, deps)
+
+
+@pytest.mark.asyncio
 async def test_jushuitan_failure_keeps_schema_and_peer_candidates():
     deps = dependencies()
     deps.jushuitan_gateway.query_product_facts.side_effect = TimeoutError("库存服务不可用")

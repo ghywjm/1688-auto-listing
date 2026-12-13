@@ -16,8 +16,12 @@ import pytest
 from auto_listing.adapters.image_generation_http import ImageGenerationClient, ImageAPIError
 from auto_listing.domain.agent_session import AgentSession
 from auto_listing.domain.draft import DraftSku
-from auto_listing.domain.image_generation import ImageGenerationInput, ImageStopCommand
-from auto_listing.domain.errors import PublishPreconditionError
+from auto_listing.domain.image_generation import (
+    DeliverySlot,
+    ImageGenerationInput,
+    ImageStopCommand,
+)
+from auto_listing.domain.errors import PublishPreconditionError, RevisionConflictError
 from auto_listing.domain.agent_session import ListingExecutionInput
 from auto_listing.services.image_generation_service import ImageGenerationService
 from auto_listing.services.listing_review_service import ListingReviewService
@@ -37,7 +41,14 @@ def test_image_client_connects_directly_despite_environment_proxies(
     monkeypatch, tmp_path, no_proxy, through_server
 ):
     """本机代理不可达或绕过列表无效时，仍通过直连调用生图服务。"""
-    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+    for name in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ):
         monkeypatch.setenv(name, "http://127.0.0.1:1")
     for name in ("NO_PROXY", "no_proxy"):
         monkeypatch.setenv(name, no_proxy)
@@ -83,7 +94,9 @@ def test_image_client_connects_directly_despite_environment_proxies(
                 monkeypatch.setattr(application, "create_app", inspect_application)
                 monkeypatch.setattr(application.uvicorn, "run", serve)
                 monkeypatch.setattr(application, "AssistantIntentParser", lambda: object())
-                monkeypatch.setattr(application, "configure_model_runtime_environment", lambda _settings: None)
+                monkeypatch.setattr(
+                    application, "configure_model_runtime_environment", lambda _settings: None
+                )
                 settings = Settings(
                     project_root=tmp_path,
                     _env_file=None,
@@ -444,6 +457,83 @@ def test_delivery_preserves_originals_and_explicit_one_to_many_sku_binding(setup
     assert not any(c[1].endswith("/resume") for c in remote.calls)
 
 
+@pytest.mark.parametrize("dropped_role", ["detail", "main", "sku"])
+def test_dropped_slots_are_excluded_and_only_required_images_remain_issues(setup, dropped_role):
+    """弃用图位无需补图，缺少主图或 SKU 关联时仍保留真实问题。"""
+    service, remote, spec = setup
+    service.create("task", 1, spec)
+    service.reviews.capture({"task_id": "task"}, force=True)
+    review = service.reviews.get("task")
+    service.reviews.save(
+        "task",
+        review.revision,
+        {
+            "skus": [
+                DraftSku(combination_key="black", sale_values={}, stock=1).model_dump(mode="json")
+            ]
+        },
+    )
+    service.bind("task", 1, {"black": ["black"]})
+    remote.status = "done"
+    service.tick("task", 1)
+    generation = service.repository.get("task")
+    dropped = next(image for image in generation.delivery.images if image.role == dropped_role)
+    generation.delivery.images.remove(dropped)
+    generation.delivery.dropped.append(DeliverySlot.model_validate(dropped.model_dump()))
+    generation.delivery.complete = False
+    service.repository.save(generation)
+
+    review = service.reviews.get("task")
+    review.failures["images"] = "存在放弃图位或尚未关联的 SKU，请补全图片与规格对应"
+    service.reviews._write(review)
+    service.adopt("task", 1, expected_revision=review.revision)
+
+    adopted = service.reviews.get("task")
+    groups = {"main": "main_images", "detail": "detail_images", "sku": "sku_images"}
+    assert getattr(adopted.product.images, groups[dropped_role]) == []
+    if dropped_role == "sku":
+        assert adopted.image_generation["status"] == "manual"
+        assert adopted.failures["images"] == "存在尚未关联的 SKU，请补全图片与规格对应"
+        assert adopted.product.skus[0].image_url is None
+    else:
+        assert adopted.image_generation["status"] == "adopted"
+        assert "images" not in adopted.failures
+        assert adopted.product.skus[0].image_url
+    assert any(issue.field == "images.main_images" for issue in adopted.issues) == (
+        dropped_role == "main"
+    )
+
+
+def test_operator_replacement_for_dropped_slot_is_adopted(setup, monkeypatch):
+    """弃用槽位已有运营替换图时，继续采用该替换成品。"""
+    service, remote, spec = setup
+    service.create("task", 1, spec)
+    service.reviews.capture({"task_id": "task"}, force=True)
+    service.tick("task", 1)
+    slot = {"image_key": "detail_10", "role": "detail", "position": 1}
+    monkeypatch.setattr(
+        service.client,
+        "review",
+        lambda _: {"task_id": "it_fixture", "generation_revision": 1, "images": [slot]},
+    )
+    before = service.reviews.get("task")
+    saved = service.replace_image("task", 1, slot["image_key"], before.revision, png("red"))
+    replacement_url = saved.image_replacements["1:detail_10"]["url"]
+    remote.status = "done"
+    service.tick("task", 1)
+    generation = service.repository.get("task")
+    dropped = next(image for image in generation.delivery.images if image.role == "detail")
+    generation.delivery.images.remove(dropped)
+    generation.delivery.dropped.append(DeliverySlot.model_validate(dropped.model_dump()))
+    generation.delivery.complete = False
+    service.repository.save(generation)
+
+    service.adopt("task", 1, expected_revision=service.reviews.get("task").revision)
+
+    adopted = service.reviews.get("task")
+    assert adopted.product.images.detail_images == [replacement_url]
+
+
 def test_download_failure_retries_download_and_keeps_generation(setup):
     """验证文件导入失败只重下载，不重新生成。"""
     service, remote, spec = setup
@@ -547,6 +637,67 @@ def test_manual_changes_can_be_explicitly_replaced_by_same_delivery(setup):
     edited = service.reviews.get("task")
     service.adopt("task", 1, expected_revision=edited.revision)
     assert service.reviews.get("task").product.images.main_images != ["manual.jpg"]
+
+
+def test_operator_replacement_persists_and_enters_delivered_images(setup, monkeypatch):
+    """运营图片按图位保存，交付采用后保留，重复采用也不覆盖。"""
+    service, remote, spec = setup
+    service.create("task", 1, spec)
+    service.reviews.capture({"task_id": "task"}, force=True)
+    service.tick("task", 1)
+    slot = {"image_key": "detail_10", "role": "detail", "position": 1}
+    monkeypatch.setattr(
+        service.client,
+        "review",
+        lambda _: {"task_id": "it_fixture", "generation_revision": 1, "images": [slot]},
+    )
+    before = service.reviews.get("task")
+    saved = service.replace_image("task", 1, slot["image_key"], before.revision, png("red"))
+    replacement = saved.image_replacements[f"1:{slot['image_key']}"]
+    assert saved.revision > before.revision
+    assert service.reviews.get("task").image_replacements == saved.image_replacements
+    with pytest.raises(RevisionConflictError):
+        service.replace_image("task", 1, slot["image_key"], before.revision, png("blue"))
+    remote.status = "done"
+    service.tick("task", 1)
+    delivered = service.reviews.get("task")
+    group = {"main": "main_images", "detail": "detail_images", "sku": "sku_images"}[slot["role"]]
+    assert replacement["url"] in getattr(delivered.product.images, group)
+    service.adopt("task", 1, expected_revision=delivered.revision)
+    assert replacement["url"] in getattr(service.reviews.get("task").product.images, group)
+
+
+def test_operator_replacement_saved_before_delivery_is_used_on_automatic_adoption(
+    setup, monkeypatch
+):
+    """交付前保存的运营替换图会随自动交付进入商品图片。"""
+    service, remote, spec = setup
+    service.create("task", 1, spec)
+    service.reviews.capture({"task_id": "task"}, force=True)
+    service.tick("task", 1)
+    slot = {"image_key": "detail_10", "role": "detail", "position": 1}
+    monkeypatch.setattr(
+        service.client,
+        "review",
+        lambda _: {
+            "task_id": "it_fixture",
+            "generation_revision": 1,
+            "images": [slot],
+        },
+    )
+
+    before = service.reviews.get("task")
+    saved = service.replace_image("task", 1, slot["image_key"], before.revision, png("red"))
+    replacement = saved.image_replacements[f"1:{slot['image_key']}"]
+    assert saved.product.images.detail_images == []
+    assert "images" not in saved.manual_fields
+
+    remote.status = "done"
+    service.tick("task", 1)
+
+    adopted = service.reviews.get("task")
+    assert service.get("task")["import_status"] == "adopted"
+    assert replacement["url"] in adopted.product.images.detail_images
 
 
 def test_uncertain_create_stop_waits_for_lookup_without_reposting(setup):

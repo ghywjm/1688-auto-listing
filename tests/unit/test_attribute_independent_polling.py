@@ -134,7 +134,11 @@ def test_wait_budget_starts_after_successful_submit_and_survives_journal_gap(tmp
 
     deps.peer_collector.submit.side_effect = submit
     submitted = attribute.submit_peer_data_node(initial(), deps)
-    assert submitted == {"peer_task_id": "original-id", "peer_started_at": 500.0}
+    assert submitted == {
+        "peer_task_id": "original-id",
+        "peer_started_at": 500.0,
+        "peer_status": {"status": "QUEUED"},
+    }
     clock[0] = 900.0
     recovered = attribute.submit_peer_data_node(initial(), deps)
     assert recovered == submitted

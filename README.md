@@ -12,7 +12,7 @@
 首次安装：
 
 ```bash
-cd "/Users/bln/1688商品发布/1688上架"
+cd "/absolute/path/to/1688上架"
 python -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
@@ -20,7 +20,7 @@ python -m venv .venv
 启动后端：
 
 ```bash
-cd "/Users/bln/1688商品发布/1688上架"
+cd "/absolute/path/to/1688上架"
 ./start_backend.sh
 ```
 
@@ -38,6 +38,16 @@ npm run dev
 打开 `http://127.0.0.1:8080/`。原有七个 `.html` 地址和 `?task_id=...` 链接仍可使用。
 正式工程独立构建，不需要运行原静态页面的代理。浏览器审核草稿按来源隔离，切换端口前请先处理原页面未提交的图片决定。
 
+### 本机 Docker 图搜读取产品图
+
+上架后端和 `1688-worker` 在同一台 Mac 上运行时，标题图搜使用会话主图的绝对路径。在图搜项目 `1688_AItitle` 的 `.env` 中配置只读挂载，使这个路径在容器内也指向同一张图。
+
+```dotenv
+COMPOSE_FILE="docker-compose.yml:/absolute/path/to/1688上架/deploy/compose.image-search-local.yml"
+LISTING_SESSION_ASSET_DIR="/absolute/path/to/1688上架/output/.state/session_assets"
+```
+
+将两处 `/absolute/path/to/1688上架` 替换为项目的实际绝对路径。若上架服务自定义了输出目录，素材路径为该目录下的 `.state/session_assets`。启动上架后端后，在图搜项目目录执行 `docker compose up -d 1688-worker` 即可应用挂载。跨机器部署使用素材下载地址。[云端部署说明](docs/deployment-aliyun.md)
 
 ## 必要配置
 
@@ -54,6 +64,7 @@ cp .env.example .env
 - 代码化属性使用同行属性异步服务、聚水潭、1688 类目与 Schema 凭证。
 - `LISTING_MODEL` 统一设置关键词解析、视觉审词、关键词规划、标题生成与质检、槽位修复及同行属性筛选的模型。主通道未启用时，调用 `LISTING_MODEL_FALLBACK_*` 配置的备用通道。
 - 图片：`AUTO_LISTING_IMAGE_SERVICE_BASE_URL` 与 `AUTO_LISTING_IMAGE_SERVICE_API_TOKEN` 成对配置独立生图服务；后台间隔由 `AUTO_LISTING_IMAGE_SERVICE_POLL_SECONDS` 配置。留空时手动管理图片。
+- 飞书自动入队默认关闭；将 `AUTO_LISTING_FEISHU_ENABLED` 设为 `true` 并配置来源表后，每 2 分钟检查一次。运营填齐名称、产品图、细节图、SKU、SKU 图片、类目、参数规格及主图和详情视频，并留空「复选框」，后台有名额时接收一条商品，成功创建任务后自动勾选该行。缺资料的行等待补齐，「文本」列可空。[飞书自动入队方案](docs/design/2026-12-10-feishu-auto-intake.md)
 - 发布：1688 App Key、App Secret、Access Token、相册和运营工作簿。
 - 模型重试：统一超时、指数退避和备用 OpenAI 兼容中转站。
 

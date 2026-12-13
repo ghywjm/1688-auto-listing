@@ -30,6 +30,34 @@ SHEET_COLUMNS = {
 class OperationsProfileResolver:
     """从两表工作簿中解析并选择唯一有效 profile。"""
 
+    def resolve_logistics(
+        self,
+        workbook_path: Path,
+        *,
+        style_code: str,
+        freight_templates: list[dict[str, object]],
+    ) -> LogisticsProfile:
+        """独立读取真实款式的物流映射，保留已人工设置的报价。"""
+        rows = self._read_rows(workbook_path.resolve())
+        return self._select_logistics(
+            rows["logistics_profiles"],
+            style_code=style_code.strip(),
+            freight_templates=freight_templates,
+        )
+
+    def resolve_pricing(
+        self,
+        workbook_path: Path,
+        *,
+        category_id: int,
+        style_code: str,
+    ) -> QuantityPricingRule | None:
+        """独立读取真实款式的数量阶梯，供资料回收使用。"""
+        rows = self._read_rows(workbook_path.resolve())
+        return self._select_pricing(
+            rows["pricing_rules"], style_code=style_code.strip(), category_id=category_id
+        )
+
     def resolve(
         self,
         workbook_path: Path,
@@ -84,9 +112,7 @@ class OperationsProfileResolver:
                 except StopIteration as exc:
                     raise WorkflowInputError(f"运营工作表 {sheet_name} 缺少表头") from exc
                 if header != expected_columns:
-                    raise WorkflowInputError(
-                        f"运营工作表 {sheet_name} 列名或顺序不符合契约"
-                    )
+                    raise WorkflowInputError(f"运营工作表 {sheet_name} 列名或顺序不符合契约")
                 records: list[dict[str, Any]] = []
                 for row_number, values in enumerate(iterator, start=2):
                     if all(value is None or value == "" for value in values):
@@ -95,10 +121,7 @@ class OperationsProfileResolver:
                         raise WorkflowInputError(
                             f"运营工作表 {sheet_name} 第 {row_number} 行列数不正确"
                         )
-                    if any(
-                        isinstance(value, str) and value.startswith("=")
-                        for value in values
-                    ):
+                    if any(isinstance(value, str) and value.startswith("=") for value in values):
                         raise WorkflowInputError(
                             f"运营工作表 {sheet_name} 第 {row_number} 行不允许公式"
                         )
@@ -116,13 +139,11 @@ class OperationsProfileResolver:
         freight_templates: list[dict[str, object]],
     ) -> LogisticsProfile:
         """按款式编码匹配物流行并解析运费模板 ID。"""
-        matches = [
-            row for row in rows if self._text(row, "款式编码") == style_code
-        ]
+        matches = [row for row in rows if self._text(row, "款式编码") == style_code]
         if len(matches) == 0:
-            raise WorkflowInputError(f'运营物流配置无款式“{style_code}”的匹配行')
+            raise WorkflowInputError(f"运营物流配置无款式“{style_code}”的匹配行")
         if len(matches) > 1:
-            raise WorkflowInputError(f'运营物流配置存在多个款式“{style_code}”的匹配行')
+            raise WorkflowInputError(f"运营物流配置存在多个款式“{style_code}”的匹配行")
         template_name = self._text(matches[0], "运费模板名称")
         if not template_name:
             raise WorkflowInputError("运营物流配置的运费模板名称不能为空")
@@ -156,10 +177,8 @@ class OperationsProfileResolver:
         style_code: str,
         category_id: int,
     ) -> QuantityPricingRule | None:
-        """按款式编码匹配数量报价阶梯；无匹配行时返回 None（规格报价）。"""
-        candidates = [
-            row for row in rows if self._text(row, "款式编码") == style_code
-        ]
+        """按款式编码匹配数量报价阶梯，无匹配行时返回 None。"""
+        candidates = [row for row in rows if self._text(row, "款式编码") == style_code]
         if not candidates:
             return None
         try:
@@ -179,8 +198,7 @@ class OperationsProfileResolver:
         if len(set(begin_amounts)) != len(begin_amounts):
             raise WorkflowInputError("数量报价 起订量 不能重复")
         if any(
-            cur.unit_price > prev.unit_price
-            for prev, cur in zip(ranges, ranges[1:], strict=False)
+            cur.unit_price > prev.unit_price for prev, cur in zip(ranges, ranges[1:], strict=False)
         ):
             raise WorkflowInputError("数量增加时单价不能上升")
         canonical = json.dumps(

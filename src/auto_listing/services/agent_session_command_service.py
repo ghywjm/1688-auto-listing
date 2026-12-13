@@ -241,19 +241,37 @@ class AgentSessionCommandService:
             data={"capability": capability, "action": "resume"},
         )
 
-    async def confirm_review(self, session_id: str, expected_revision: int) -> CommandResult:
+    async def confirm_review(
+        self, session_id: str, expected_revision: int, *, publish: bool = False
+    ) -> CommandResult:
         """绑定资料版本，排队恢复父图完成组装、准备与发布。"""
         session = self._require_committed_session(session_id)
         if self.listing_review_service is None:
             raise AgentSessionCommandError("商品资料服务尚未配置")
-        self.listing_review_service.confirm(session.active_task_id, expected_revision)
+        if publish:
+            self.listing_review_service.confirm(
+                session.active_task_id, expected_revision, authorize_publish=True
+            )
+        else:
+            self.listing_review_service.confirm(session.active_task_id, expected_revision)
+        if publish:
+            goal = session.goal or ListingGoal(action=ListingAction.CREATE_LISTING)
+            if goal.publish_policy is PublishPolicy.DRAFT_ONLY:
+                goal = goal.model_copy(
+                    update={"publish_policy": PublishPolicy.CONFIRM_BEFORE_PUBLISH}
+                )
+            if goal != session.goal:
+                self.session_repo.save(session.model_copy(update={"goal": goal}))
+        input_data = {
+            "session_id": session_id,
+            "user_instruction": "",
+            "confirm_revision": expected_revision,
+        }
+        if publish:
+            input_data["publish_confirmed"] = True
         run_id = await self.agent_run_scheduler.schedule_run(
             session_id,
-            input_data={
-                "session_id": session_id,
-                "user_instruction": "",
-                "confirm_revision": expected_revision,
-            },
+            input_data=input_data,
         )
         return CommandResult(
             command="confirm_review",

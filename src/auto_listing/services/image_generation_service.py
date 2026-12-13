@@ -276,6 +276,26 @@ class ImageGenerationService:
             raise ValueError("审核任务关联不一致")
         return result
 
+    def replace_image(self, task_id, revision, image_key, expected_revision, content):
+        """保存指定图位的人工成品，并在已交付时更新商品图片。"""
+        with self.lock(task_id):
+            value = self.repository.get(task_id, revision)
+            if value is None or not value.selected:
+                raise ValueError("请选择当前生成版本替换图片")
+            review = self.reviews.get(task_id)
+            self.reviews._check(review, expected_revision)
+            slots = self.review(task_id, revision)["images"]
+            slot = next((slot for slot in slots if slot["image_key"] == image_key), None)
+            if slot is None:
+                raise ValueError("图片图位不存在")
+            media = self.reviews.upload_image(task_id, content)
+            review = self.reviews.save_image_replacement(
+                task_id, expected_revision, revision, slot, media
+            )
+            if value.delivery and value.import_status in {"ready", "adopted", "manual_required"}:
+                self.adopt(task_id, revision, expected_revision=review.revision)
+            return self.reviews.get(task_id)
+
     def preview(self, task_id, revision, image_id):
         """只下载本任务审核列表或交付中的公开候选。"""
         value = self.repository.get(task_id, revision)

@@ -22,6 +22,7 @@ class ListingReview(BaseModel):
     pending_candidates: list[str] = Field(default_factory=list)
     confirmed_revision: int | None = None
     image_generation: dict[str, JsonValue] = Field(default_factory=dict)
+    image_replacements: dict[str, dict[str, JsonValue]] = Field(default_factory=dict)
     input_context: dict[str, JsonValue] = Field(default_factory=dict)
     category_resolution: dict[str, JsonValue] = Field(default_factory=dict)
     assembled_revision: int | None = None

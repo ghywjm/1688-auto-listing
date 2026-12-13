@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, TypedDict
 
+from httpx import HTTPStatusError
 from langgraph.graph import START, END, StateGraph
 
 from auto_listing.domain.attribute_facts import (
@@ -121,9 +122,23 @@ def prepare_input_node(state):
 
 def submit_peer_data_node(state, deps):
     collector = _required(deps.peer_collector, "同行属性异步服务未配置")
-    # 恢复或显式重跑时继续读取原任务，不能无条件再次 POST。
+    retry = state.get("attribute_retry_count", 0)
+    resubmit = False
     if state.get("peer_task_id"):
-        return {}
+        if not retry:
+            return {}
+        if state.get("peer_status", {}).get("status") == "WAITING_FOR_HUMAN":
+            return {}
+        try:
+            snapshot = collector.poll(state["peer_task_id"])
+        except HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
+        else:
+            if snapshot["status"] != "FAILED":
+                return {"peer_status": snapshot}
+        # 上游只允许恢复 waiting_for_human，失败或已不存在的任务需显式重试采集。
+        resubmit = True
     # 服务没有幂等键：把提交意图先落盘，进程在 POST 后崩溃时拒绝盲目重提。
     journal = None
     if deps.submission_journal_dir is not None:
@@ -133,13 +148,15 @@ def submit_peer_data_node(state, deps):
 
         root = Path(deps.submission_journal_dir)
         root.mkdir(parents=True, exist_ok=True)
-        journal = root / (hashlib.sha256(state["session_id"].encode()).hexdigest() + ".json")
+        submission_key = state["session_id"] + (f":retry:{retry}" if resubmit else "")
+        journal = root / (hashlib.sha256(submission_key.encode()).hexdigest() + ".json")
         if journal.exists():
             record = json.loads(journal.read_text())
             if record.get("task_id"):
                 return {
                     "peer_task_id": record["task_id"],
                     "peer_started_at": record.get("peer_started_at", state.get("peer_started_at")),
+                    "peer_status": {"status": "QUEUED"},
                 }
             raise ValueError("同行提交结果不确定，需核对服务队列并补回 task_id；禁止自动重复 POST")
         with journal.open("x") as handle:
@@ -158,7 +175,11 @@ def submit_peer_data_node(state, deps):
             json.dumps({"status": "SUBMITTED", "task_id": task_id, "peer_started_at": started_at})
         )
         temp.replace(journal)
-    return {"peer_task_id": task_id, "peer_started_at": started_at}
+    return {
+        "peer_task_id": task_id,
+        "peer_started_at": started_at,
+        "peer_status": {"status": "QUEUED"},
+    }
 
 
 async def poll_peer_data_node(state, deps):
@@ -190,9 +211,22 @@ async def poll_peer_data_node(state, deps):
                 "failed_node": state.get("failed_node") or "poll_peer_data",
             }
         if status == "FAILED":
+            result = snapshot.get("result") or {}
+            errors = result.get("errors") or []
+            details = []
+            if any(error.get("error_code") == "verification_required" for error in errors):
+                details.append("部分同行商品详情需要验证")
+            summary = result.get("summary") or {}
+            if summary:
+                details.append(
+                    f"候选 {summary.get('unique_candidate_count', 0)} 条，"
+                    f"成功 {summary.get('success_count', 0)} 条，"
+                    f"类目不匹配 {summary.get('category_mismatched_count', 0)} 条，"
+                    f"接口错误 {summary.get('error_count', 0)} 条"
+                )
             raise ValueError(
                 f"同行采集任务失败：{state['peer_task_id']}；"
-                f"{snapshot.get('error') or snapshot.get('error_message') or ''}"
+                f"{'；'.join(details) or snapshot.get('error') or snapshot.get('error_message') or ''}"
             )
         if status not in {"QUEUED", "RUNNING"}:
             raise ValueError(f"同行未知任务状态：{status}")
@@ -530,7 +564,9 @@ def create_attribute_capability_graph(dependencies=None):
             }:
                 # 新同行证据影响填写结果；Schema、库存等独立成果继续复用。
                 completed = [
-                    name for name in completed if name not in {"fill_attributes", "dynamic_schema"}
+                    name
+                    for name in completed
+                    if name not in {"submit_peer_data", "fill_attributes", "dynamic_schema"}
                 ]
             return {
                 "last_retry_count": retry,

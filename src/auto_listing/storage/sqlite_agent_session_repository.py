@@ -175,19 +175,14 @@ class SQLiteAgentSessionRepository:
             conn.executescript(AGENT_SESSION_SCHEMA)
             columns = {
                 str(row[1])
-                for row in conn.execute(
-                    "PRAGMA table_info(agent_task_commit_intents)"
-                ).fetchall()
+                for row in conn.execute("PRAGMA table_info(agent_task_commit_intents)").fetchall()
             }
             if "execution_input_json" not in columns:
                 conn.execute(
-                    "ALTER TABLE agent_task_commit_intents "
-                    "ADD COLUMN execution_input_json TEXT"
+                    "ALTER TABLE agent_task_commit_intents ADD COLUMN execution_input_json TEXT"
                 )
             if "album_name" not in columns:
-                conn.execute(
-                    "ALTER TABLE agent_task_commit_intents ADD COLUMN album_name TEXT"
-                )
+                conn.execute("ALTER TABLE agent_task_commit_intents ADD COLUMN album_name TEXT")
             conn.commit()
 
     def save(self, session: AgentSession) -> None:
@@ -229,9 +224,7 @@ class SQLiteAgentSessionRepository:
                     (
                         session.status.value,
                         new_revision,
-                        json.dumps(session.goal.model_dump(mode="json"))
-                        if session.goal
-                        else None,
+                        json.dumps(session.goal.model_dump(mode="json")) if session.goal else None,
                         json.dumps(session.product_context.model_dump(mode="json")),
                         session.active_task_id,
                         session.last_error,
@@ -254,9 +247,7 @@ class SQLiteAgentSessionRepository:
                         session.session_id,
                         session.status.value,
                         session.revision,
-                        json.dumps(session.goal.model_dump(mode="json"))
-                        if session.goal
-                        else None,
+                        json.dumps(session.goal.model_dump(mode="json")) if session.goal else None,
                         json.dumps(session.product_context.model_dump(mode="json")),
                         session.active_task_id,
                         session.last_error,
@@ -331,6 +322,23 @@ class SQLiteAgentSessionRepository:
                 (task_id,),
             ).fetchone()
         return self._row_to_session(row) if row is not None else None
+
+    def list_unstarted_source_sessions(self, source: str) -> list[AgentSession]:
+        """读取已保存输入、尚未产生 Run 的来源 Session。"""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """
+                SELECT sessions.* FROM agent_sessions AS sessions
+                WHERE json_extract(sessions.metadata_json, '$.source') = ?
+                  AND NOT EXISTS (
+                    SELECT 1 FROM agent_runs WHERE session_id = sessions.session_id
+                  )
+                ORDER BY sessions.created_at, sessions.session_id
+                """,
+                (source,),
+            ).fetchall()
+        return [self._row_to_session(row) for row in rows]
 
     def _row_to_session(self, row: sqlite3.Row) -> AgentSession:
         """将数据库行转换为 AgentSession 对象。"""
@@ -614,7 +622,9 @@ class SQLiteAgentSessionRepository:
             created_at=created_at,
         )
 
-    def list_events(self, session_id: str, limit: int = 200, after_event_id: int = 0) -> list[AgentEvent]:
+    def list_events(
+        self, session_id: str, limit: int = 200, after_event_id: int = 0
+    ) -> list[AgentEvent]:
         """按事件序号读取 Session 事件。"""
         if not 1 <= limit <= 1000:
             raise ValueError("事件读取数量必须在 1 到 1000 之间")
@@ -683,9 +693,7 @@ class SQLiteAgentSessionRepository:
         """按 ID 读取一条 Agent run。"""
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
-            row = conn.execute(
-                "SELECT * FROM agent_runs WHERE run_id = ?", (run_id,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM agent_runs WHERE run_id = ?", (run_id,)).fetchone()
         return self._row_to_agent_run(row) if row is not None else None
 
     def latest_agent_run(self, session_id: str) -> AgentRun | None:
@@ -896,9 +904,7 @@ class SQLiteAgentSessionRepository:
             result=json.loads(row["result_json"]) if row["result_json"] else None,
             started_at=datetime.fromisoformat(row["started_at"]),
             completed_at=(
-                datetime.fromisoformat(row["completed_at"])
-                if row["completed_at"]
-                else None
+                datetime.fromisoformat(row["completed_at"]) if row["completed_at"] else None
             ),
             error=row["error"],
         )
@@ -919,9 +925,7 @@ class SQLiteAgentSessionRepository:
             status=row["status"],
             created_at=datetime.fromisoformat(row["created_at"]),
             completed_at=(
-                datetime.fromisoformat(row["completed_at"])
-                if row["completed_at"]
-                else None
+                datetime.fromisoformat(row["completed_at"]) if row["completed_at"] else None
             ),
             last_error=row["last_error"],
         )
@@ -937,17 +941,13 @@ class SQLiteAgentSessionRepository:
             capability=row["capability"],
             arguments=json.loads(row["arguments_json"]),
             session_revision=int(row["session_revision"]),
-            task_revision=(
-                int(row["task_revision"]) if row["task_revision"] is not None else None
-            ),
+            task_revision=(int(row["task_revision"]) if row["task_revision"] is not None else None),
             idempotency_key=row["idempotency_key"],
             status=AssistantActionStatus(row["status"]),
             expires_at=datetime.fromisoformat(row["expires_at"]),
             created_at=datetime.fromisoformat(row["created_at"]),
             resolved_at=(
-                datetime.fromisoformat(row["resolved_at"])
-                if row["resolved_at"]
-                else None
+                datetime.fromisoformat(row["resolved_at"]) if row["resolved_at"] else None
             ),
             result=json.loads(row["result_json"]) if row["result_json"] else None,
         )

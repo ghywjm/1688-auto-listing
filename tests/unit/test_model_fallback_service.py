@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from auto_listing.config.model_config import get_model_fallback_config
+from auto_listing.config.model_config import ModelProviderConfig, get_model_fallback_config
 from auto_listing.services.model_fallback_service import (
     build_provider_model_call,
     invoke_listing_model,
@@ -39,6 +39,50 @@ def test_fallback_model_uses_streaming_to_keep_long_requests_alive(monkeypatch) 
     assert created_kwargs["streaming"] is True
 
 
+def test_provider_headers_reach_responses_model_and_http_request() -> None:
+    """主通道客户端标识必须实际进入模型的 HTTP 请求。"""
+    import httpx
+    from langchain_openai import ChatOpenAI
+
+    received = []
+    headers = {"User-Agent": "codex_cli_rs/test", "originator": "codex_cli_rs"}
+
+    def handle(request):
+        """记录请求并返回最小的 Responses API 流式响应。"""
+        received.append(request)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            text='data: {"type":"response.completed","response":{"id":"resp-test",'
+            '"object":"response","created_at":1,"model":"test-model","status":"completed",'
+            '"output":[{"id":"msg-test","type":"message","role":"assistant",'
+            '"status":"completed","content":[{"type":"output_text","text":"ok",'
+            '"annotations":[]}]}],"usage":{"input_tokens":1,"output_tokens":1,'
+            '"total_tokens":2}}}\n\n',
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        call = build_provider_model_call(
+            ModelProviderConfig(
+                base_url="https://primary.example/v1",
+                api_key="test-key",
+                use_responses_api=True,
+                default_headers=headers,
+            ),
+            model_factory=lambda **kwargs: ChatOpenAI(http_client=client, **kwargs),
+            model_name="test-model",
+            temperature=0,
+            invoke_model=lambda model: model.invoke("hello"),
+        )
+        assert call is not None
+        call()
+
+    assert len(received) == 1
+    assert received[0].url.path == "/v1/responses"
+    assert received[0].headers["User-Agent"] == headers["User-Agent"]
+    assert received[0].headers["originator"] == headers["originator"]
+
+
 def test_listing_uses_fallback_when_primary_key_is_empty(monkeypatch) -> None:
     """主通道未开通时，标题和属性直接使用备用服务。"""
     monkeypatch.setenv("LISTING_MODEL_BASE_URL", "https://primary.example/v1")
@@ -49,7 +93,7 @@ def test_listing_uses_fallback_when_primary_key_is_empty(monkeypatch) -> None:
 
     options = invoke_listing_model(
         model_factory=dict,
-        model_name="gpt-6.1-sol",
+        model_name="gpt-6.3-astra",
         temperature=0,
         invoke_model=lambda model: model,
         retry_config=ModelRetryConfig(max_attempts=1),
@@ -58,5 +102,5 @@ def test_listing_uses_fallback_when_primary_key_is_empty(monkeypatch) -> None:
 
     assert options["base_url"] == "https://fallback.example/v1"
     assert options["api_key"] == "listing-fallback-key"
-    assert options["model"] == "gpt-6.1-sol"
+    assert options["model"] == "gpt-6.3-astra"
     assert options["use_responses_api"] is False

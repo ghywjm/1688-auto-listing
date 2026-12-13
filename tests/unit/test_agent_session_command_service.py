@@ -10,8 +10,12 @@ from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
 from auto_listing.domain.agent_session import (
     AgentSession,
     AgentSessionStatus,
+    ListingAction,
+    ListingGoal,
     ProductContext,
+    PublishPolicy,
 )
+from auto_listing.domain.errors import RevisionConflictError
 from auto_listing.domain.assistant import (
     AssistantAction,
     AssistantActionStatus,
@@ -216,7 +220,16 @@ async def test_confirm_review_queues_version_without_direct_publish(tmp_path):
     from unittest.mock import Mock
 
     service, repo, _, scheduler, _ = _command_service(tmp_path)
-    repo.save(AgentSession(session_id="confirm", active_task_id="TASK"))
+    repo.save(
+        AgentSession(
+            session_id="confirm",
+            active_task_id="TASK",
+            goal=ListingGoal(
+                action=ListingAction.CREATE_LISTING,
+                publish_policy=PublishPolicy.DRAFT_ONLY,
+            ),
+        )
+    )
     service.listing_review_service = Mock()
     result = await service.confirm_review("confirm", 8)
     assert result.run_id == "RUN-1"
@@ -231,7 +244,106 @@ async def test_confirm_review_queues_version_without_direct_publish(tmp_path):
             },
         )
     ]
+    assert repo.load("confirm").goal.publish_policy is PublishPolicy.DRAFT_ONLY
     service.listing_review_service.publish_workflow.publish_reviewed.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", list(PublishPolicy))
+async def test_publish_confirmation_persists_policy_and_queues_authorization(tmp_path, policy):
+    """明确发布命令保留既有策略，仅将草稿策略升级并投递发布授权。"""
+    from unittest.mock import Mock
+
+    service, repo, _, scheduler, _ = _command_service(tmp_path)
+    repo.save(
+        AgentSession(
+            session_id="publish",
+            active_task_id="TASK",
+            goal=ListingGoal(
+                action=ListingAction.CREATE_LISTING,
+                publish_policy=policy,
+                instruction="保留原任务说明",
+            ),
+        )
+    )
+    service.listing_review_service = Mock()
+
+    def confirm(*args, **kwargs):
+        """确认调度前仍保留原发布策略。"""
+        assert repo.load("publish").goal.publish_policy is policy
+
+    service.listing_review_service.confirm.side_effect = confirm
+
+    result = await service.confirm_review("publish", 8, publish=True)
+
+    assert result.run_id == "RUN-1"
+    service.listing_review_service.confirm.assert_called_once_with(
+        "TASK", 8, authorize_publish=True
+    )
+    goal = repo.load("publish").goal
+    assert goal.publish_policy is (
+        PublishPolicy.CONFIRM_BEFORE_PUBLISH if policy is PublishPolicy.DRAFT_ONLY else policy
+    )
+    assert goal.instruction == "保留原任务说明"
+    assert scheduler.schedule_calls == [
+        (
+            "publish",
+            {
+                "session_id": "publish",
+                "user_instruction": "",
+                "confirm_revision": 8,
+                "publish_confirmed": True,
+            },
+        )
+    ]
+    service.listing_review_service.publish_workflow.publish_reviewed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_publish_confirmation_fills_missing_session_goal(tmp_path):
+    """旧会话缺少目标时按既有发布前确认默认值补齐后调度。"""
+    from unittest.mock import Mock
+
+    service, repo, _, scheduler, _ = _command_service(tmp_path)
+    repo.save(AgentSession(session_id="publish", active_task_id="TASK"))
+    service.listing_review_service = Mock()
+
+    await service.confirm_review("publish", 8, publish=True)
+
+    service.listing_review_service.confirm.assert_called_once_with(
+        "TASK", 8, authorize_publish=True
+    )
+    goal = repo.load("publish").goal
+    assert goal is not None
+    assert goal.action is ListingAction.CREATE_LISTING
+    assert goal.publish_policy is PublishPolicy.CONFIRM_BEFORE_PUBLISH
+    assert scheduler.schedule_calls[0][1]["publish_confirmed"] is True
+
+
+@pytest.mark.asyncio
+async def test_stale_publish_confirmation_preserves_draft_policy_and_does_not_queue(tmp_path):
+    """资料版本过期时不能改变草稿策略，也不能投递发布命令。"""
+    from unittest.mock import Mock
+
+    service, repo, _, scheduler, _ = _command_service(tmp_path)
+    repo.save(
+        AgentSession(
+            session_id="publish",
+            active_task_id="TASK",
+            goal=ListingGoal(
+                action=ListingAction.CREATE_LISTING,
+                publish_policy=PublishPolicy.DRAFT_ONLY,
+            ),
+        )
+    )
+    service.listing_review_service = Mock()
+    service.listing_review_service.confirm.side_effect = RevisionConflictError("资料版本过期")
+
+    with pytest.raises(RevisionConflictError):
+        await service.confirm_review("publish", 8, publish=True)
+
+    assert repo.load("publish").goal.publish_policy is PublishPolicy.DRAFT_ONLY
+    assert scheduler.schedule_calls == []
 
 
 def test_stop_task_uses_expected_task_revision(tmp_path: Path) -> None:

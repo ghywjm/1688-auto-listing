@@ -56,6 +56,7 @@ def build_provider_model_call(
                 streaming=True,
                 use_responses_api=config.use_responses_api,
                 store=False if config.use_responses_api else None,
+                default_headers=config.default_headers,
             )
         return invoke_model(model)
 
@@ -90,7 +91,10 @@ def invoke_listing_model(
     fallback_call = build_call(get_listing_model_provider(fallback=True))
     if primary_call is not None:
         return invoke_model_with_fallback(
-            primary_call, fallback_call, retry_config, operation=operation,
+            primary_call,
+            fallback_call,
+            retry_config,
+            operation=operation,
         )
     if fallback_call is not None:
         return retry_model_call(fallback_call, retry_config, operation=f"{operation}.fallback")

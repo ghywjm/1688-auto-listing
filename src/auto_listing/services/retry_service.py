@@ -13,6 +13,7 @@ from typing import TypeVar
 
 from auto_listing.domain.errors import ExternalWorkflowError
 
+
 class RetryExhaustedError(Exception):
     """重试次数耗尽的异常，携带最终状态和原始异常。"""
 
@@ -32,9 +33,7 @@ class ModelRetryExhaustedError(RuntimeError):
         self.attempts = attempts
         self.errors = list(errors)
         summary = " | ".join(str(error) for error in self.errors)
-        super().__init__(
-            f"模型操作 {operation} 在 {attempts} 次尝试后仍失败: {summary}"
-        )
+        super().__init__(f"模型操作 {operation} 在 {attempts} 次尝试后仍失败: {summary}")
 
 
 class ModelFallbackExhaustedError(RuntimeError):
@@ -91,7 +90,7 @@ class ModelRetryConfig:
     def calculate_delay(self, retry_index: int) -> float:
         """计算第 retry_index 次重试前的指数退避时间。"""
         return min(
-            self.initial_delay * (self.backoff_multiplier ** retry_index),
+            self.initial_delay * (self.backoff_multiplier**retry_index),
             self.max_delay,
         )
 
@@ -100,19 +99,52 @@ def is_retryable_model_error(error: Exception) -> bool:
     """判断模型边界错误是否值得再次调用。"""
     message = str(error).lower()
     non_retryable_patterns = (
-        "401", "403", "404", "422", "unauthorized", "forbidden",
-        "authentication", "api key", "permission", "bad request",
-        "invalid api", "quota exceeded", "配置错误", "鉴权失败",
+        "401",
+        "403",
+        "404",
+        "422",
+        "unauthorized",
+        "forbidden",
+        "authentication",
+        "api key",
+        "permission",
+        "bad request",
+        "invalid api",
+        "quota exceeded",
+        "配置错误",
+        "鉴权失败",
     )
     if any(pattern in message for pattern in non_retryable_patterns):
         return False
 
     retryable_patterns = (
-        "timeout", "timed out", "connection", "network", "unavailable",
-        "rate limit", "too many requests", "429", "500", "502", "503",
-        "504", "524", "parse", "parsing", "json", "schema",
-        "structured output", "validation error", "input should be",
-        "未返回文本", "格式", "结构化", "解析", "候选为空", "跨属性",
+        "timeout",
+        "timed out",
+        "connection",
+        "network",
+        "unavailable",
+        "rate limit",
+        "too many requests",
+        "429",
+        "500",
+        "502",
+        "503",
+        "504",
+        "524",
+        "parse",
+        "parsing",
+        "json",
+        "schema",
+        "structured output",
+        "validation error",
+        "input should be",
+        "http/2 stream failed",
+        "未返回文本",
+        "格式",
+        "结构化",
+        "解析",
+        "候选为空",
+        "跨属性",
     )
     if isinstance(error, (TimeoutError, ConnectionError, OSError)):
         return True
@@ -127,7 +159,7 @@ logger = logging.getLogger(__name__)
 
 
 def is_model_failover_error(error: Exception) -> bool:
-    """主模型超时、额度不足或模型不可用时启用备用 Provider。"""
+    """主模型超时、额度不足、模型不可用或拒绝当前客户端时启用备用。"""
     if isinstance(error, TimeoutError):
         return True
 
@@ -135,7 +167,10 @@ def is_model_failover_error(error: Exception) -> bool:
     if isinstance(details, dict):
         details = details.get("error", details)
         if isinstance(details, dict) and details.get("code") in (
-            "model_not_found", "model_not_exist", "model_not_available",
+            "model_not_found",
+            "model_not_exist",
+            "model_not_available",
+            "client_not_allowed",
         ):
             return True
 
@@ -182,7 +217,7 @@ def invoke_model_with_fallback(
     operation: str = "model_call",
     sleep: Callable[[float], None] | None = None,
 ) -> TModel:
-    """调用主模型；遇到超时、额度不足或模型不可用立即切换备用模型。"""
+    """调用主模型，遇到可切换的供应商错误立即调用备用模型。"""
     policy = config or ModelRetryConfig.from_env()
     sleep_fn = sleep or time.sleep
     primary_errors: list[Exception] = []
@@ -292,7 +327,7 @@ class RetryConfig:
             return self.initial_delay
 
         # 指数退避: initial_delay * (multiplier ^ attempt)
-        delay = self.initial_delay * (self.backoff_multiplier ** attempt)
+        delay = self.initial_delay * (self.backoff_multiplier**attempt)
         return min(delay, self.max_delay)
 
 
@@ -377,7 +412,7 @@ def is_retryable_error(error: Exception) -> bool:
     return False
 
 
-T = TypeVar('T')
+T = TypeVar("T")
 
 
 def retry_with_backoff(
@@ -404,9 +439,7 @@ def retry_with_backoff(
     state = retry_state or RetryState()
     last_exception: Exception | None = None
     if state.attempt >= config.max_attempts:
-        original_error = ExternalWorkflowError(
-            state.last_error or "上次传输重试错误未记录"
-        )
+        original_error = ExternalWorkflowError(state.last_error or "上次传输重试错误未记录")
         raise RetryExhaustedError(
             f"重试次数已耗尽（{state.attempt}/{config.max_attempts}）",
             state,

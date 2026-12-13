@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Protocol, Self
+from typing import Literal, Protocol, Self, TypedDict
 
 from fastapi import APIRouter, HTTPException, Query, Request, status, Depends
 from pydantic import BaseModel, Field, model_validator
@@ -201,6 +201,9 @@ class TaskWithDraft(BaseModel):
     automation_halted: bool
     session_id: str | None = None
     run_id: str | None = None
+    product_name: str | None = None
+    source: Literal["feishu"] | None = None
+    source_record_id: str | None = None
     workflows: dict[str, "WorkflowExecutionSummary"]
     draft: ProductDraft | None = None
     draft_issues: list[DraftValidationIssue] = Field(default_factory=list)
@@ -236,6 +239,9 @@ class TaskListItem(BaseModel):
     automation_halted: bool
     session_id: str | None = None
     run_id: str | None = None
+    product_name: str | None = None
+    source: Literal["feishu"] | None = None
+    source_record_id: str | None = None
     workflows: dict[str, WorkflowExecutionSummary]
     can_delete: bool
     delete_block_reason: str | None
@@ -400,24 +406,44 @@ def _workflow_summaries(request: Request, task_id: str) -> dict[str, WorkflowExe
     return summaries
 
 
-def _agent_context(request: Request, task_id: str) -> tuple[str | None, str | None]:
+class _AgentTaskContext(TypedDict, total=False):
+    """定义任务列表和详情共用的来源及运行字段。"""
+
+    session_id: str
+    run_id: str | None
+    product_name: str | None
+    source: Literal["feishu"]
+    source_record_id: str
+
+
+def _agent_context(request: Request, task_id: str) -> _AgentTaskContext:
     """返回任务关联的 Agent Session 与最近一次 Run，供历史工作台恢复上下文。"""
     session_repository = getattr(request.app.state, "agent_session_repository", None)
     if session_repository is None:
-        return None, None
+        return {}
     try:
         session = session_repository.find_session_by_task_id(task_id)
     except (AttributeError, OSError, ValueError):
-        return None, None
+        return {}
     if session is None:
-        return None, None
+        return {}
     scheduler = getattr(request.app.state, "agent_run_scheduler", None)
     run_repository = getattr(scheduler, "session_repo", session_repository)
     try:
         run = run_repository.latest_agent_run(session.session_id)
     except (AttributeError, OSError, ValueError):
         run = None
-    return session.session_id, run.run_id if run is not None else None
+    context: _AgentTaskContext = {
+        "session_id": session.session_id,
+        "run_id": run.run_id if run is not None else None,
+        "product_name": session.product_context.product_name,
+    }
+    if session.metadata.get("source") == "feishu":
+        context["source"] = "feishu"
+        record_id = session.metadata.get("source_record_id")
+        if isinstance(record_id, str):
+            context["source_record_id"] = record_id
+    return context
 
 
 def _task_list_item(
@@ -426,7 +452,6 @@ def _task_list_item(
 ) -> TaskListItem:
     """把任务聚合转换成列表与详情共享的序列化字段。"""
     block_reason = manual_task_delete_block_reason(task.state)
-    session_id, run_id = _agent_context(request, task.task_id)
     return TaskListItem(
         task_id=task.task_id,
         state=task.state.value,
@@ -442,8 +467,7 @@ def _task_list_item(
         auto_publish=task.auto_publish,
         automation_failure_count=task.automation_failure_count,
         automation_halted=task.automation_halted,
-        session_id=session_id,
-        run_id=run_id,
+        **_agent_context(request, task.task_id),
         workflows=_workflow_summaries(request, task.task_id),
         can_delete=block_reason is None,
         delete_block_reason=block_reason,
@@ -582,7 +606,6 @@ def create_task_v2_router() -> APIRouter:
             # draft 不存在是正常的（任务可能还在早期阶段）
             pass
 
-        session_id, run_id = _agent_context(request, task.task_id)
         return TaskWithDraft(
             task_id=task.task_id,
             state=task.state.value,
@@ -598,8 +621,7 @@ def create_task_v2_router() -> APIRouter:
             auto_publish=task.auto_publish,
             automation_failure_count=task.automation_failure_count,
             automation_halted=task.automation_halted,
-            session_id=session_id,
-            run_id=run_id,
+            **_agent_context(request, task.task_id),
             workflows=_workflow_summaries(request, task.task_id),
             draft=draft,
             draft_issues=draft_issues,

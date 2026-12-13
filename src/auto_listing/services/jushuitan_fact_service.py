@@ -40,7 +40,9 @@ class JushuitanFactService:
         codes = {sku.product_code for sku in skus if sku.product_code}
         if len(codes) > 1:
             raise ValueError("聚水潭查询返回多个商品货号，不能混合生成 SKU")
-        raw_product_code = raw_result.get("product_code") or raw_result.get("i_id") or next(iter(codes), "")
+        raw_product_code = (
+            raw_result.get("product_code") or raw_result.get("i_id") or next(iter(codes), "")
+        )
         product_code = str(raw_product_code).strip() if raw_product_code else ""
         return JushuitanProductFacts(
             product_name=normalized_name,
@@ -69,7 +71,10 @@ class JushuitanFactService:
             sku_code=sku_code,
             properties_value=self._text(raw_item, "properties_value", "propertiesValue"),
             cost_price=self._decimal(raw_item, "cost_price", "costPrice", "cost"),
-            sale_price=self._decimal(raw_item, "sale_price", "salePrice", "base_price", "basic_sale_price", "price"),
+            purchase_price=self._decimal(raw_item, "purchase_price"),
+            sale_price=self._decimal(
+                raw_item, "sale_price", "salePrice", "base_price", "basic_sale_price", "price"
+            ),
             stock=self._non_negative_int(raw_item.get("stock", raw_item.get("qty"))),
             weight_g=self._decimal(raw_item, "weight_g", "weight"),
             length_cm=self._decimal(raw_item, "length_cm", "l", "length"),
@@ -123,14 +128,19 @@ class JushuitanFactService:
     @staticmethod
     def _product_attributes(raw, rows) -> dict[str, str]:
         aliases = {
+            "计量单位": ("unit",),
             "箱装数量": ("box_qty", "box_quantity", "packing_qty", "carton_qty"),
             "贸易属性": ("trade_type", "trade_attribute", "trade_attr"),
             "产品上市时间": ("launch_time", "launch_date", "market_time"),
         }
         result = {}
         for label, keys in aliases.items():
-            values = {str(obj[key]).strip() for obj in [raw, *rows]
-                      for key in keys if obj.get(key) not in (None, "")}
+            values = {
+                str(obj[key]).strip()
+                for obj in [raw, *rows]
+                for key in keys
+                if obj.get(key) not in (None, "")
+            }
             if len(values) == 1:
                 result[label] = values.pop()
         return result

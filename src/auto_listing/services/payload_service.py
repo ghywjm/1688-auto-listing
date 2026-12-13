@@ -17,6 +17,7 @@ from auto_listing.services.pricing_sku_compatibility import (
 )
 from auto_listing.services.scheduled_sale_contract import normalize_cbu_shelf_time
 from auto_listing.services.custom_delivery_service import build_buyer_protection_value
+from auto_listing.services.schema_service import category_property_visibility
 
 
 def build_publish_payload(
@@ -37,7 +38,7 @@ def build_publish_payload(
     sale_prop = _build_sale_properties(draft, url_mapping, sale_values)
     form_values: dict[str, object] = {
         "title": draft.selected_title,
-        "catProp": _build_category_properties(draft),
+        "catProp": _build_category_properties(draft, schema),
         "saleProp": sale_prop,
         "primaryPicture": {
             "imageList": [{"url": url_mapping[url]} for url in draft.images.main_images]
@@ -59,7 +60,7 @@ def build_publish_payload(
     if main_video_id is not None or intro_video_id is not None:
         form_values["primaryVideo"] = {
             "mainVideoId": str(main_video_id) if main_video_id else "",
-            "introVideoId": str(intro_video_id) if intro_video_id else ""
+            "introVideoId": str(intro_video_id) if intro_video_id else "",
         }
     form_values.update(_build_dynamic_components(draft, schema, raw_schema))
     form_values.update(_build_pricing_values(draft, sale_values))
@@ -124,20 +125,21 @@ def _build_description(
     }
 
 
-def _build_category_properties(draft: ProductDraft) -> dict[str, object]:
+def _build_category_properties(draft: ProductDraft, schema: NormalizedSchema) -> dict[str, object]:
     """构造与新版商品发布接口示例一致的 catProp 容器。"""
     # 官方 alibaba.new.product.add 文档的 dataBody 示例固定带有这两个
     # 容器字段。即使当前没有自定义属性，也不能把它们省略。
     result: dict[str, object] = {"custom": [], "spuId": None}
+    visible = category_property_visibility(
+        schema, {name: value.text for name, value in draft.attributes.items()}
+    )
     for name, attribute in draft.attributes.items():
-        if attribute.value is None:
+        if attribute.value is None or not visible.get(name, True):
             continue
         if attribute.ui_type.lower() == "checkbox":
             values = _split_multi_value(attribute.value)
             coerced_values = [_coerce_option_value(item, attribute.options) for item in values]
-            text_values = (
-                _split_multi_value(attribute.text) if attribute.text is not None else []
-            )
+            text_values = _split_multi_value(attribute.text) if attribute.text is not None else []
             if len(coerced_values) == 1:
                 result[name] = {
                     "value": coerced_values[0],

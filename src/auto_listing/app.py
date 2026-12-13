@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import logging
 import sys
 import os
 import asyncio
@@ -15,6 +17,7 @@ from pydantic import SecretStr
 
 from auto_listing.adapters.alibaba1688_client import Alibaba1688Client
 from auto_listing.adapters.alibaba_listing_mapper import AlibabaListingMapper
+from auto_listing.adapters.feishu_bitable import FEISHU_API_ORIGIN, FeishuBitableClient
 from auto_listing.adapters.jushuitan_client import JushuitanClient
 from auto_listing.adapters.image_generation_http import ImageGenerationClient
 from auto_listing.storage.image_generation_repository import ImageGenerationRepository
@@ -40,6 +43,7 @@ from auto_listing.services.agent_run_scheduler import AgentRunScheduler
 from auto_listing.services.assistant_intent_parser import AssistantIntentParser
 from auto_listing.services.assistant_context_service import AssistantContextService
 from auto_listing.services.capability_state_service import CapabilityStateService
+from auto_listing.services.feishu_intake_service import FeishuIntakeService
 from auto_listing.services.session_assistant_service import SessionAssistantService
 from auto_listing.services.input_upload_service import InputUploadService
 from auto_listing.services.task_cleanup_service import TaskCleanupService
@@ -68,6 +72,7 @@ def configure_model_runtime_environment(settings: Settings) -> None:
         "LISTING_MODEL_BASE_URL": settings.listing_model_base_url,
         "LISTING_MODEL_API_KEY": _secret_value(settings.listing_model_api_key),
         "LISTING_MODEL_PROTOCOL": settings.listing_model_protocol,
+        "LISTING_MODEL_HEADERS": json.dumps(settings.listing_model_headers),
         "LISTING_MODEL_FALLBACK_BASE_URL": settings.listing_model_fallback_base_url,
         "LISTING_MODEL_FALLBACK_API_KEY": _secret_value(settings.listing_model_fallback_api_key),
         "KEYWORD_PARSER_TEMPERATURE": settings.keyword_parser_temperature,
@@ -320,8 +325,18 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
     api_key = _secret_value(settings.api_key)
     if not api_key:
         raise ExternalConfigurationError("启动服务需要设置 AUTO_LISTING_API_KEY")
+    feishu_secret = _secret_value(settings.feishu_app_secret)
+    feishu_configuration = (
+        settings.feishu_app_id.strip(),
+        feishu_secret,
+        settings.feishu_base_token.strip(),
+        settings.feishu_table_id.strip(),
+    )
+    if settings.feishu_enabled and not all(feishu_configuration):
+        raise ExternalConfigurationError("启用飞书自动入队需要配置应用 ID、密钥和来源表格")
     task_repository = build_task_repository(settings)
     session_repository = SQLiteAgentSessionRepository(settings.resolved_agent_session_database)
+    image_repository = ImageGenerationRepository(settings.resolved_agent_session_database)
     session_asset_store = SessionAssetStore(settings.resolved_session_asset_dir)
     input_upload_service = InputUploadService(settings.resolved_input_dir)
     draft_store = DraftStore(settings.resolved_output_dir)
@@ -384,6 +399,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
                 resume_external=bool(input_data.get("resume_external", False)),
                 resume_capability=retry_capability,
                 confirm_revision=input_data.get("confirm_revision"),
+                publish_confirmed=bool(input_data.get("publish_confirmed", False)),
                 command_id=input_data.get("command_id"),
                 review_handler=listing_review_service.capture,
                 review_service=listing_review_service,
@@ -448,6 +464,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             payload_workflow,
             publish_workflow,
             settings.resolved_input_dir,
+            settings.resolved_operations_workbook,
         )
         image_base = settings.image_service_base_url.strip()
         image_token = _secret_value(settings.image_service_api_token)
@@ -456,7 +473,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
         if image_base:
             image_client = ImageGenerationClient(image_base, image_token)
             image_generation_service = ImageGenerationService(
-                ImageGenerationRepository(settings.resolved_agent_session_database),
+                image_repository,
                 image_client,
                 session_repository,
                 session_asset_store,
@@ -497,7 +514,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
                 task_repository,
                 ArtifactStore(settings.resolved_output_dir),
                 ArtifactStore(settings.resolved_input_dir),
-                ImageGenerationRepository(settings.resolved_agent_session_database),
+                image_repository,
             ),
             shop_credential_manager=shop_credential_manager,
             settings=settings,
@@ -512,6 +529,27 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             listing_review_service=listing_review_service,
             image_generation_service=image_generation_service,
         )
+        if settings.feishu_enabled:
+            logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s %(message)s")
+            logging.getLogger(FeishuIntakeService.__module__).setLevel(logging.INFO)
+            source = FeishuBitableClient(
+                httpx.AsyncClient(base_url=FEISHU_API_ORIGIN, timeout=30.0, follow_redirects=True),
+                app_id=settings.feishu_app_id.strip(),
+                app_secret=feishu_secret,
+                base_token=settings.feishu_base_token.strip(),
+                table_id=settings.feishu_table_id.strip(),
+            )
+            app.state.feishu_intake_service = FeishuIntakeService(
+                source,
+                session_repository,
+                session_asset_store,
+                task_repository,
+                image_repository.list,
+                app.state.agent_session_command_service,
+                received_field=settings.feishu_ready_field,
+                poll_seconds=settings.feishu_poll_seconds,
+                max_active_tasks=settings.feishu_max_active_tasks,
+            )
         uvicorn.run(app, host=host or settings.host, port=port or settings.port)
     finally:
         if token_refresh_service is not None:

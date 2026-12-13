@@ -17,7 +17,12 @@ from auto_listing.domain.attribute_capability import AttributeCapabilityResult
 from auto_listing.domain.title_capability import (
     TitleCapabilityResult,
 )
-from auto_listing.domain.draft import DraftPricingMode, DraftVideos, IntelligentDetailPage, ProductDraft
+from auto_listing.domain.draft import (
+    DraftPricingMode,
+    DraftVideos,
+    IntelligentDetailPage,
+    ProductDraft,
+)
 from auto_listing.domain.errors import (
     DraftAlreadyExistsError,
     DraftNotFoundError,
@@ -44,8 +49,6 @@ SCHEMA_BASE_NORMALIZED_PATH = "schema/base.normalized.json"
 SCHEMA_PREFLIGHT_RAW_PATH = "schema/preflight.raw.json"
 SCHEMA_PREFLIGHT_NORMALIZED_PATH = "schema/preflight.normalized.json"
 DRAFT_ISSUES_PATH = "draft/validation.v1.json"
-
-
 
 
 class DraftSchemaGateway(Protocol):
@@ -300,9 +303,17 @@ class DraftAssemblyWorkflow:
     ):
         """只消费主图提供的类型化结果。"""
         issues = []
-        if title_capability is None or not title_capability.publishable or not title_capability.selected_title:
+        if (
+            title_capability is None
+            or not title_capability.publishable
+            or not title_capability.selected_title
+        ):
             issues.append("标题能力结果缺失或不可发布")
-        if attribute_capability is None or not attribute_capability.publishable or attribute_capability.output is None:
+        if (
+            attribute_capability is None
+            or not attribute_capability.publishable
+            or attribute_capability.output is None
+        ):
             issues.append("属性能力结果缺失或不完整")
         if image_groups is None or not image_groups.main_images:
             issues.append("商品主图缺失")
@@ -397,7 +408,6 @@ class DraftAssemblyWorkflow:
             # 如果读取失败，返回 None，不阻塞草稿组装
             return None
 
-
     def _load_or_resolve_profile(
         self,
         job_id: str,
@@ -414,8 +424,7 @@ class DraftAssemblyWorkflow:
         raw_address_value = raw_addr.get("value") if isinstance(raw_addr, dict) else None
         send_address_id = (
             int(raw_address_value)
-            if isinstance(raw_address_value, (str, int))
-            and not isinstance(raw_address_value, bool)
+            if isinstance(raw_address_value, (str, int)) and not isinstance(raw_address_value, bool)
             else None
         )
         freight_templates = self.schema_gateway.get_freight_templates(
@@ -475,7 +484,13 @@ class DraftAssemblyWorkflow:
             draft.category.category_id,
             draft.category.scene,
             build_preflight_data_body(
-                draft, force_specification=force_specification
+                draft,
+                force_specification=force_specification,
+                schema=parse_schema(
+                    base_raw,
+                    category_id=draft.category.category_id,
+                    scene=draft.category.scene,
+                ),
             ),
         )
         merged = merge_sub_schema(base_raw, sub_schema)
@@ -526,7 +541,5 @@ class DraftAssemblyWorkflow:
         }
         if target is TaskState.DRAFT_READY:
             updates.update({"automation_failure_count": 0, "automation_halted": False})
-        updated = task.model_copy(
-            update=updates
-        )
+        updated = task.model_copy(update=updates)
         return self.task_repository.save(updated, expected_revision=task.revision)

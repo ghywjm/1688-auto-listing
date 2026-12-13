@@ -1,5 +1,6 @@
 """读取标题、属性与会话助手的模型配置。"""
 
+import json
 import os
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -13,6 +14,7 @@ class ModelProviderConfig:
     api_key: str = field(repr=False)
     model: str = ""
     use_responses_api: bool | None = None
+    default_headers: dict[str, str] = field(default_factory=dict)
 
     @property
     def enabled(self) -> bool:
@@ -23,7 +25,7 @@ class ModelProviderConfig:
 @lru_cache(maxsize=1)
 def get_model_config() -> dict[str, dict[str, str | float]]:
     """为标题和属性使用同一个模型名称，并读取各节点的温度。"""
-    listing_model = os.getenv("LISTING_MODEL", "gpt-6.1-sol")
+    listing_model = os.getenv("LISTING_MODEL", "gpt-6.3-astra")
     return {
         "keyword_parser": {
             "model": listing_model,
@@ -93,6 +95,9 @@ def get_listing_model_provider(*, fallback: bool = False) -> ModelProviderConfig
         base_url=os.getenv(f"{prefix}_BASE_URL", "").strip().rstrip("/"),
         api_key=os.getenv(f"{prefix}_API_KEY", "").strip(),
         use_responses_api=not fallback and os.getenv("LISTING_MODEL_PROTOCOL") == "responses",
+        default_headers=json.loads(os.getenv("LISTING_MODEL_HEADERS", "{}"))
+        if not fallback
+        else {},
     )
 
 
@@ -102,7 +107,9 @@ def get_model_fallback_config() -> ModelProviderConfig:
         base_url=os.getenv(
             "MODEL_FALLBACK_BASE_URL",
             "https://gpt.wlc-fyj.asia/v1",
-        ).strip().rstrip("/"),
+        )
+        .strip()
+        .rstrip("/"),
         api_key=os.getenv("MODEL_FALLBACK_API_KEY", "").strip(),
         model=os.getenv("MODEL_FALLBACK_MODEL", "").strip(),
     )

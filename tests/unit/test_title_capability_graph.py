@@ -29,6 +29,35 @@ def exact_title():
     return "面罩针织帽" + "保" * 25
 
 
+def test_title_input_removes_name_connectors_before_planning_and_validation():
+    """标题生成输入与历史候选均先规范化商品名连接符。"""
+    state = graph_module.initialize_title_node(
+        {
+            "session_id": "banana",
+            "product_name": "捏捏乐-香蕉",
+            "product_info": "商品名称为捏捏乐-香蕉。类目为捏捏乐。",
+        }
+    )
+    assert state["product_name"] == "捏捏乐香蕉"
+    assert state["product_info"] == "商品名称为捏捏乐香蕉。类目为捏捏乐。"
+    assert "-" not in state["product_info"]
+
+
+def test_title_resume_also_normalizes_historical_product_name():
+    """断点恢复也规范化历史任务中的商品名。"""
+    state = graph_module.initialize_title_node(
+        {
+            "product_name": "捏捏乐－香蕉",
+            "product_info": "商品名称为捏捏乐－香蕉。",
+            "last_retry_count": 0,
+            "title_retry_count": 1,
+            "failed_node": "generate_titles",
+        }
+    )
+    assert state["product_name"] == "捏捏乐香蕉"
+    assert state["resume_until"] == "generate_titles"
+
+
 def test_keyword_stage_route_stops_on_error():
     """验证 test_keyword_stage_route_stops_on_error 对应的业务约束。"""
     assert keyword_stage_route({"error": None}) == "continue"

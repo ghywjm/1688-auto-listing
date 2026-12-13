@@ -96,6 +96,28 @@ def test_keyword_source_structure():
     assert set(KeywordSource.model_fields) == {"keyword", "source", "frequency"}
 
 
+def test_search_seeds_remove_connectors_before_deduplication():
+    """先清理商品名连接符，再对关键词种子去重。"""
+    sycm = _SycmCollector()
+    suggest = _SuggestCollector({"捏捏乐香蕉": _suggest_result("捏捏乐香蕉")})
+    collector = KeywordSourceCollector(
+        image_search_collector=_ImageCollector(),
+        sycm_collector=sycm,
+        suggest_collector=suggest,
+    )
+    asyncio.run(
+        collector.collect_all_sources(
+            product_name="捏捏乐-香蕉",
+            competitor_parse_result=_peer_parse_result(
+                ["捏捏乐－香蕉", "捏捏乐—香蕉", "捏捏乐香蕉"]
+            ),
+        )
+    )
+    assert sycm.calls[0]["product_name"] == "捏捏乐香蕉"
+    assert sycm.calls[0]["core_keywords"] is None
+    assert suggest.queries == ["捏捏乐香蕉"]
+
+
 def test_keyword_pool_structure():
     """测试 KeywordPool 数据结构。"""
     pool = KeywordPool(
@@ -222,56 +244,111 @@ def test_unsuccessful_source_responses_are_recorded_without_aborting():
 def test_sycm_query_limit_includes_product_and_records_omitted_word():
     sycm = _SycmCollector()
     pool = _collect_with(
-        sycm_collector=sycm, core_keywords=["帽子", "女帽", "秋冬帽"],
+        sycm_collector=sycm,
+        core_keywords=["帽子", "女帽", "秋冬帽"],
         suggest_outcomes={word: _suggest_result(word) for word in ["贝雷帽", "帽子", "女帽"]},
     )
-    assert sycm.calls == [{
-        "product_name": "贝雷帽", "core_keywords": ["帽子", "女帽"],
-        "date_range": "30d", "max_wait_seconds": 120,
-    }]
-    assert [(f.query, f.status) for f in pool.source_failures] == [("秋冬帽", "query_limit_exceeded")]
+    assert sycm.calls == [
+        {
+            "product_name": "贝雷帽",
+            "core_keywords": ["帽子", "女帽"],
+            "date_range": "30d",
+            "max_wait_seconds": 120,
+        }
+    ]
+    assert [(f.query, f.status) for f in pool.source_failures] == [
+        ("秋冬帽", "query_limit_exceeded")
+    ]
 
 
 def _sycm_success(**updates):
-    return SycmQueryResult.model_validate({
-        "query_keyword": "贝雷帽", "success": True, "status": "ok", "complete": True,
-        "shop_id": "shop_a", "shop_identity": {"company_name": "测试店铺"},
-        "date_range": "30d", "data_date_range": "2026-09-19|2026-10-18",
-        "record_count": 1, "raw_count": 1, "page_count": 1,
-        "terms": [{"keyword": "贝雷帽女", "rank": 1, "score": .7345, "level": "P1",
-                   "metrics": {"search_index": 123.456, "click_rate": 0,
-                               "pay_conversion_rate": None, "product_index": 456.789,
-                               "supply_demand_index": 1.234, "monthly_promotion_price": None}}],
-        **updates,
-    })
+    return SycmQueryResult.model_validate(
+        {
+            "query_keyword": "贝雷帽",
+            "success": True,
+            "status": "ok",
+            "complete": True,
+            "shop_id": "shop_a",
+            "shop_identity": {"company_name": "测试店铺"},
+            "date_range": "30d",
+            "data_date_range": "2026-09-19|2026-10-18",
+            "record_count": 1,
+            "raw_count": 1,
+            "page_count": 1,
+            "terms": [
+                {
+                    "keyword": "贝雷帽女",
+                    "rank": 1,
+                    "score": 0.7345,
+                    "level": "P1",
+                    "metrics": {
+                        "search_index": 123.456,
+                        "click_rate": 0,
+                        "pay_conversion_rate": None,
+                        "product_index": 456.789,
+                        "supply_demand_index": 1.234,
+                        "monthly_promotion_price": None,
+                    },
+                }
+            ],
+            **updates,
+        }
+    )
 
 
 def test_sycm_partial_results_retain_full_evidence_through_standardization():
     from auto_listing.agent.title_capability_graph import standardize_candidate_terms_node
 
     success = _sycm_success()
-    failed = _sycm_success(query_keyword="帽子", success=False, status="need_login", complete=False,
-                           terms=[], next_action="refresh_shop_login", message="登录态失效")
+    failed = _sycm_success(
+        query_keyword="帽子",
+        success=False,
+        status="need_login",
+        complete=False,
+        terms=[],
+        next_action="refresh_shop_login",
+        message="登录态失效",
+    )
     pool = _collect_with(
-        sycm_collector=_SycmCollector(result=SycmBatchResult(
-            success=True, status="partial_ok", job_id="job_1", shop_id="shop_a",
-            query_count=2, finished_count=2, results=[success, failed], warnings=["有失败项"],
-        )),
+        sycm_collector=_SycmCollector(
+            result=SycmBatchResult(
+                success=True,
+                status="partial_ok",
+                job_id="job_1",
+                shop_id="shop_a",
+                query_count=2,
+                finished_count=2,
+                results=[success, failed],
+                warnings=["有失败项"],
+            )
+        ),
         suggest_outcomes={"贝雷帽": _suggest_result("贝雷帽")},
     )
     assert pool.sycm_job_id == "job_1" and pool.sycm_status == "partial_ok"
     assert pool.sycm_warnings == ["有失败项"]
     assert len(pool.sycm_keywords) == 1
     failure = pool.source_failures[0]
-    assert (failure.query, failure.status, failure.job_id, failure.shop_id, failure.next_action) == (
-        "帽子", "need_login", "job_1", "shop_a", "refresh_shop_login",
+    assert (
+        failure.query,
+        failure.status,
+        failure.job_id,
+        failure.shop_id,
+        failure.next_action,
+    ) == (
+        "帽子",
+        "need_login",
+        "job_1",
+        "shop_a",
+        "refresh_shop_login",
     )
     result = standardize_candidate_terms_node({"keyword_pool": pool, "product_name": "贝雷帽"})
     assert result["error"] is None
-    candidate = next(c for c in result["standardized_result"]["candidate_terms"] if c["term_text"] == "贝雷帽女")
+    candidate = next(
+        c for c in result["standardized_result"]["candidate_terms"] if c["term_text"] == "贝雷帽女"
+    )
     evidence = candidate["source_detail"]["sycm"]["records"][0]
     assert evidence["metrics"] == success.terms[0].metrics.model_dump()
-    assert evidence["sycm_score"] == .7345
+    assert evidence["sycm_score"] == 0.7345
     assert evidence["data_date_range"] == "2026-09-19|2026-10-18"
     assert evidence["date_range"] == "30d" and evidence["shop_id"] == "shop_a"
     assert evidence["complete"] is True and evidence["job_id"] == "job_1"
@@ -279,10 +356,14 @@ def test_sycm_partial_results_retain_full_evidence_through_standardization():
 
 def test_sycm_incomplete_result_never_enters_normal_keyword_pool():
     pool = _collect_with(
-        sycm_collector=_SycmCollector(result=SycmBatchResult(
-            status="partial_ok", query_count=1, finished_count=1,
-            results=[_sycm_success(complete=False)],
-        )),
+        sycm_collector=_SycmCollector(
+            result=SycmBatchResult(
+                status="partial_ok",
+                query_count=1,
+                finished_count=1,
+                results=[_sycm_success(complete=False)],
+            )
+        ),
         suggest_outcomes={"贝雷帽": _suggest_result("贝雷帽")},
     )
     assert pool.sycm_keywords == []
@@ -300,12 +381,16 @@ def test_waiting_sycm_does_not_block_event_loop():
 
     async def run():
         collector = KeywordSourceCollector(
-            image_search_collector=_ImageCollector(), sycm_collector=WaitingSycm(),
+            image_search_collector=_ImageCollector(),
+            sycm_collector=WaitingSycm(),
             suggest_collector=_SuggestCollector({"贝雷帽": _suggest_result("贝雷帽")}),
         )
-        task = asyncio.create_task(collector.collect_all_sources(
-            product_name="贝雷帽", competitor_parse_result=_peer_parse_result(),
-        ))
+        task = asyncio.create_task(
+            collector.collect_all_sources(
+                product_name="贝雷帽",
+                competitor_parse_result=_peer_parse_result(),
+            )
+        )
         try:
             assert await asyncio.to_thread(started.wait, 2)
         finally:
@@ -334,9 +419,7 @@ def test_keyword_flow_logic():
 
     # Step 2: 模拟核心词提取（在真实实现中由 LLM 完成）
     # 规则：frequency >= 10 的作为核心种子词
-    seed_keywords = [
-        kw.keyword for kw in peer_keywords if kw.frequency >= 10
-    ]
+    seed_keywords = [kw.keyword for kw in peer_keywords if kw.frequency >= 10]
 
     assert len(seed_keywords) >= 2
     assert "手套" in seed_keywords

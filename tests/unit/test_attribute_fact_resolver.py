@@ -61,6 +61,7 @@ def test_jushuitan_facts_are_typed_and_preserve_real_sku_values():
                     "sku_id": "ADXPC-001",
                     "properties_value": "红色",
                     "cost": "0.58",
+                    "purchase_price": "0.48",
                     "price": "0.75",
                     "stock": 1000,
                     "weight": 27,
@@ -76,6 +77,7 @@ def test_jushuitan_facts_are_typed_and_preserve_real_sku_values():
     sku = facts.skus[0]
     assert sku.sku_code == "ADXPC-001"
     assert sku.cost_price == Decimal("0.58")
+    assert sku.purchase_price == Decimal("0.48")
     assert sku.stock == 1000
     assert sku.weight_g == Decimal("27")
     assert sku.attributes["材质"] == "304不锈钢"
@@ -101,9 +103,7 @@ def test_fixed_policy_wins_over_jushuitan_and_peer():
             occurrence_count=10,
         )
     ]
-    resolver = InitialAttributeResolver(
-        ListingPolicyConfig({"材质": "304不锈钢"})
-    )
+    resolver = InitialAttributeResolver(ListingPolicyConfig({"材质": "304不锈钢"}))
 
     resolved = resolver.resolve_item_properties(_schema(), facts, candidates)
 

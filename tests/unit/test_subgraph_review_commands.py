@@ -176,17 +176,112 @@ async def test_parent_confirmation_reaches_real_services_and_preserves_version_a
     assert publisher.calls == 1
 
 
+async def test_completed_draft_can_be_explicitly_published_through_real_services(
+    complete_service, tmp_path
+):
+    """草稿完成后明确发布，父图复用资料和能力成果继续正式发布服务。"""
+    from unittest.mock import Mock
+
+    from auto_listing.agent.checkpoint_config import CheckpointConfig
+    from auto_listing.agent.listing_agent_graph import run_listing_agent
+    from auto_listing.domain.agent_session import (
+        AgentSession,
+        ListingAction,
+        ListingGoal,
+        PublishPolicy,
+    )
+    from auto_listing.domain.attribute_capability import AttributeCapabilityResult
+    from auto_listing.domain.task import TaskState
+
+    service, publisher = complete_service
+    session = AgentSession(
+        session_id="completed-draft",
+        active_task_id="recover",
+        goal=ListingGoal(
+            action=ListingAction.CREATE_LISTING,
+            publish_policy=PublishPolicy.DRAFT_ONLY,
+        ),
+    )
+    title_executor = Mock(return_value=failure_state()["title_result"])
+    attribute_executor = Mock(
+        return_value=AttributeCapabilityResult(
+            execution_status="FAILED",
+            business_status="FAILED",
+            publishable=False,
+            failure_reason="已转人工填写",
+        )
+    )
+    args = dict(
+        checkpoint_config=CheckpointConfig(tmp_path / "completed-draft.sqlite3"),
+        title_executor=title_executor,
+        attribute_executor=attribute_executor,
+        review_handler=service.capture,
+        review_service=service,
+    )
+    await run_listing_agent(session, "", **args)
+    revision = service.get("recover").revision
+    draft_result = await run_listing_agent(session, "", confirm_revision=revision, **args)
+    assert draft_result["session_status"] == "COMPLETED"
+    assert draft_result["publish_decision"] == "DRAFT_ONLY"
+    assert service.tasks.load("recover").state is TaskState.READY_FOR_PUBLISH
+    assert service.get("recover").publish_policy == "DRAFT_ONLY"
+    assert publisher.calls == 0
+    title_calls = title_executor.call_count
+    attribute_calls = attribute_executor.call_count
+    session = session.model_copy(
+        update={
+            "goal": session.goal.model_copy(
+                update={"publish_policy": PublishPolicy.CONFIRM_BEFORE_PUBLISH}
+            )
+        }
+    )
+
+    final = await run_listing_agent(
+        session,
+        "",
+        confirm_revision=service.get("recover").revision,
+        publish_confirmed=True,
+        **args,
+    )
+
+    assert final["session_status"] == "COMPLETED", final.get("error")
+    assert service.tasks.load("recover").state is TaskState.PUBLISHED
+    review = service.get("recover")
+    assert review.publish_policy == "CONFIRM_BEFORE_PUBLISH"
+    assert review.confirmed_revision == review.prepared_revision == review.revision
+    assert title_executor.call_count == title_calls
+    assert attribute_executor.call_count == attribute_calls
+    assert publisher.calls == 1
+
+
 def test_review_confirm_api_queues_parent_and_candidate_adoption(service, tmp_path):
     """确认接口要求明确授权，复用父图调度；候选采用沿资料版本保存。"""
     from unittest.mock import AsyncMock
     from fastapi.testclient import TestClient
-    from auto_listing.domain.agent_session import AgentSession
+    from auto_listing.domain.agent_session import (
+        AgentSession,
+        ListingAction,
+        ListingGoal,
+        PublishPolicy,
+    )
     from auto_listing.storage.sqlite_agent_session_repository import SQLiteAgentSessionRepository
     from auto_listing.web.server import create_app
 
     service.capture(failure_state(), force=True)
+    review = service._load("recover")
+    review.publish_policy = "DRAFT_ONLY"
+    service._write(review)
     repo = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
-    repo.save(AgentSession(session_id="api", active_task_id="recover"))
+    repo.save(
+        AgentSession(
+            session_id="api",
+            active_task_id="recover",
+            goal=ListingGoal(
+                action=ListingAction.CREATE_LISTING,
+                publish_policy=PublishPolicy.DRAFT_ONLY,
+            ),
+        )
+    )
     scheduler = AsyncMock()
     scheduler.schedule_run.return_value = "RUN-CONFIRM"
     app = create_app(
@@ -198,14 +293,17 @@ def test_review_confirm_api_queues_parent_and_candidate_adoption(service, tmp_pa
     with TestClient(app) as client:
         revision = service.get("recover").revision
         path = "/api/v2/tasks/recover/review"
-        rejected = client.post(
-            path + "/confirm", json={"expected_revision": revision, "confirmed": False}
-        )
-        assert rejected.status_code == 422
-        stale = client.post(
-            path + "/confirm", json={"expected_revision": revision - 1, "confirmed": True}
-        )
-        assert stale.status_code == 409
+        for suffix in ("/confirm", "/publish"):
+            rejected = client.post(
+                path + suffix, json={"expected_revision": revision, "confirmed": False}
+            )
+            assert rejected.status_code == 422
+            stale = client.post(
+                path + suffix, json={"expected_revision": revision - 1, "confirmed": True}
+            )
+            assert stale.status_code == 409
+            assert repo.load("api").goal.publish_policy is PublishPolicy.DRAFT_ONLY
+            assert service.get("recover").publish_policy == "DRAFT_ONLY"
         scheduler.schedule_run.assert_not_called()
         for suffix in ("/confirm", "/publish"):
             accepted = client.post(
@@ -217,6 +315,15 @@ def test_review_confirm_api_queues_parent_and_candidate_adoption(service, tmp_pa
                 scheduler.schedule_run.call_args.kwargs["input_data"]["confirm_revision"]
                 == revision
             )
+            input_data = scheduler.schedule_run.call_args.kwargs["input_data"]
+            if suffix == "/publish":
+                assert input_data["publish_confirmed"] is True
+                assert repo.load("api").goal.publish_policy is PublishPolicy.CONFIRM_BEFORE_PUBLISH
+                assert service.get("recover").publish_policy == "CONFIRM_BEFORE_PUBLISH"
+            else:
+                assert "publish_confirmed" not in input_data
+                assert repo.load("api").goal.publish_policy is PublishPolicy.DRAFT_ONLY
+                assert service.get("recover").publish_policy == "DRAFT_ONLY"
         service.begin_retry("recover", "title")
         state = failure_state()
         state["title_retry_count"] = 1

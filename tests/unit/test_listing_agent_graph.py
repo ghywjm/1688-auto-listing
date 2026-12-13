@@ -96,6 +96,92 @@ async def test_invalid_confirmation_does_not_consume_review_interrupt(tmp_path):
     args["title_executor"].assert_called_once()
 
 
+@pytest.mark.parametrize("completed_draft", [False, True])
+async def test_explicit_publish_updates_checkpoint_policy_without_rerunning_capabilities(
+    tmp_path, completed_draft
+):
+    """明确发布可恢复旧草稿或资料确认点，并保留已经完成的能力成果。"""
+    session, args = inputs(tmp_path, policy=PublishPolicy.DRAFT_ONLY)
+    await run_listing_agent(session, "", **args)
+    if completed_draft:
+        draft = await run_listing_agent(session, "", confirm_revision=1, **args)
+        assert draft["publish_decision"] == "DRAFT_ONLY"
+    session.goal.publish_policy = PublishPolicy.CONFIRM_BEFORE_PUBLISH
+    final = await run_listing_agent(
+        session,
+        "",
+        confirm_revision=3 if completed_draft else 1,
+        publish_confirmed=True,
+        command_id="RUN-PUBLISH",
+        **args,
+    )
+    assert final["publish_decision"] == "PUBLISHED"
+    assert final["publish_policy"] == "CONFIRM_BEFORE_PUBLISH"
+    assert final["goal"].publish_policy is PublishPolicy.CONFIRM_BEFORE_PUBLISH
+    assert final["handled_command_id"] == "RUN-PUBLISH"
+    args["title_executor"].assert_called_once()
+    args["attribute_executor"].assert_called_once()
+    args["review_service"].publish_workflow.publish_reviewed.assert_called_once()
+    assemble_calls = args["review_service"].assemble_confirmed.call_count
+    await run_listing_agent(
+        session,
+        "",
+        confirm_revision=3 if completed_draft else 1,
+        publish_confirmed=True,
+        command_id="RUN-PUBLISH",
+        **args,
+    )
+    assert args["review_service"].assemble_confirmed.call_count == assemble_calls
+    args["review_service"].publish_workflow.publish_reviewed.assert_called_once()
+
+
+async def test_completed_draft_still_requires_explicit_publish_authorization(tmp_path):
+    """完成的草稿只有明确发布命令可以恢复，普通资料确认不会升级策略。"""
+    session, args = inputs(tmp_path, policy=PublishPolicy.DRAFT_ONLY)
+    await run_listing_agent(session, "", **args)
+    await run_listing_agent(session, "", confirm_revision=1, **args)
+    with pytest.raises(ValueError, match="暂不能"):
+        await run_listing_agent(session, "", confirm_revision=3, **args)
+    args["review_service"].publish_workflow.publish_reviewed.assert_not_called()
+
+
+async def test_completed_draft_publish_recovery_continues_waiting_assets(tmp_path):
+    """草稿发布命令重放时继续等待资产，保留原组装与发布授权。"""
+    session, args = inputs(tmp_path, policy=PublishPolicy.DRAFT_ONLY)
+    await run_listing_agent(session, "", **args)
+    await run_listing_agent(session, "", confirm_revision=1, **args)
+    review = args["review_service"]
+    prepared = review.prepare_confirmed.return_value
+    review.prepare_confirmed.side_effect = [
+        AssetPendingError("资产处理中", retry_after_seconds=1),
+        prepared,
+    ]
+    session.goal.publish_policy = PublishPolicy.CONFIRM_BEFORE_PUBLISH
+    waiting = await run_listing_agent(
+        session,
+        "",
+        confirm_revision=3,
+        publish_confirmed=True,
+        command_id="RUN-PUBLISH",
+        **args,
+    )
+    assert waiting["session_status"] == "WAITING_EXTERNAL"
+    final = await run_listing_agent(
+        session,
+        "",
+        confirm_revision=3,
+        publish_confirmed=True,
+        command_id="RUN-PUBLISH",
+        resume_external=True,
+        **args,
+    )
+    assert final["publish_decision"] == "PUBLISHED"
+    assert review.assemble_confirmed.call_count == 2
+    review.publish_workflow.publish_reviewed.assert_called_once()
+    args["title_executor"].assert_called_once()
+    args["attribute_executor"].assert_called_once()
+
+
 async def test_pending_assets_resume_prepare_without_reassembling(tmp_path):
     """资产等待只恢复准备节点，不重跑能力、组装或发布。"""
     session, args = inputs(tmp_path)

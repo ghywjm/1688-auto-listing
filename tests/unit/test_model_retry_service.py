@@ -1,9 +1,10 @@
 """模块用途说明。"""
+
 from __future__ import annotations
 
 import httpx
 import pytest
-from openai import NotFoundError
+from openai import NotFoundError, PermissionDeniedError
 
 from auto_listing.services.retry_service import (
     ModelFallbackExhaustedError,
@@ -63,6 +64,22 @@ def test_model_retry_does_not_retry_authentication_error() -> None:
         retry_model_call(call, sleep=lambda _: None)
 
     assert attempts == 1
+
+
+def test_model_retry_recovers_http2_stream_failure() -> None:
+    """HTTP/2 流中断后重试并返回后续成功结果。"""
+    attempts = 0
+
+    def call():
+        """首次模拟中断，第二次返回成功结果。"""
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("Upstream HTTP/2 stream failed")
+        return "ok"
+
+    assert retry_model_call(call, sleep=lambda _: None) == "ok"
+    assert attempts == 2
 
 
 def test_model_retry_reports_all_errors_after_exhaustion() -> None:
@@ -197,13 +214,88 @@ def test_missing_primary_model_switches_to_fallback(error: Exception) -> None:
         calls.append("fallback")
         return "fallback-ok"
 
-    assert invoke_model_with_fallback(
-        primary,
-        fallback,
-        config=ModelRetryConfig(max_attempts=3, initial_delay=0),
-        sleep=lambda _: None,
-    ) == "fallback-ok"
+    assert (
+        invoke_model_with_fallback(
+            primary,
+            fallback,
+            config=ModelRetryConfig(max_attempts=3, initial_delay=0),
+            sleep=lambda _: None,
+        )
+        == "fallback-ok"
+    )
     assert calls == ["primary", "fallback"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"error": {"code": "client_not_allowed"}},
+        {"code": "client_not_allowed"},
+    ],
+)
+def test_client_not_allowed_switches_to_fallback_once(body: dict) -> None:
+    """仅识别客户端未获准错误并立即切换备用通道。"""
+    error = PermissionDeniedError(
+        "Current client is not allowed",
+        response=httpx.Response(
+            403, request=httpx.Request("POST", "https://primary.example/v1/responses")
+        ),
+        body=body,
+    )
+    calls = []
+
+    def primary() -> str:
+        calls.append("primary")
+        raise error
+
+    def fallback() -> str:
+        calls.append("fallback")
+        return "fallback-ok"
+
+    assert (
+        invoke_model_with_fallback(
+            primary,
+            fallback,
+            config=ModelRetryConfig(max_attempts=3, initial_delay=0),
+            sleep=lambda _: None,
+        )
+        == "fallback-ok"
+    )
+    assert calls == ["primary", "fallback"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"error": {"code": "permission_denied"}},
+        {"error": {"code": "CLIENT_NOT_ALLOWED"}},
+        {"error": {"message": "client_not_allowed"}},
+        None,
+    ],
+)
+def test_other_forbidden_errors_do_not_switch_models(body: dict | None) -> None:
+    """其他权限错误不应被误判为可切换模型的客户端限制。"""
+    error = PermissionDeniedError(
+        "403 permission denied: client_not_allowed",
+        response=httpx.Response(
+            403, request=httpx.Request("POST", "https://primary.example/v1/responses")
+        ),
+        body=body,
+    )
+    calls = []
+
+    def primary() -> str:
+        calls.append("primary")
+        raise error
+
+    def fallback() -> str:
+        calls.append("fallback")
+        return "fallback"
+
+    with pytest.raises(PermissionDeniedError):
+        invoke_model_with_fallback(primary, fallback, sleep=lambda _: None)
+
+    assert calls == ["primary"]
 
 
 @pytest.mark.parametrize(

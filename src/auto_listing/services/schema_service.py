@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from copy import deepcopy
 from typing import cast
@@ -222,6 +223,52 @@ def parse_schema(
         sale_properties=sale_properties,
         schema_hash=schema_hash,
     )
+
+
+def category_property_visibility(
+    schema: NormalizedSchema,
+    property_texts: Mapping[str, str | None],
+) -> dict[str, bool]:
+    """按官方 cat-prop 联动语法计算普通属性的当前可见性。"""
+    visibility = {
+        prop.name: prop.rules.get("propVisible") is not False for prop in schema.item_properties
+    }
+    component = next((item for item in schema.components if item.component_id == "catProp"), None)
+    rule = component.rules.get("cascadeRule", "") if component else ""
+    if not isinstance(rule, str) or not rule:
+        return visibility
+    selected = {}
+    properties = {str(prop.property_id): prop for prop in schema.item_properties}
+    for prop in schema.item_properties:
+        text = property_texts.get(prop.name) or ""
+        multiple = (
+            prop.ui_type.lower() == "checkbox"
+            or prop.field_type == "multi_enum"
+            or (prop.max_items or 0) > 1
+        )
+        texts = text.split(",") if multiple else [text]
+        selected[prop.name] = {
+            re.sub(r"^(.+):(\d+(?:\.\d{1,2})?)%?$", r"\1", value.strip()).strip()
+            for value in texts
+            if value.strip()
+        }
+    # 与官方 cbu-cat-prop/0.3.42 一致，^ 连接 AND 条件，~ 连接候选文本。
+    for expression in rule.split("$"):
+        parts = expression.strip().split("=")
+        if len(parts) != 2:
+            continue
+        condition_text, target_id = parts
+        conditions = []
+        for condition in condition_text.split("^"):
+            parts = condition.split(":")
+            if len(parts) >= 2 and parts[0] and parts[1]:
+                parent = properties.get(parts[0].strip())
+                allowed = {text.strip() for text in parts[1].split("~") if text.strip()}
+                conditions.append(bool(parent and selected[parent.name] & allowed))
+        target = properties.get(target_id.strip())
+        if target and conditions:
+            visibility[target.name] = all(conditions)
+    return visibility
 
 
 def merge_sub_schema(

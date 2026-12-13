@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from copy import deepcopy
 import json
+from pathlib import Path
 
 from auto_listing.domain.draft import (
     DraftAttribute,
@@ -13,6 +14,9 @@ from auto_listing.domain.draft import (
     DraftValidationIssue,
     ProductDraft,
     DraftImages,
+    DraftPricing,
+    DraftPricingMode,
+    DraftVideos,
 )
 from auto_listing.domain.errors import (
     AssetPendingError,
@@ -20,13 +24,19 @@ from auto_listing.domain.errors import (
     DraftValidationError,
     PublishPreconditionError,
     RevisionConflictError,
+    WorkflowInputError,
 )
 from auto_listing.domain.listing_review import ListingReview, WorkingProduct
 from auto_listing.domain.task import TaskState
 from auto_listing.services.attribute_result_v2_assembler import build_preflight_data_body
 from auto_listing.services.draft_validation_service import validate_attribute_values
 from auto_listing.services.pricing_sku_compatibility import PricingSkuCompatibilityProtocol
-from auto_listing.services.schema_service import merge_sub_schema, parse_schema
+from auto_listing.services.operations_workbook_service import OperationsProfileResolver
+from auto_listing.services.schema_service import (
+    category_property_visibility,
+    merge_sub_schema,
+    parse_schema,
+)
 from auto_listing.services.title_validator import calculate_char_units
 
 REVIEW_PATH = "listing_review.json"
@@ -63,16 +73,26 @@ class ListingReviewService:
         payload_workflow=None,
         publish_workflow=None,
         input_dir=None,
+        operations_workbook=None,
     ):
         self.tasks, self.drafts, self.artifacts = tasks, drafts, artifacts
         self.category_service = category_service
         self.payload_workflow, self.publish_workflow = payload_workflow, publish_workflow
         self.input_dir = input_dir
+        self.operations_workbook = operations_workbook
         self.image_generation_repository = None
 
     def _load(self, task_id):
         if self.artifacts.exists(task_id, REVIEW_PATH):
-            return ListingReview.model_validate(self.artifacts.read_json(task_id, REVIEW_PATH))
+            review = ListingReview.model_validate(self.artifacts.read_json(task_id, REVIEW_PATH))
+            if (
+                review.sources.get("pricing") == "manual_candidate"
+                and review.product.pricing.mode is DraftPricingMode.QUANTITY
+                and review.product.pricing.matched_rule_id.startswith("AUTO-")
+            ):
+                review.manual_fields = [name for name in review.manual_fields if name != "pricing"]
+                review.sources["pricing"] = "operations"
+            return review
         now = datetime.now(UTC)
         return ListingReview(
             task_id=task_id, product=WorkingProduct(job_id=task_id, created_at=now, updated_at=now)
@@ -146,6 +166,20 @@ class ListingReviewService:
                 incoming.update(
                     draft.model_dump(mode="json") if hasattr(draft, "model_dump") else draft
                 )
+            if self.input_dir and "videos" not in review.manual_fields:
+                snapshot_path = Path(self.input_dir) / task_id / "input_snapshot.v2.json"
+                if snapshot_path.is_file():
+                    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+                    paths = {
+                        entry["slot"]: entry["relative_path"]
+                        for entry in snapshot["files"]
+                        if entry["slot"] in {"main_video", "intro_video"}
+                    }
+                    if paths:
+                        incoming["videos"] = DraftVideos(
+                            main_video_local_path=paths.get("main_video"),
+                            intro_video_local_path=paths.get("intro_video"),
+                        )
             for branch, key in (
                 ("title", "title_result"),
                 ("attributes", "attribute_result"),
@@ -215,6 +249,12 @@ class ListingReviewService:
                     before[field] = value
                     review.sources[field] = "automatic"
             review.product = WorkingProduct.model_validate(before)
+            if (
+                "pricing" in incoming
+                and "pricing" not in review.manual_fields
+                and review.product.pricing.mode is DraftPricingMode.QUANTITY
+            ):
+                review.sources["pricing"] = "operations"
             needs_review = review.manual_required or bool(review.manual_fields)
             # 仅在汇合/最终失败时切换任务状态，分支仍运行时只落盘锁定要求。
             if needs_review and force:
@@ -300,6 +340,12 @@ class ListingReviewService:
             return self._write(review)
 
     def _collect_attributes(self, task_id, review, raw, incoming):
+        output = raw.get("output")
+        result = None
+        if output:
+            from auto_listing.domain.attribute_workflows import AttributeWorkflowOutputV2
+
+            result = AttributeWorkflowOutputV2.model_validate(output)
         partial = raw.get("partial_artifacts") or {}
         if partial.get("category_id"):
             review.input_context["category_id"] = partial["category_id"]
@@ -317,21 +363,54 @@ class ListingReviewService:
             working = WorkingProduct.model_validate(
                 {**review.product.model_dump(mode="json"), **incoming}
             )
-            self._sync_fields(working, schema)
+            self._sync_fields(working, schema, result.cat_prop if result is not None else None)
             incoming["attributes"], incoming["sale_properties"] = (
                 working.attributes,
                 working.sale_properties,
             )
-        output = raw.get("output")
-        if output:
-            from auto_listing.domain.attribute_workflows import AttributeWorkflowOutputV2
+        if result is not None:
             from auto_listing.services.attribute_result_v2_assembler import (
+                _build_pricing,
                 _build_sale_properties,
                 _build_sku,
             )
-            from auto_listing.domain.draft import DraftPricing
 
-            result = AttributeWorkflowOutputV2.model_validate(output)
+            pricing = _build_pricing(result)
+            if "pricing" in review.manual_fields:
+                pricing = review.product.pricing
+                if pricing.mode is DraftPricingMode.SPECIFICATION or pricing.quantity_ranges:
+                    review.failures.pop("operations", None)
+            elif pricing.mode is DraftPricingMode.QUANTITY:
+                style_codes = {sku.style_code.strip() for sku in result.sku_table}
+                rule = None
+                if len(style_codes) != 1 or not all(style_codes):
+                    review.failures["operations"] = (
+                        "SKU 存在多个或缺少款式编码，无法匹配运营数量阶梯"
+                    )
+                elif self.operations_workbook is None:
+                    review.failures["operations"] = "数量报价缺少运营工作簿配置"
+                else:
+                    style_code = next(iter(style_codes))
+                    try:
+                        rule = OperationsProfileResolver().resolve_pricing(
+                            self.operations_workbook,
+                            category_id=result.category_id,
+                            style_code=style_code,
+                        )
+                    except WorkflowInputError as exc:
+                        review.failures["operations"] = str(exc)
+                    else:
+                        if rule is None:
+                            review.failures["operations"] = (
+                                f"数量报价缺少款式“{style_code}”的运营阶梯配置"
+                            )
+                        else:
+                            review.failures.pop("operations", None)
+                pricing = _build_pricing(result, pricing_rule=rule)
+            else:
+                review.failures.pop("operations", None)
+            incoming["pricing"] = pricing
+
             if not schema_raw:
                 for path in ("schema/preflight.raw.json", "schema.raw.json"):
                     if self.artifacts.exists(task_id, path):
@@ -384,7 +463,8 @@ class ListingReviewService:
                         image_binding_key=s.image_binding_key,
                         stock=s.stock,
                         price=str(s.publish_price or s.reference_price)
-                        if s.publish_price or s.reference_price
+                        if pricing.mode is DraftPricingMode.SPECIFICATION
+                        and (s.publish_price or s.reference_price)
                         else None,
                         **{
                             k: getattr(s, k)
@@ -403,7 +483,7 @@ class ListingReviewService:
                 skus = []
                 for sku in result.sku_table:
                     try:
-                        skus.append(_build_sku(sku, sales, DraftPricing(), result))
+                        skus.append(_build_sku(sku, sales, pricing, result))
                     except DraftValidationError:
                         sale_values = {}
                         for attr in sku.sale_attributes:
@@ -418,8 +498,18 @@ class ListingReviewService:
                                 sale_values=sale_values,
                                 sku_code=sku.sku_code,
                                 sku_id=sku.sku_id,
+                                style_code=sku.style_code,
+                                image_binding_key=sku.image_binding_key,
                                 stock=sku.stock,
-                                price=str(sku.reference_price) if sku.reference_price else None,
+                                price=str(sku.reference_price)
+                                if pricing.mode is DraftPricingMode.SPECIFICATION
+                                and sku.reference_price
+                                else None,
+                                **{
+                                    key: getattr(sku, key)
+                                    for key in ("weight_g", "length_cm", "width_cm", "height_cm")
+                                    if getattr(sku, key)
+                                },
                             )
                         )
                 incoming["skus"] = skus
@@ -448,8 +538,13 @@ class ListingReviewService:
             if name in attrs:
                 field = attrs[name]
                 field.value = value
-                field.text = next(
-                    (o.text for o in field.options if str(o.value) == str(value)), str(value)
+                source = result.cat_prop.get(name) if result is not None else None
+                field.text = (
+                    source.text
+                    if source is not None
+                    else next(
+                        (o.text for o in field.options if str(o.value) == str(value)), str(value)
+                    )
                 )
         incoming["attributes"] = attrs
 
@@ -480,6 +575,15 @@ class ListingReviewService:
                 review.sources[key] = "manual"
             self._invalidate(review)
             review.issues = self._validate(review.product)
+            if (
+                "pricing" in changes
+                and review.product.category is not None
+                and not any(
+                    issue.field == "pricing" and issue.severity == "error"
+                    for issue in review.issues
+                )
+            ):
+                review.failures.pop("operations", None)
             return self._write(review)
 
     def begin_retry(self, task_id, capability):
@@ -548,12 +652,43 @@ class ListingReviewService:
                 ):
                     raise PublishPreconditionError("候选类目与当前商品不同，请人工核对后填写")
                 self._collect_attributes(task_id, review, raw, incoming)
+                if "skus" in review.manual_fields and "skus" in incoming:
+                    by_id = {sku.sku_id: sku for sku in review.product.skus if sku.sku_id}
+                    by_code = {sku.sku_code: sku for sku in review.product.skus if sku.sku_code}
+                    matched_keys = set()
+                    for sku in incoming["skus"]:
+                        existing = by_id.get(sku.sku_id) or by_code.get(sku.sku_code)
+                        if existing is None:
+                            continue
+                        matched_keys.add(existing.combination_key)
+                        preserved = existing.model_dump(exclude={"sale_values"})
+                        if review.sources.get("skus") != "manual_image_binding":
+                            preserved["sale_values"] = existing.sale_values
+                        for field, value in preserved.items():
+                            if value not in (None, "", {}):
+                                setattr(sku, field, value)
+                    incoming["skus"].extend(
+                        sku
+                        for sku in review.product.skus
+                        if sku.combination_key not in matched_keys
+                    )
             product = review.product.model_dump(mode="json")
             for name, value in incoming.items():
                 if name in WorkingProduct.model_fields:
+                    if (
+                        capability == "attributes"
+                        and name in review.manual_fields
+                        and name not in {"attributes", "sale_properties", "skus"}
+                    ):
+                        continue
                     product[name] = (
                         value.model_dump(mode="json") if hasattr(value, "model_dump") else value
                     )
+                    if capability == "attributes" and name == "pricing":
+                        review.sources[name] = (
+                            "operations" if value.mode is DraftPricingMode.QUANTITY else "automatic"
+                        )
+                        continue
                     if name not in review.manual_fields:
                         review.manual_fields.append(name)
                     review.sources[name] = "manual_candidate"
@@ -563,7 +698,7 @@ class ListingReviewService:
             review.issues = self._validate(review.product)
             return self._write(review)
 
-    def confirm(self, task_id, revision):
+    def confirm(self, task_id, revision, *, authorize_publish=False):
         """确认当前资料版本并授权父图继续，单纯保存不授予发布权限。"""
         with self.artifacts.task_lock(task_id):
             review = self._load(task_id)
@@ -572,6 +707,8 @@ class ListingReviewService:
                 raise PublishPreconditionError("能力重试尚未结束，暂不能确认继续")
             if not review.collection_complete:
                 raise PublishPreconditionError("自动处理尚未结束")
+            if authorize_publish and review.publish_policy == "DRAFT_ONLY":
+                review.publish_policy = "CONFIRM_BEFORE_PUBLISH"
             review.confirmed_revision = revision
             self.artifacts.write_json(task_id, REVIEW_PATH, review.model_dump(mode="json"))
             return review
@@ -630,8 +767,18 @@ class ListingReviewService:
                 return False
             images = DraftImages()
             sku_images = {}
-            for image in sorted(delivery.images, key=lambda i: (i.role, i.position)):
-                url = generation.imported_files[image.image_id]["url"]
+            for image in sorted(
+                [*delivery.images, *delivery.dropped], key=lambda i: (i.role, i.position)
+            ):
+                replacement = review.image_replacements.get(
+                    f"{generation.generation_revision}:{image.image_key}"
+                )
+                if replacement:
+                    url = replacement["url"]
+                elif image in delivery.images:
+                    url = generation.imported_files[image.image_id]["url"]
+                else:
+                    continue
                 getattr(
                     images,
                     {"main": "main_images", "detail": "detail_images", "sku": "sku_images"}[
@@ -659,16 +806,20 @@ class ListingReviewService:
                 if sku.image_url:
                     images.sku_image_bindings[sku.combination_key] = sku.image_url
             review.product.images = images
-            review.sources["images"] = "manual_image_delivery" if explicit else "image_api"
+            review.sources["images"] = (
+                "manual_image_delivery" if explicit or review.image_replacements else "image_api"
+            )
             review.sources["skus"] = "manual_image_binding"
             if explicit:
                 for key in ("images", "skus"):
                     if key not in review.manual_fields:
                         review.manual_fields.append(key)
-            incomplete = bool(delivery.dropped or missing or sku_images and not review.product.skus)
+            incomplete = bool(missing or sku_images and not review.product.skus)
             if incomplete:
                 review.manual_required = True
-                review.failures["images"] = "存在放弃图位或尚未关联的 SKU，请补全图片与规格对应"
+                review.failures["images"] = "存在尚未关联的 SKU，请补全图片与规格对应"
+            else:
+                review.failures.pop("images", None)
             review.image_generation = {
                 "generation_revision": generation.generation_revision,
                 "status": "manual" if incomplete else "adopted",
@@ -713,14 +864,20 @@ class ListingReviewService:
             return self._write(review)
 
     @staticmethod
-    def _sync_fields(draft, schema):
+    def _sync_fields(draft, schema, source_attributes=None):
         attrs = {}
+        sources = source_attributes or {}
+        texts = {name: value.text for name, value in draft.attributes.items()}
+        texts.update({name: value.text for name, value in sources.items()})
+        visible = category_property_visibility(schema, texts)
         for prop in schema.item_properties:
-            old = draft.attributes.get(prop.name)
+            if not visible[prop.name]:
+                continue
+            attribute = sources.get(prop.name) or draft.attributes.get(prop.name)
             attrs[prop.name] = DraftAttribute(
                 **{k: v for k, v in prop.model_dump().items() if k in DraftAttribute.model_fields},
-                value=old.value if old else None,
-                text=old.text if old else None,
+                value=attribute.value if attribute else None,
+                text=attribute.text if attribute else None,
             )
         sales = {}
         for prop in schema.sale_properties:
@@ -773,7 +930,12 @@ class ListingReviewService:
                 continue
             max_items = attribute.rules.get("maxItems")
             max_length = attribute.rules.get("maxLength")
-            if isinstance(max_items, int) and isinstance(value, list) and len(value) > max_items:
+            if (
+                isinstance(max_items, int)
+                and max_items > 0
+                and isinstance(value, list)
+                and len(value) > max_items
+            ):
                 issue(f"attributes.{name}", f"{attribute.label}超过平台允许的选项数量")
             if isinstance(max_length, int) and isinstance(value, str) and len(value) > max_length:
                 issue(f"attributes.{name}", f"{attribute.label}超过平台允许的长度")
@@ -801,7 +963,7 @@ class ListingReviewService:
             if prop.required and not prop.values:
                 issue(f"sale_properties.{name}", f"请选择{prop.label}")
             limit = prop.rules.get("maxItems")
-            if isinstance(limit, int) and len(prop.values) > limit:
+            if isinstance(limit, int) and limit > 0 and len(prop.values) > limit:
                 issue(f"sale_properties.{name}", f"{prop.label}超过平台允许的规格数量")
             serialized = [json.dumps(v.value, sort_keys=True) for v in prop.values]
             if len(set(serialized)) != len(serialized):
@@ -889,19 +1051,83 @@ class ListingReviewService:
             }:
                 raise PublishPreconditionError("三路能力尚未全部结束，暂不能组装草稿")
             self._invalidate(review)
+            review.failures.pop("preparation", None)
+            review.issues = [
+                issue
+                for issue in review.issues
+                if issue.code != "PREPARATION_FAILED" and issue.field != "preparation"
+            ]
             try:
                 draft = review.product
                 if draft.category:
                     category, raw = self.category_service.get_schema_for_category(
                         draft.category.category_id
                     )
+                    automatic_pricing = (
+                        "pricing" not in review.manual_fields
+                        and draft.pricing.mode is DraftPricingMode.QUANTITY
+                    )
+                    automatic_logistics = "logistics" not in review.manual_fields
+                    if self.operations_workbook and (automatic_pricing or automatic_logistics):
+                        style_codes = {sku.style_code.strip() for sku in draft.skus}
+                        if len(style_codes) != 1 or not all(style_codes):
+                            raise WorkflowInputError("SKU 存在多个或缺少款式编码，无法匹配运营配置")
+                        style_code = next(iter(style_codes))
+                        resolver = OperationsProfileResolver()
+                        if automatic_pricing:
+                            rule = resolver.resolve_pricing(
+                                self.operations_workbook,
+                                category_id=category.category_id,
+                                style_code=style_code,
+                            )
+                            if rule is None:
+                                raise WorkflowInputError(
+                                    f"数量报价缺少款式“{style_code}”的运营阶梯配置"
+                                )
+                            draft.pricing = DraftPricing(
+                                mode=DraftPricingMode.QUANTITY,
+                                quantity_ranges=rule.ranges,
+                                total_sales=draft.pricing.total_sales,
+                                matched_rule_id=rule.rule_id,
+                                rule_version=rule.rule_version,
+                            )
+                            review.sources["pricing"] = "operations"
+                        if automatic_logistics:
+                            address = draft.logistics.get("cbuSendAddress") or draft.trade.get(
+                                "cbuSendAddress", {}
+                            )
+                            address_id = address.get("value") if isinstance(address, dict) else None
+                            templates = self.category_service.gateway.get_freight_templates(
+                                category.category_id,
+                                int(address_id) if address_id is not None else None,
+                            )
+                            logistics = resolver.resolve_logistics(
+                                self.operations_workbook,
+                                style_code=style_code,
+                                freight_templates=templates,
+                            )
+                            freight = {
+                                **(
+                                    raw.get("data", {})
+                                    .get("freight", {})
+                                    .get("fields", {})
+                                    .get("value")
+                                    or {}
+                                ),
+                                **(draft.trade.get("freight") or {}),
+                                **(draft.logistics.get("freight") or {}),
+                                "freightId": logistics.freight_template_id,
+                            }
+                            draft.logistics.update(cbuSendAddress=address, freight=freight)
+                            review.sources["logistics"] = "operations"
+                        review.failures.pop("operations", None)
                     for _ in range(5):
                         schema = parse_schema(
                             raw, category_id=category.category_id, scene=category.scene
                         )
                         self._sync_fields(draft, schema)
                         body = build_preflight_data_body(
-                            ProductDraft.model_validate(draft.model_dump())
+                            ProductDraft.model_validate(draft.model_dump()), schema=schema
                         )
                         sub = self.category_service.get_sub_schema(
                             category.category_id, category.scene, body
@@ -1032,6 +1258,20 @@ class ListingReviewService:
                     self.tasks.save(
                         task.model_copy(update={"state": TaskState.REVIEW_REQUIRED}), task.revision
                     )
+            return self._write(review)
+
+    def save_image_replacement(self, task_id, revision, generation_revision, slot, media):
+        """按生成版本和图位持久保存运营上传的替换图。"""
+        with self.artifacts.task_lock(task_id):
+            review = self._load(task_id)
+            self._check(review, revision)
+            review.image_replacements[f"{generation_revision}:{slot['image_key']}"] = {
+                **media,
+                "role": slot["role"],
+                "position": slot["position"],
+                "client_variant_id": slot.get("client_variant_id"),
+            }
+            self._invalidate(review)
             return self._write(review)
 
     def upload_image(self, task_id, content):

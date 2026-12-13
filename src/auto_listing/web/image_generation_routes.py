@@ -1,6 +1,6 @@
 """上架工作台的生图接口；浏览器不持有生图服务令牌。"""
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, UploadFile, Form
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 import httpx
@@ -102,6 +102,34 @@ def create_image_generation_router():
     def review(task_id: str, revision: int, request: Request):
         """获取原版本的候选和当前审核凭据。"""
         return invoke(service(request).review, task_id, revision)
+
+    @router.post("/tasks/{task_id}/image-generations/{revision}/replacements/{image_key}")
+    async def replace_image(
+        task_id: str,
+        revision: int,
+        image_key: str,
+        request: Request,
+        file: UploadFile,
+        expected_revision: int = Form(ge=0),
+    ):
+        """上传并保存指定图位的运营替换成品。"""
+        content = await file.read(20 * 1024 * 1024 + 1)
+        if len(content) > 20 * 1024 * 1024:
+            raise HTTPException(413, "图片不能超过 20 MB")
+        from starlette.concurrency import run_in_threadpool
+
+        try:
+            return await run_in_threadpool(
+                invoke,
+                service(request).replace_image,
+                task_id,
+                revision,
+                image_key,
+                expected_revision,
+                content,
+            )
+        except OSError as exc:
+            raise HTTPException(422, "图片格式损坏或不受支持") from exc
 
     @router.post("/tasks/{task_id}/image-generations/{revision}/review", status_code=202)
     def submit_review(task_id: str, revision: int, body: ImageReviewCommand, request: Request):

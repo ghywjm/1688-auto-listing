@@ -199,10 +199,8 @@ def create_listing_review_router():
     def prepare(task_id: str, body: ReviewVersionRequest, request: Request):
         return invoke(service(request).prepare, task_id, body.expected_revision)
 
-    @router.post("/confirm", status_code=202)
-    @router.post("/publish", status_code=202)
-    async def publish(task_id: str, body: PublishReviewRequest, request: Request):
-        """同一确认入口恢复父图，不从 HTTP 请求直接提交发布。"""
+    async def confirm_review(task_id, body, request, *, publish=False):
+        """按当前资料版本恢复父图，明确发布时同时记录发布授权。"""
         if not body.confirmed:
             raise HTTPException(422, "请明确确认当前版本")
         repo = request.app.state.agent_session_repository
@@ -216,6 +214,7 @@ def create_listing_review_router():
             return await request.app.state.agent_session_command_service.confirm_review(
                 session.session_id,
                 body.expected_revision,
+                publish=publish,
             )
         except (
             AgentRunAlreadyActiveError,
@@ -224,6 +223,16 @@ def create_listing_review_router():
             PublishPreconditionError,
         ) as exc:
             raise HTTPException(409, str(exc)) from exc
+
+    @router.post("/confirm", status_code=202)
+    async def confirm(task_id: str, body: PublishReviewRequest, request: Request):
+        """沿当前发布策略确认资料并继续父图。"""
+        return await confirm_review(task_id, body, request)
+
+    @router.post("/publish", status_code=202)
+    async def publish(task_id: str, body: PublishReviewRequest, request: Request):
+        """明确授权当前资料完成组装和发布。"""
+        return await confirm_review(task_id, body, request, publish=True)
 
     @router.post("/candidates/{capability}/adopt")
     def adopt(task_id: str, capability: str, body: ReviewVersionRequest, request: Request):

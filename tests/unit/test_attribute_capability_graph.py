@@ -2,6 +2,7 @@
 
 from unittest.mock import Mock
 
+import httpx
 import pytest
 
 from auto_listing.agent.attribute_capability_graph import (
@@ -69,6 +70,77 @@ def test_ambiguous_submit_is_not_retried(tmp_path):
     with pytest.raises(ValueError, match="禁止自动重复"):
         submit_peer_data_node(initial(), deps)
     peer.submit.assert_called_once()
+
+
+def test_explicit_retry_replaces_failed_peer_task_once_and_reuses_submission_journal(tmp_path):
+    """失败任务重试只提交一次，并复用持久提交记录。"""
+    peer = Mock()
+    peer.poll.return_value = {"status": "FAILED"}
+    peer.submit.return_value = "replacement-task"
+    deps = AttributeCapabilityDependencies(peer_collector=peer, submission_journal_dir=tmp_path)
+    state = {**initial(), "peer_task_id": "failed-task", "attribute_retry_count": 1}
+    submitted = submit_peer_data_node(state, deps)
+    assert submitted["peer_task_id"] == "replacement-task"
+    assert submit_peer_data_node(state, deps) == submitted
+    peer.submit.assert_called_once()
+
+
+def test_explicit_retry_keeps_running_peer_task():
+    """仍在运行的同行任务不重复提交。"""
+    peer = Mock()
+    peer.poll.return_value = {"status": "RUNNING"}
+    deps = AttributeCapabilityDependencies(peer_collector=peer)
+    result = submit_peer_data_node(
+        {**initial(), "peer_task_id": "running-task", "attribute_retry_count": 1}, deps
+    )
+    assert result == {"peer_status": {"status": "RUNNING"}}
+    peer.submit.assert_not_called()
+
+
+def test_explicit_retry_replaces_missing_peer_task_once(tmp_path):
+    """已不存在的同行任务只补交一次。"""
+    peer = Mock()
+    response = httpx.Response(404, request=httpx.Request("GET", "https://example.test/tasks/old"))
+    peer.poll.side_effect = httpx.HTTPStatusError(
+        "任务不存在", request=response.request, response=response
+    )
+    peer.submit.return_value = "replacement-task"
+    deps = AttributeCapabilityDependencies(peer_collector=peer, submission_journal_dir=tmp_path)
+    state = {**initial(), "peer_task_id": "missing-task", "attribute_retry_count": 1}
+    submitted = submit_peer_data_node(state, deps)
+    assert submitted["peer_task_id"] == "replacement-task"
+    assert submit_peer_data_node(state, deps) == submitted
+    peer.submit.assert_called_once()
+
+
+@pytest.mark.parametrize("status_code", [401, 500, 503])
+def test_explicit_retry_does_not_resubmit_on_other_poll_http_errors(status_code):
+    """非任务不存在的轮询错误不能触发重复提交。"""
+    peer = Mock()
+    response = httpx.Response(
+        status_code, request=httpx.Request("GET", "https://example.test/tasks/old")
+    )
+    peer.poll.side_effect = httpx.HTTPStatusError(
+        "查询失败", request=response.request, response=response
+    )
+    deps = AttributeCapabilityDependencies(peer_collector=peer)
+    with pytest.raises(httpx.HTTPStatusError):
+        submit_peer_data_node(
+            {**initial(), "peer_task_id": "old-task", "attribute_retry_count": 1}, deps
+        )
+    peer.submit.assert_not_called()
+
+
+def test_explicit_retry_does_not_resubmit_on_poll_timeout():
+    """轮询超时不能触发新的同行任务提交。"""
+    peer = Mock()
+    peer.poll.side_effect = httpx.ReadTimeout("查询超时")
+    deps = AttributeCapabilityDependencies(peer_collector=peer)
+    with pytest.raises(httpx.ReadTimeout):
+        submit_peer_data_node(
+            {**initial(), "peer_task_id": "old-task", "attribute_retry_count": 1}, deps
+        )
+    peer.submit.assert_not_called()
 
 
 def test_model_node_only_needs_cleaned_peers_and_main_image():

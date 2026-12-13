@@ -1,0 +1,10 @@
+# 本机上架后端向 1688-worker 传入会话主图的绝对路径。
+services:
+  1688-worker:
+    volumes:
+      - type: bind
+        source: "${LISTING_SESSION_ASSET_DIR:?请设置上架服务的会话素材绝对路径}"
+        target: "${LISTING_SESSION_ASSET_DIR:?请设置上架服务的会话素材绝对路径}"
+        read_only: true
+        bind:
+          create_host_path: false

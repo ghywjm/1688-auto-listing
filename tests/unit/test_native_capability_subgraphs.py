@@ -269,7 +269,7 @@ async def test_attribute_retry_reuses_sources_but_recomputes_dependent_form(tmp_
     deps.category_service.search.assert_called_once()
     deps.jushuitan_gateway.query_product_facts.assert_called_once()
     deps.peer_collector.submit.assert_called_once()
-    assert deps.peer_collector.poll.call_count == 1
+    assert deps.peer_collector.poll.call_count == 2
 
 
 async def test_production_title_failure_retains_resume_node_through_finalize(tmp_path, monkeypatch):
