@@ -4,8 +4,8 @@
 商品图片可手动管理，也可通过独立生图 API 2.0 制作。生图任务单独持久化与后台查询，
 通过接口整轮审核后导入成品，再确认商品资料、组装草稿和发布。
 
-当前为纯 API 项目。原有前端页面、组件、样式、静态预览和构建产物已于 2026-12-08 删除，
-新 UI 尚未实现。任务、标题、属性、生图、人工审核、发布及运营配置接口继续保留。
+运营工作台在 [frontend/](frontend/)，使用 React 19、TypeScript、Vite、HeroUI、Tailwind CSS 和 TanStack Query。
+顶部导航保留任务、任务详情、商品资料、生图审核、组装、发布结果和运营配置七个入口。
 
 ## 本地启动
 
@@ -25,7 +25,19 @@ cd "/Users/bln/1688商品发布/1688上架"
 ```
 
 后端默认监听 `127.0.0.1:4060`，健康检查为 `GET /health`。启动脚本读取项目根目录 `.env`。
-业务请求使用 `X-API-Key` 或 Bearer Token 鉴权。8080 页面服务已移除。
+业务请求使用 `X-API-Key` 或 Bearer Token 鉴权。工作台开发代理在服务端读取同一份 `.env` 并注入密钥。
+
+另开终端，在项目根目录使用 Node.js 24 启动工作台。
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+打开 `http://127.0.0.1:8080/`。原有七个 `.html` 地址和 `?task_id=...` 链接仍可使用。
+正式工程独立构建，不需要运行原静态页面的代理。浏览器审核草稿按来源隔离，切换端口前请先处理原页面未提交的图片决定。
+
 
 ## 必要配置
 
@@ -155,12 +167,13 @@ POST  /api/v2/tasks/{task_id}/review/media
 POST  /api/v2/agent/sessions/{session_id}/capabilities/{capability}/resume
 POST  /api/v2/tasks/{task_id}/review/candidates/{capability}/adopt
 POST  /api/v2/tasks/{task_id}/review/confirm
+POST  /api/v2/tasks/{task_id}/review/publish
 ```
 
 `resume` 每个失败能力最多人工发起一次，重试成功步骤复用，结果仅存候选；采用候选需携带
 `expected_revision`。重试期间可保存资料，不能确认继续。
-`confirm` 携带 `expected_revision` 与 `confirmed=true`，返回 202 和 Run ID；确认授权父图继续组装、准备和发布。
-`review/publish` 是相同确认入口的别名。仅草稿策略保持不发布；版本变化或平台校验失败回同一资料处理点。
+`review/confirm` 携带 `expected_revision` 与 `confirmed=true`，返回 202 和 Run ID。仅草稿任务会停在发布准备完成，其他策略可继续正式发布。
+点击“发布到 1688”调用 `review/publish`，明确授权正式发布，并将仅草稿任务切换为确认后发布。版本变化或平台校验失败时返回商品资料处理。
 维护用组装、准备、视频、参数读取接口保留，不能绕过商品资料确认授权。
 标题与属性断点由父图统一保存，旧独立图断点不自动迁移或重跑，已有任务资料和素材保留。
 
@@ -190,7 +203,7 @@ git diff --check
 
 ## 云端部署
 
-云服务器部署使用 Docker Compose，Nginx 仅转发 API 并在服务端注入 API Key，FastAPI 只暴露
+云服务器部署使用 Docker Compose，Nginx 提供工作台构建产物、转发 API 并在服务端注入 API Key，FastAPI 只暴露
 在容器网络中。完整步骤见 [阿里云 ECS 部署](docs/deployment-aliyun.md)。
 
 ```bash

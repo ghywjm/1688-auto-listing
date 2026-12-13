@@ -6,27 +6,44 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
 NGINX = (ROOT / "deploy/nginx/default.conf.template").read_text(encoding="utf-8")
+GATEWAY_DOCKERFILE = (ROOT / "deploy/nginx/Dockerfile").read_text(encoding="utf-8")
 DOCKERIGNORE = (ROOT / ".dockerignore").read_text(encoding="utf-8")
 BACKEND_DOCKERFILE = (ROOT / "Dockerfile").read_text(encoding="utf-8")
 SERVER = (ROOT / "src/auto_listing/web/server.py").read_text(encoding="utf-8")
 
 
 def test_only_api_gateway_publishes_a_host_port_and_backend_is_internal() -> None:
-    """移除页面后，API 仍通过网关访问，后端保持内部监听。"""
-    assert '${WEB_PORT:-80}:80' in COMPOSE
+    """工作台与 API 共用一个网关，后端保持内部监听。"""
+    assert "${WEB_PORT:-80}:80" in COMPOSE
     backend = COMPOSE.split("api-gateway:", 1)[0]
     assert "ports:" not in backend
     assert 'expose:\n      - "4060"' in backend
 
 
-def test_nginx_preserves_api_proxy_without_serving_ui() -> None:
-    """保留密钥注入和上传代理，页面请求不再回落到旧 SPA。"""
+def test_nginx_serves_workbench_and_preserves_api_proxy() -> None:
+    """仅工作台页面回落到入口文件，缺失资源和错误 API 保留错误码。"""
     assert 'X-API-Key "${AUTO_LISTING_API_KEY}"' in NGINX
-    assert "return 404;" in NGINX
-    assert "index.html" not in NGINX
-    assert "/usr/share/nginx/html" not in NGINX
+    assert "location ^~ /api/" in NGINX
+    assert "try_files $uri $uri/ =404;" in NGINX
+    assert "try_files /index.html =404;" in NGINX
+    assert "root /usr/share/nginx/workbench;" in NGINX
+    for page in (
+        "01-tasks",
+        "03-detail",
+        "04-product-review",
+        "05-image-review",
+        "06-operations",
+        "07-assembly",
+        "08-publish-result",
+    ):
+        assert page in NGINX
     assert "frontend:" not in COMPOSE
-    assert "/etc/nginx/templates/default.conf.template:ro" in COMPOSE
+    assert "dockerfile: deploy/nginx/Dockerfile" in COMPOSE
+    assert "/etc/nginx/templates/default.conf.template" in GATEWAY_DOCKERFILE
+    assert "npm ci" in GATEWAY_DOCKERFILE
+    assert "npm run build" in GATEWAY_DOCKERFILE
+    assert "COPY --from=build /frontend/dist/ /usr/share/nginx/workbench/" in GATEWAY_DOCKERFILE
+    assert "AUTO_LISTING_API_KEY" not in GATEWAY_DOCKERFILE
     assert "client_max_body_size 320m" in NGINX
     assert "proxy_pass http://backend:4060" in NGINX
 

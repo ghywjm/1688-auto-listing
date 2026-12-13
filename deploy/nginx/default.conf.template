@@ -2,6 +2,7 @@ server {
     listen 80 default_server;
     server_name _;
     server_tokens off;
+    root /usr/share/nginx/workbench;
 
     client_max_body_size 320m;
 
@@ -44,7 +45,12 @@ server {
         proxy_read_timeout 120s;
     }
 
+    # 保留运营工作台的七个页面地址和 task_id 查询参数。
+    location ~ ^/(01-tasks|03-detail|04-product-review|05-image-review|06-operations|07-assembly|08-publish-result)\.html$ {
+        try_files /index.html =404;
+    }
+
     location / {
-        return 404;
+        try_files $uri $uri/ =404;
     }
 }

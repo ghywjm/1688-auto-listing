@@ -21,9 +21,7 @@ def test_backend_does_not_register_retired_workflow_routes(tmp_path: Path) -> No
         router = getattr(included, "original_router", None)
         candidates = getattr(router, "routes", ()) if router is not None else (included,)
         paths.update(
-            route.path
-            for route in candidates
-            if isinstance(getattr(route, "path", None), str)
+            route.path for route in candidates if isinstance(getattr(route, "path", None), str)
         )
 
     retired = {
@@ -68,28 +66,28 @@ def test_retired_http_entrypoints_return_not_found(tmp_path: Path) -> None:
             client.post("/api/v2/inputs/upload"),
             client.post("/api/v2/tasks/OLD-1/workflows/refresh-all"),
             client.post("/api/v2/tasks/OLD-1/attribute-workflow/run"),
-            client.post(
-                "/api/v2/tasks/OLD-1/workflows/title/submit-from-directory"
-            ),
+            client.post("/api/v2/tasks/OLD-1/workflows/title/submit-from-directory"),
         )
 
     assert [response.status_code for response in responses] == [404] * len(responses)
 
 
-def test_retired_route_modules_and_frontend_tree_are_removed() -> None:
-    """被淘汰的路由源码与第二套前端不能留在生产树中。"""
+def test_retired_route_modules_and_previews_are_removed() -> None:
+    """被淘汰的路由和旧预览保持下线，工作台源码只有一个入口。"""
     retired_files = (
         "src/auto_listing/web/ai_routes.py",
         "src/auto_listing/web/attribute_workflow_routes.py",
         "src/auto_listing/web/directory_ai_routes.py",
         "src/auto_listing/web/full_pipeline_routes.py",
         "src/auto_listing/web/input_upload_routes.py",
-        "frontend",
+        "frontend/src/main.ts",
+        "frontend/src/App.vue",
         "tests/frontend",
         "docs/ui-preview",
     )
 
     assert not [path for path in retired_files if (ROOT / path).exists()]
+    assert (ROOT / "frontend/src/main.tsx").is_file()
 
 
 def test_production_bootstrap_does_not_read_retired_bailian_configuration() -> None:
