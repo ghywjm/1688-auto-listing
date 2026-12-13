@@ -56,6 +56,17 @@ def test_nginx_allows_only_same_origin_workspace_frames() -> None:
     assert "frame-ancestors 'none'" not in NGINX
 
 
+def test_gateway_forwards_load_balancer_head_as_backend_health_get() -> None:
+    """云端负载均衡用 HEAD 探活，状态仍由后端 GET /health 决定。"""
+    assert "map $request_method $health_method {" in NGINX
+    assert "HEAD GET;" in NGINX
+    assert "default $request_method;" in NGINX
+    health = NGINX.split("location = /health {", 1)[1].split("}", 1)[0]
+    assert "proxy_method $health_method;" in health
+    assert "proxy_pass http://backend:4060;" in health
+    assert NGINX.count("proxy_method ") == 1
+
+
 def test_state_directories_are_mounted_and_secrets_are_not_built() -> None:
     """验证持久化目录已挂载且秘密数据不会进入构建上下文。"""
     assert "./data/output:/app/output" in COMPOSE
