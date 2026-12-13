@@ -96,6 +96,27 @@ class Settings(BaseSettings):
     task_rejected_retention_days: int = Field(default=14, ge=1, le=3650)
     workflow_poll_interval_seconds: float = Field(default=10.0, ge=2.0, le=300.0)
     token_auto_refresh_enabled: bool = False
+    oauth_service_url: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "OAUTH_SERVICE_URL",
+            "AUTO_LISTING_OAUTH_SERVICE_URL",
+        ),
+    )
+    oauth_service_api_token: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "OAUTH_SERVICE_API_TOKEN",
+            "AUTO_LISTING_OAUTH_SERVICE_API_TOKEN",
+        ),
+    )
+    alibaba_member_id: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "ALIBABA_MEMBER_ID",
+            "AUTO_LISTING_ALIBABA_MEMBER_ID",
+        ),
+    )
     image_service_base_url: str = ""
     image_service_api_token: SecretStr | None = None
     image_service_poll_seconds: float = Field(default=10, ge=2, le=300)

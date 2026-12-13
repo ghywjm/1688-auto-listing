@@ -54,6 +54,31 @@ def test_automatic_shop_token_refresh_is_opt_in(tmp_path: Path) -> None:
     assert enabled.token_auto_refresh_enabled is True
 
 
+def test_cloud_oauth_settings_read_existing_unprefixed_environment_names(
+    tmp_path: Path,
+) -> None:
+    """云端已使用的 OAuth 环境变量名可以直接驱动自动 token 接入。"""
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "\n".join(
+            (
+                "OAUTH_SERVICE_URL=http://oauth.internal:3389",
+                "OAUTH_SERVICE_API_TOKEN=service-secret",
+                "ALIBABA_MEMBER_ID=member-1",
+                "AUTO_LISTING_TOKEN_AUTO_REFRESH_ENABLED=true",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    settings = Settings(project_root=tmp_path, _env_file=env_file)
+
+    assert settings.oauth_service_url == "http://oauth.internal:3389"
+    assert settings.oauth_service_api_token.get_secret_value() == "service-secret"
+    assert settings.alibaba_member_id == "member-1"
+    assert settings.token_auto_refresh_enabled is True
+
+
 def test_settings_default_request_limit_allows_task_input_snapshot(tmp_path: Path) -> None:
     """生产中间件上限必须覆盖 300 MiB 快照和 multipart 开销。"""
     settings = Settings(project_root=tmp_path)

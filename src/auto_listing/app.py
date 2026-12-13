@@ -19,6 +19,7 @@ from auto_listing.adapters.alibaba1688_client import Alibaba1688Client
 from auto_listing.adapters.alibaba_listing_mapper import AlibabaListingMapper
 from auto_listing.adapters.feishu_bitable import FEISHU_API_ORIGIN, FeishuBitableClient
 from auto_listing.adapters.jushuitan_client import JushuitanClient
+from auto_listing.adapters.oauth_service_token_provider import OAuthServiceTokenProvider
 from auto_listing.adapters.image_generation_http import ImageGenerationClient
 from auto_listing.storage.image_generation_repository import ImageGenerationRepository
 from auto_listing.services.image_generation_service import ImageGenerationService
@@ -138,19 +139,52 @@ def build_alibaba_client(
     settings: Settings,
     http_client: httpx.Client,
 ) -> Alibaba1688Client | None:
-    """在 1688 凭证完整时创建共享客户端，部分配置则拒绝启动。"""
-    credentials = (
-        _secret_value(settings.alibaba_app_key),
-        _secret_value(settings.alibaba_app_secret),
-        _secret_value(settings.alibaba_access_token),
+    """创建共享客户端；线上自动刷新模式从独立 OAuth 服务读取 token。"""
+    app_key = _secret_value(settings.alibaba_app_key)
+    app_secret = _secret_value(settings.alibaba_app_secret)
+    static_access_token = _secret_value(settings.alibaba_access_token)
+    oauth_credentials = (
+        settings.oauth_service_url.strip(),
+        _secret_value(settings.oauth_service_api_token),
+        settings.alibaba_member_id.strip(),
     )
-    if not any(credentials):
-        return None
-    if not all(credentials):
+    use_oauth_service = settings.token_auto_refresh_enabled
+
+    if use_oauth_service and not all(oauth_credentials):
         raise ExternalConfigurationError(
-            "启用 1688 能力需要同时配置 App Key、App Secret 和 Access Token"
+            "启用云端 token 自动刷新需要配置 OAuth 服务地址、服务令牌和 member ID"
         )
-    return Alibaba1688Client(*credentials, http_client)
+
+    if not any((app_key, app_secret, static_access_token, *oauth_credentials)):
+        return None
+    if not app_key or not app_secret:
+        raise ExternalConfigurationError(
+            "启用 1688 能力需要同时配置 App Key 和 App Secret"
+        )
+    access_token_provider = None
+    if use_oauth_service:
+        provider = OAuthServiceTokenProvider(
+            service_url=oauth_credentials[0],
+            api_token=oauth_credentials[1],
+            member_id=oauth_credentials[2],
+            http_client=http_client,
+        )
+        access_token = provider.get_access_token()
+        access_token_provider = provider.get_access_token
+    else:
+        access_token = static_access_token
+        if not access_token:
+            raise ExternalConfigurationError(
+                "启用 1688 能力需要 Access Token，或启用并配置云端 OAuth 服务"
+            )
+
+    return Alibaba1688Client(
+        app_key,
+        app_secret,
+        access_token,
+        http_client,
+        access_token_provider=access_token_provider,
+    )
 
 
 def build_jushuitan_client(
@@ -437,7 +471,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             http_client,
         )
 
-        if settings.token_auto_refresh_enabled:
+        if settings.token_auto_refresh_enabled and not settings.oauth_service_url.strip():
             token_refresh_service = build_token_refresh_service(
                 shop_credential_manager,
                 interval_seconds=7200,

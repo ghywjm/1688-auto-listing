@@ -66,6 +66,7 @@ class Alibaba1688Client:
         access_token: str,
         http_client: httpx.Client,
         *,
+        access_token_provider: Callable[[], str] | None = None,
         timestamp_ms: Callable[[], int] = _current_timestamp_ms,
         timeout_seconds: float = 30.0,
     ) -> None:
@@ -73,6 +74,7 @@ class Alibaba1688Client:
         self.app_key = app_key
         self._app_secret = app_secret
         self._access_token = access_token
+        self._access_token_provider = access_token_provider
         self._http_client = http_client
         self._timestamp_ms = timestamp_ms
         self._timeout_seconds = timeout_seconds
@@ -527,9 +529,14 @@ class Alibaba1688Client:
     ) -> dict[str, object]:
         """加入公共参数、签名并发送单次 1688 表单请求。"""
         api_path = self._api_path(api_name, namespace)
+        access_token = (
+            self._access_token_provider()
+            if self._access_token_provider is not None
+            else self._access_token
+        )
         params: dict[str, object] = {
             **business_params,
-            "access_token": self._access_token,
+            "access_token": access_token,
             "_aop_timestamp": str(self._timestamp_ms()),
         }
         params["_aop_signature"] = generate_signature(
@@ -548,7 +555,7 @@ class Alibaba1688Client:
         except httpx.HTTPStatusError as exc:
             response = exc.response
             detail = response.text[:1000]
-            for secret in (self._access_token, self._app_secret):
+            for secret in (access_token, self._app_secret):
                 if secret:
                     detail = detail.replace(secret, "***")
             log_id = (
