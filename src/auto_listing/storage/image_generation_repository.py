@@ -80,6 +80,21 @@ class ImageGenerationRepository:
         value.selected = bool(row["selected"])
         return value
 
+    def selected_statuses(self, task_ids: list[str]) -> dict[str, str]:
+        """按页读取当前选中版本的生图状态，尚无远端快照时显示本地阶段。"""
+        if not task_ids:
+            return {}
+        placeholders = ",".join("?" for _ in task_ids)
+        with self.connect() as db:
+            rows = db.execute(
+                f"""SELECT task_id, COALESCE(json_extract(data, '$.remote.status'),
+                                            json_extract(data, '$.phase')) AS status
+                    FROM listing_image_generations
+                    WHERE selected=1 AND task_id IN ({placeholders})""",
+                task_ids,
+            )
+            return {row["task_id"]: row["status"] for row in rows}
+
     def list(self, task_id=None):
         """列出持久生成版本，供后台恢复及历史查看。"""
         with self.connect() as db:

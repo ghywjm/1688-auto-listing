@@ -210,13 +210,13 @@ class TaskWithDraft(BaseModel):
 
 
 class WorkflowExecutionSummary(BaseModel):
-    """返回父图能力状态及一次人工重试预算。"""
+    """返回执行状态和父图人工重试预算，独立生图流程不使用该预算。"""
 
     status: str
     remote_id: str | None = None
     attempts_used: int = Field(ge=0, le=1)
     remaining_attempts: int = Field(ge=0, le=1)
-    max_attempts: int = Field(default=1, ge=1, le=1)
+    max_attempts: int = Field(default=1, ge=0, le=1)
     last_error: str | None = None
 
 
@@ -385,12 +385,24 @@ def _load_task(task_id: str, request: Request) -> ListingTask:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-def _workflow_summaries(request: Request, task_id: str) -> dict[str, WorkflowExecutionSummary]:
-    """列表、详情和能力接口共用父图事实，不再读取旧远程执行账本。"""
+def _image_statuses(request: Request, task_ids: list[str]) -> dict[str, str]:
+    """从本地读取选中版本，无需启动生图服务。"""
+    repository = request.app.state.image_generation_repository
+    return repository.selected_statuses(task_ids) if repository is not None else {}
+
+
+def _workflow_summaries(
+    request: Request, task_id: str, image_status: str | None
+) -> dict[str, WorkflowExecutionSummary]:
+    """列表和详情共用父图能力状态及当前生图版本。"""
     summaries = {
         name: WorkflowExecutionSummary(status="NOT_STARTED", attempts_used=0, remaining_attempts=1)
         for name in ("title", "attributes")
     }
+    if image_status is not None:
+        summaries["images"] = WorkflowExecutionSummary(
+            status=image_status.upper(), attempts_used=0, remaining_attempts=0, max_attempts=0
+        )
     repo = request.app.state.agent_session_repository
     session = repo.find_session_by_task_id(task_id) if repo else None
     if session is not None:
@@ -449,6 +461,7 @@ def _agent_context(request: Request, task_id: str) -> _AgentTaskContext:
 def _task_list_item(
     task: ListingTask,
     request: Request,
+    image_status: str | None,
 ) -> TaskListItem:
     """把任务聚合转换成列表与详情共享的序列化字段。"""
     block_reason = manual_task_delete_block_reason(task.state)
@@ -468,7 +481,7 @@ def _task_list_item(
         automation_failure_count=task.automation_failure_count,
         automation_halted=task.automation_halted,
         **_agent_context(request, task.task_id),
-        workflows=_workflow_summaries(request, task.task_id),
+        workflows=_workflow_summaries(request, task.task_id, image_status),
         can_delete=block_reason is None,
         delete_block_reason=block_reason,
     )
@@ -570,8 +583,11 @@ def create_task_v2_router() -> APIRouter:
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        image_statuses = _image_statuses(request, [task.task_id for task in tasks])
         return TaskListResponse(
-            items=[_task_list_item(task, request) for task in tasks],
+            items=[
+                _task_list_item(task, request, image_statuses.get(task.task_id)) for task in tasks
+            ],
             page=page,
             page_size=page_size,
             total=total,
@@ -606,6 +622,7 @@ def create_task_v2_router() -> APIRouter:
             # draft 不存在是正常的（任务可能还在早期阶段）
             pass
 
+        image_status = _image_statuses(request, [task_id]).get(task_id)
         return TaskWithDraft(
             task_id=task.task_id,
             state=task.state.value,
@@ -622,7 +639,7 @@ def create_task_v2_router() -> APIRouter:
             automation_failure_count=task.automation_failure_count,
             automation_halted=task.automation_halted,
             **_agent_context(request, task.task_id),
-            workflows=_workflow_summaries(request, task.task_id),
+            workflows=_workflow_summaries(request, task_id, image_status),
             draft=draft,
             draft_issues=draft_issues,
         )

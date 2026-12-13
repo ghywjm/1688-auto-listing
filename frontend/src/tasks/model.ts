@@ -1,4 +1,5 @@
 import { api, type Task, type TaskPage } from '../api'
+import type { Generation } from '../images/model'
 import { cleanError, labelStatus } from '../labels'
 
 const running = new Set(['CONTEXT_READY', 'WORKFLOWS_RUNNING', 'RESULTS_READY', 'ASSET_PREPARING', 'PUBLISHING'])
@@ -15,6 +16,11 @@ const workflowNames = { title: /title|标题/i, attributes: /attr|属性/i, imag
 
 export function workflowFor(task: Task, branch: keyof typeof workflowNames) {
   return Object.entries(task.workflows).find(([name]) => workflowNames[branch].test(name))?.[1]
+}
+
+export function imageStatusLabel(task: Task, generation?: Generation) {
+  const status = generation?.remote?.status ?? generation?.phase ?? workflowFor(task, 'images')?.status
+  return status ? labelStatus(status) : '尚未创建'
 }
 
 export function workflowText(workflow?: Task['workflows'][string]) {

@@ -576,6 +576,49 @@ def test_new_version_requires_old_stopped_and_does_not_reuse_upload_ids(setup):
     assert service.repository.get("task", 2).remote_materials == {}
 
 
+def test_task_list_and_detail_read_selected_image_status_without_remote_calls(setup):
+    """列表和详情只读当前版本，旧版已完成时仍能显示新版本的本地阶段。"""
+    service, remote, spec = setup
+    service.tasks.create("no-images")
+    client = TestClient(create_app(task_repository=service.tasks, image_generation_service=service))
+
+    def check_status(status):
+        remote.calls.clear()
+        rows = client.get("/api/v2/tasks").json()["items"]
+        workflows = {row["task_id"]: row["workflows"] for row in rows}
+        assert "images" not in workflows["no-images"]
+        image = workflows["task"]["images"]
+        assert image["status"] == status
+        assert image["max_attempts"] == image["remaining_attempts"] == 0
+        assert image == client.get("/api/v2/tasks/task").json()["workflows"]["images"]
+        assert remote.calls == []
+
+    service.create("task", 1, spec)
+    remote.status = "done"
+    service.tick("task", 1)
+    check_status("DONE")
+    service.create("task", 2, spec)
+    check_status("PREPARED")
+    remote.status = "waiting_review"
+    service.tick("task", 2)
+    check_status("WAITING_REVIEW")
+
+
+def test_task_page_reads_image_history_without_image_service(setup):
+    """未启用外部生图服务时，仍可从本地仓储读取历史任务状态。"""
+    service, remote, spec = setup
+    service.create("task", 1, spec)
+    service.stop_all("task")
+    service.tick("task", 1)
+    client = TestClient(
+        create_app(task_repository=service.tasks, image_generation_repository=service.repository)
+    )
+    rows = client.get("/api/v2/tasks").json()["items"]
+    assert rows[0]["workflows"]["images"]["status"] == "STOPPED"
+    assert client.get("/api/v2/tasks?page=2").json()["items"] == []
+    assert remote.calls == []
+
+
 def test_resume_replay_requires_explicit_consent_and_service_token_stays_backend(setup):
     """验证同端点重发需要人工确认，服务令牌不暴露给浏览器。"""
     service, remote, spec = setup

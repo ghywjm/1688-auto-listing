@@ -47,6 +47,7 @@ from auto_listing.web.listing_review_routes import create_listing_review_router
 from auto_listing.web.image_generation_routes import create_image_generation_router
 from auto_listing.storage.session_asset_store import SessionAssetStore
 from auto_listing.storage.artifact_store import ArtifactStore
+from auto_listing.storage.image_generation_repository import ImageGenerationRepository
 from auto_listing.application.ports import AgentSessionRepository
 
 
@@ -75,6 +76,7 @@ def create_app(
     session_assistant_service: SessionAssistantService | None = None,
     capability_state_service: CapabilityStateService | None = None,
     listing_review_service=None,
+    image_generation_repository: ImageGenerationRepository | None = None,
     image_generation_service=None,
 ) -> FastAPI:
     """创建只暴露 Agent 主链、任务读取和业务支撑接口的 API 服务。"""
@@ -114,6 +116,9 @@ def create_app(
     )
     app.state.payload_workflow = payload_workflow
     app.state.listing_review_service = listing_review_service
+    app.state.image_generation_repository = image_generation_repository or getattr(
+        image_generation_service, "repository", None
+    )
     app.state.image_generation_service = image_generation_service
     app.state.publish_workflow = publish_workflow
     app.state.workflow_category_service = workflow_category_service

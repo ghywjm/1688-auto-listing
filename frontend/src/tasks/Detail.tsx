@@ -6,7 +6,7 @@ import { api, ApiError, taskPath, type Branch, type Capability, type Review, typ
 import type { Generation } from '../images/model'
 import { categoryAuthorizationError, cleanError, labelState, labelStatus, productName, sourceLabel, tagClass } from '../labels'
 import { Page, usePageRoute, type TaskProps } from '../ui'
-import { workflowFor, workflowText } from './model'
+import { imageStatusLabel, workflowFor } from './model'
 
 type Shop = {
   shop_id: string
@@ -132,10 +132,7 @@ export default function Detail({ taskId, taskError }: TaskProps) {
   const remote = generation?.remote
   const progress = remote?.progress
   const running = task?.state !== 'WORKFLOW_STOPPED' && ['queued', 'running', 'stopping'].includes(remote?.status ?? '')
-  let imageLabel = task ? workflowText(workflowFor(task, 'images')) : '读取中'
-  if (imageLabel === '—') imageLabel = '尚未创建'
-  if (generation) imageLabel = labelStatus(remote?.status || generation.phase)
-  if (generations.error) imageLabel = '读取失败'
+  const imageLabel = generations.error ? '读取失败' : task ? imageStatusLabel(task, generation) : '读取中'
   const imageLine = generations.error?.message || cleanError(generation?.last_error || remote?.reason?.message)
     || (progress?.total_images ? `已生成 ${progress.generated_images}/${progress.total_images} 张`
       : remote?.status === 'running' ? '正在分析商品与规划图片，图片数量待方案确定。' : '')

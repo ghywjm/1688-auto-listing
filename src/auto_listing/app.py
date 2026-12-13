@@ -527,6 +527,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
             session_assistant_service=session_assistant_service,
             capability_state_service=capability_state_service,
             listing_review_service=listing_review_service,
+            image_generation_repository=image_repository,
             image_generation_service=image_generation_service,
         )
         if settings.feishu_enabled:

@@ -68,6 +68,31 @@ test('跨页筛选任务，仅将已完成的手动发布草稿归入已完成�
   await expect(page.getByRole('button', { name: '全部' })).toHaveAttribute('aria-pressed', 'true')
 })
 
+test('列表直接显示当前生图状态，进入详情再返回后保持一致', async ({ page }) => {
+  const done = { ...task, workflows: { images: { status: 'DONE' } } }
+  const requests = await mockApi(page, {
+    ...detail,
+    'GET /api/v2/tasks?page=1&page_size=100': { json: { total_pages: 1, items: [
+      done,
+      { ...task, task_id: 'T3', product_name: '待审商品', workflows: { images: { status: 'WAITING_REVIEW' } } },
+      { ...task, task_id: 'T4', product_name: '无生图商品' },
+    ] } },
+    'GET /api/v2/tasks/F%2B2': { json: done },
+    'GET /api/v2/tasks/F%2B2/image-generations': { json: [{ selected: true, phase: 'active', remote: { status: 'done' } }] },
+  })
+  await page.goto('/01-tasks.html?filter=all')
+  const row = (name: string) => page.getByRole('row').filter({ hasText: name })
+  const imageCell = (name: string) => row(name).locator('td, th').nth(4)
+  await expect(imageCell(task.product_name)).toHaveText('已完成')
+  await expect(imageCell('待审商品')).toHaveText('待人工审核')
+  await expect(imageCell('无生图商品')).toHaveText('尚未创建')
+  expect(requests.filter(key => key.endsWith('/image-generations'))).toHaveLength(0)
+  await row(task.product_name).getByRole('link', { name: '去处理' }).click()
+  await expect(page.locator('.lane').filter({ hasText: '去审核图片' }).locator('.tag')).toHaveText('已完成')
+  await page.goBack()
+  await expect(imageCell(task.product_name)).toHaveText('已完成')
+})
+
 test('已完成筛选随详情和图片审核跳转，刷新后从返回任务和主导航均可恢复', async ({ page }) => {
   const done = { ...task, state: 'PUBLISHED' }
   await mockApi(page, {

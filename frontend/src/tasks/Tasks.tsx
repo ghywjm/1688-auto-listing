@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router'
 import { labelState, productName, sourceLabel, tagClass } from '../labels'
 import { Page, tableControlProps, taskFilters, usePageRoute } from '../ui'
-import { loadTasks, workflowFor, workflowText } from './model'
+import { imageStatusLabel, loadTasks, workflowFor, workflowText } from './model'
 
 const filters = {
   manual: ['待人工', '暂无待人工处理的任务'],
@@ -52,7 +52,7 @@ export default function Tasks() {
                 </div></Table.Cell>
                 <Table.Cell><Chip className="tag mute">{sourceLabel(task.source)}</Chip></Table.Cell>
                 {(['title', 'attributes', 'images'] as const).map(branch => {
-                  const text = workflowText(workflowFor(task, branch))
+                  const text = branch === 'images' ? imageStatusLabel(task) : workflowText(workflowFor(task, branch))
                   return <Table.Cell key={branch}><Chip className={`tag ${tagClass(text)}`} title={text}>
                     {text.length > 28 ? text.slice(0, 28) + '…' : text}
                   </Chip></Table.Cell>
