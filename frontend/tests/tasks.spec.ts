@@ -62,10 +62,31 @@ test('跨页筛选任务，仅将已完成的手动发布草稿归入已完成�
   await page.getByRole('button', { name: '全部' }).click()
   await expect(page.getByText('共 5 条')).toBeVisible()
   await table.getByRole('row').filter({ hasText: task.product_name }).getByRole('link', { name: '去处理' }).press('Enter')
-  await expect(page).toHaveURL('/03-detail.html?task_id=F%2B2')
+  await expect(page).toHaveURL('/03-detail.html?task_id=F%2B2&filter=all')
   await expect(page.getByRole('heading', { name: task.product_name })).toBeVisible()
   await page.goBack()
   await expect(page.getByRole('button', { name: '全部' })).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('已完成筛选随详情和图片审核跳转，刷新后从返回任务和主导航均可恢复', async ({ page }) => {
+  const done = { ...task, state: 'PUBLISHED' }
+  await mockApi(page, {
+    ...detail,
+    'GET /api/v2/tasks?page=1&page_size=100': { json: { items: [done], total_pages: 1 } },
+    'GET /api/v2/tasks/F%2B2': { json: done },
+  })
+  await page.goto('/01-tasks.html?filter=done&other=discard')
+  await page.getByRole('link', { name: '去处理' }).click()
+  await page.getByRole('link', { name: '去审核图片' }).click()
+  await page.reload()
+  await page.getByRole('link', { name: '返回任务' }).click()
+  const selected = page.getByRole('button', { name: '已完成' })
+  await expect(selected).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText('共 1 条')).toBeVisible()
+  await page.getByRole('link', { name: '任务详情' }).click()
+  await page.getByRole('link', { name: '任务', exact: true }).click()
+  await expect(page).toHaveURL('/01-tasks.html?task_id=F%2B2&filter=done')
+  await expect(selected).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('空任务表保留列标题，键盘切换筛选后显示对应空状态，加载失败单独提示', async ({ page }) => {

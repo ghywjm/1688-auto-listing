@@ -12,42 +12,57 @@ const main: Slot = {
 const sku: Slot = { ...main, role: 'sku', image_key: 'sku_1', client_variant_id: 'green' }
 
 async function openImages(page: Page, options: { state?: string; round?: Partial<Round>; generation?: Partial<Generation> } = {}) {
-  const generation = { generation_revision: 2, selected: true, phase: 'active', ...options.generation }
-  const round = { run_no: 3, review_token: 'token-a', images: [main, sku], ...options.round }
+  const round: Round = { run_no: 3, review_token: 'token-a', images: [main, sku], ...options.round }
+  const generation: Generation = {
+    generation_revision: 2, selected: true, phase: 'active', commands: [],
+    remote: { run_no: round.run_no, status: 'waiting_review' }, ...options.generation,
+  }
+  const listing = { state: options.state ?? 'REVIEW_REQUIRED' }
+  const reads = { generations: 0, round: 0 }
   const submissions: unknown[] = []
   await page.route('**/api/**', route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     if (request.method() === 'GET') {
-      if (path === task) return route.fulfill({ json: { state: options.state ?? 'REVIEW_REQUIRED' } })
+      if (path === task) return route.fulfill({ json: listing })
       if (path === `${task}/review`) return route.fulfill({ json: { revision: 7 } })
-      if (path === `${task}/image-generations`) return route.fulfill({ json: [generation, { generation_revision: 4 }] })
-      if (path === reviewPath) return route.fulfill({ json: round })
+      if (path === `${task}/image-generations`) {
+        reads.generations++
+        return route.fulfill({ json: [generation, { generation_revision: 4, selected: false, phase: 'stopped' }] })
+      }
+      if (path === reviewPath) {
+        reads.round++
+        return route.fulfill({ json: round })
+      }
       if (path.startsWith(`${base}/images/`)) {
         return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>' })
       }
     } else if (request.method() === 'POST' && path === reviewPath) {
-      submissions.push(request.postDataJSON())
-      return route.fulfill({ status: 202, json: {} })
+      const body = request.postDataJSON()
+      submissions.push(body)
+      generation.commands!.push({ command_id: body.command_id, operation: 'review', status: 'pending', error: null })
+      return route.fulfill({ status: 202, json: generation })
     }
     return route.fulfill({ status: 404, json: { detail: '未配置此接口' } })
   })
   await page.goto('/05-image-review.html?task_id=image-1')
   await expect(page.locator('[data-current-image]')).toBeVisible()
-  return submissions
+  return { submissions, generation, round, listing, reads }
 }
 
 test('采用历史版本、恢复浏览器草稿并补全返工说明后提交整轮', async ({ page }) => {
-  const submissions = await openImages(page)
+  const { submissions } = await openImages(page)
   await page.getByRole('button', { name: '采用历史' }).click()
   await page.getByRole('button', { name: /历史版本/ }).click()
   await page.getByRole('option', { name: '尝试 1' }).click()
   await expect(page.getByRole('figure').getByRole('img')).toHaveAttribute('src', `${base}/images/old`)
+  await expect(page.locator('[data-slot="0"] img')).toHaveAttribute('src', `${base}/images/old`)
   await page.getByRole('button', { name: '下一张' }).click()
   await page.getByRole('button', { name: '返工' }).click()
   await page.reload()
   await expect(page.locator('[data-draft-status]')).toHaveText('已恢复此浏览器的草稿')
   await expect(page.locator('[data-current-image]')).toContainText('规格图 1')
+  await expect(page.locator('[data-slot="0"] img')).toHaveAttribute('src', `${base}/images/old`)
   await page.getByRole('button', { name: '上一张' }).click()
   const submit = page.getByRole('button', { name: '提交本轮审核' })
   page.once('dialog', dialog => dialog.accept())
@@ -69,7 +84,7 @@ test('采用历史版本、恢复浏览器草稿并补全返工说明后提交�
 })
 
 test('运营换图后更新大图与缩略图，连续上传传递新版本，原图决定固定为放弃', async ({ page }) => {
-  const submissions = await openImages(page, { round: { images: [main, { ...sku, available_decisions: [] }] } })
+  const { submissions } = await openImages(page, { round: { images: [main, { ...sku, available_decisions: [] }] } })
   const versions: string[] = []
   await page.route(`**${base}/replacements/main_1`, route => {
     const form = route.request().postDataBuffer()!.toString()
@@ -148,11 +163,96 @@ test('换图遇到商品资料版本冲突时保留现有候选和决定，提�
 test('返工中锁定本轮决定，仍保留运营换图入口', async ({ page }) => {
   await openImages(page, {
     round: { review_token: null }, generation: {
-      commands: [{ operation: 'review', status: 'accepted' }],
-      remote: { status: 'running', progress: { finalized_images: 1, dropped_images: 0 } },
+      commands: [{ command_id: 'review-a', operation: 'review', status: 'accepted' }],
+      remote: { run_no: 3, status: 'running', progress: { finalized_images: 1, dropped_images: 0 } },
     },
   })
   await expect(page.locator('[data-review-progress]')).toContainText('返工中 · 已定稿 1 张 · 已放弃 0 张')
   await expect(page.locator('[data-submit-review]')).toBeDisabled()
   await expect(page.locator('[data-replacement-file]')).toBeEnabled()
+})
+
+test('排队后被拒绝会恢复同轮草稿并允许重新提交，拒绝后停止轮询', async ({ page }) => {
+  await page.clock.install()
+  const { generation, reads, submissions } = await openImages(page, { round: { images: [main] } })
+  const submit = page.locator('[data-submit-review]')
+  await page.getByRole('button', { name: '返工' }).click()
+  await page.getByLabel('返工说明（必填）').fill('保留背景')
+  await submit.click()
+  await expect(page.getByRole('banner').getByRole('status')).toHaveText('审核已排队')
+  await expect(page.getByRole('button', { name: '上传替换图' })).toBeDisabled()
+  await expect(page.locator('[data-replacement-file]')).toBeDisabled()
+  Object.assign(generation.commands!.at(-1)!, { status: 'rejected', error: '候选不符合要求' })
+  generation.commands!.push({ command_id: 'resume', operation: 'resume', status: 'accepted' })
+  await page.clock.fastForward(6000)
+  await expect(page.locator('[data-draft-status]')).toContainText('候选不符合要求')
+  await expect(page.getByLabel('返工说明（必填）')).toHaveValue('保留背景')
+  await expect(submit).toBeEnabled()
+  await expect(page.locator('[data-replacement-file]')).toBeEnabled()
+  const count = reads.generations
+  await page.clock.fastForward(15000)
+  expect(reads.generations).toBe(count)
+  await page.getByRole('button', { name: '通过' }).click()
+  await submit.click()
+  await expect(page.getByRole('banner').getByRole('status')).toHaveText('审核已排队')
+  expect(submissions).toHaveLength(2)
+  expect(submissions[1]).toMatchObject({ items: [{ image_key: 'main_1', decision: 'approve' }] })
+})
+
+test('排队期间临时刷新失败仍能查看已提交的图片，下次刷新自动恢复', async ({ page }) => {
+  await page.clock.install()
+  const { generation } = await openImages(page, { round: { images: [main] } })
+  await page.getByRole('button', { name: '通过' }).click()
+  await page.locator('[data-submit-review]').click()
+  const status = page.getByRole('banner').getByRole('status')
+  await expect(status).toHaveText('审核已排队')
+  await page.route(`**${task}/image-generations`, route =>
+    route.fulfill({ status: 503, json: { detail: '服务暂不可用' } }), { times: 1 })
+  await page.clock.fastForward(6000)
+  await expect(status).toContainText('刷新失败')
+  await expect(page.getByRole('figure').getByRole('img')).toHaveAttribute('src', `${base}/images/new`)
+  await expect(page.locator('[data-decision="approve"]')).toHaveAttribute('aria-pressed', 'true')
+  generation.commands!.at(-1)!.status = 'rejected'
+  await page.clock.fastForward(6000)
+  await expect(status).toHaveText('上次审核被拒绝')
+  await expect(page.locator('[data-submit-review]')).toBeEnabled()
+})
+
+test('审核被接收后显示返工，新一轮候选自动加载且不会套用上一轮决定', async ({ page }) => {
+  await page.clock.install()
+  const { generation, round, reads } = await openImages(page, { round: { images: [main] } })
+  const submit = page.locator('[data-submit-review]')
+  await page.getByRole('button', { name: '通过' }).click()
+  await submit.click()
+  await expect(page.getByRole('banner').getByRole('status')).toHaveText('审核已排队')
+  generation.commands!.at(-1)!.status = 'accepted'
+  generation.remote!.status = 'running'
+  round.review_token = null
+  await page.clock.fastForward(6000)
+  await expect(page.locator('[data-review-progress]')).toContainText('返工中')
+  await expect(submit).toBeDisabled()
+  generation.remote = { run_no: 4, status: 'waiting_review' }
+  Object.assign(round, { run_no: 4, review_token: 'token-b', images: [sku] })
+  await page.clock.fastForward(6000)
+  await expect(page.locator('[data-review-progress]')).toContainText('第 4 轮 · 共 1 张 · 已决定 0/1')
+  await expect(page.locator('[data-current-image]')).toContainText('规格图 1')
+  await expect(submit).toBeEnabled()
+  const count = reads.generations
+  await page.clock.fastForward(15000)
+  expect(reads.generations).toBe(count)
+})
+
+test('重进页面自动跟进后台排队命令，任务停止后锁定操作并停止请求', async ({ page }) => {
+  await page.clock.install()
+  const { reads, listing } = await openImages(page, { generation: {
+    commands: [{ command_id: 'pending-review', operation: 'review', status: 'pending' }],
+  } })
+  await expect(page.getByRole('banner').getByRole('status')).toHaveText('审核已排队')
+  listing.state = 'WORKFLOW_STOPPED'
+  await page.clock.fastForward(6000)
+  await expect(page.getByRole('button', { name: '上传替换图' })).toBeDisabled()
+  await expect(page.getByRole('banner').getByRole('status')).not.toHaveText('审核已排队')
+  const count = reads.generations
+  await page.clock.fastForward(15000)
+  expect(reads.generations).toBe(count)
 })

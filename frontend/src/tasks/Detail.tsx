@@ -5,7 +5,7 @@ import { Link } from 'react-router'
 import { api, ApiError, taskPath, type Branch, type Capability, type Review, type Task, type TaskPage } from '../api'
 import type { Generation } from '../images/model'
 import { categoryAuthorizationError, cleanError, labelState, labelStatus, productName, sourceLabel, tagClass } from '../labels'
-import { href, Page, type TaskProps } from '../ui'
+import { Page, usePageRoute, type TaskProps } from '../ui'
 import { workflowFor, workflowText } from './model'
 
 type Shop = {
@@ -54,6 +54,7 @@ type CapabilityLaneProps = {
 }
 
 function CapabilityLane({ branch, task, review, capability, error }: CapabilityLaneProps) {
+  const { href } = usePageRoute()
   const [showAuth, setShowAuth] = useState(false)
   const client = useQueryClient()
   const name = branch === 'title' ? '标题' : '属性'
@@ -94,7 +95,7 @@ function CapabilityLane({ branch, task, review, capability, error }: CapabilityL
 
   return <Lane name={name} status={!task ? '读取中' : needsAuth ? '类目未授权' : labelStatus(status)} line={line}>
     <div className="actions mt-3.5 empty:hidden">
-      {!!showTitles && <Link className="btn ghost" to={href('review', task?.task_id)}>查看候选标题</Link>}
+      {!!showTitles && <Link className="btn ghost" to={href('review')}>查看候选标题</Link>}
       {task?.session_id && capability?.available_actions.includes('resume') && business !== 'SUCCESS' &&
         <Button className="btn ghost" isDisabled={resume.isPending} onPress={() => resume.mutate(task.session_id!)}>恢复{name}</Button>}
       {needsAuth && <Button className="btn ghost" aria-controls="shop-authorization" aria-expanded={showAuth}
@@ -108,6 +109,7 @@ function CapabilityLane({ branch, task, review, capability, error }: CapabilityL
 const refresh = { refetchInterval: 5000, refetchOnWindowFocus: true }
 
 export default function Detail({ taskId, taskError }: TaskProps) {
+  const { href } = usePageRoute()
   const path = taskPath(taskId)
   const options = { ...refresh, enabled: !!taskId }
   const taskQuery = useQuery({ ...options, queryKey: ['task', taskId], queryFn: () => api<Task>(path) })
@@ -154,15 +156,15 @@ export default function Detail({ taskId, taskError }: TaskProps) {
           <Link to={href('detail', latest.task_id)}>查看最新任务</Link></p>}
       </div>
       <div className="actions">
-        <Link className="btn ghost" to={href('review', taskId)}>商品资料</Link>
-        <Link className="btn" to={href('images', taskId)}>生图审核</Link>
+        <Link className="btn ghost" to={href('review')}>商品资料</Link>
+        <Link className="btn" to={href('images')}>生图审核</Link>
       </div>
     </div>
     <div className="lanes">
       {(['title', 'attributes'] as const).map(branch => <CapabilityLane key={branch} branch={branch} task={task}
         review={review.data} error={capabilities.error} capability={capabilities.data?.capabilities.find(item => item.name === branch)} />)}
       <Lane name="生图" status={imageLabel} line={imageLine}>
-        <div className="actions mt-3.5"><Link className="btn" to={href('images', taskId)}>去审核图片</Link></div>
+        <div className="actions mt-3.5"><Link className="btn" to={href('images')}>去审核图片</Link></div>
       </Lane>
     </div>
     <Card className="panel mt-4 p-[22px]"><h2>当前下一步</h2><Card.Description className="hint mb-0">{next}</Card.Description></Card>

@@ -8,7 +8,7 @@ const product = {
   attributes: { size: { label: '容量', value: '30L' } },
 }
 
-async function openReview(page: Page, fields: Partial<Review> = {}, state = 'REVIEW_REQUIRED') {
+async function openReview(page: Page, fields: Partial<Review> = {}, state = 'REVIEW_REQUIRED', filter?: string) {
   let review: Review = {
     task_id: 'review-1', revision: 7, publish_policy: 'DRAFT_ONLY', confirmed_revision: null,
     prepared_revision: null, assembled_revision: null, pending_candidates: ['attributes'],
@@ -39,13 +39,13 @@ async function openReview(page: Page, fields: Partial<Review> = {}, state = 'REV
     }
     return route.fulfill({ status: 404, json: { detail: '未配置此接口' } })
   })
-  await page.goto('/04-product-review.html?task_id=review-1')
+  await page.goto('/04-product-review.html?task_id=review-1' + (filter ? `&filter=${filter}` : ''))
   await expect(page.getByRole('heading', { name: '商品图片' })).toBeVisible()
   return writes
 }
 
 test('选择标题后立即保存，采用属性保留草稿，确认使用最新版本且不触发正式发布', async ({ page }) => {
-  const writes = await openReview(page)
+  const writes = await openReview(page, {}, 'REVIEW_REQUIRED', 'all')
   const input = page.getByLabel('修改标题')
   const save = page.getByRole('button', { name: '保存标题' })
   await expect(page.locator('[data-confirm-policy]')).toContainText('准备后手动发布')
@@ -65,13 +65,38 @@ test('选择标题后立即保存，采用属性保留草稿，确认使用最�
   await expect(page.getByRole('button', { name: '采用属性候选' })).toHaveCount(0)
   await expect(input).toHaveValue('  手动补充的标题  ')
   await page.getByRole('button', { name: '确认并准备发布' }).click()
-  await expect(page).toHaveURL(/\/07-assembly\.html\?task_id=review-1$/)
+  await expect(page).toHaveURL('/07-assembly.html?task_id=review-1&filter=all')
+  await expect(page.getByRole('link', { name: '返回商品资料' })).toHaveAttribute('href', '/04-product-review.html?task_id=review-1&filter=all')
   expect(writes).toEqual([
     { method: 'PATCH', path: reviewPath, body: { expected_revision: 7, changes: { selected_title: '收纳箱候选标题' } } },
     { method: 'POST', path: `${reviewPath}/candidates/attributes/adopt`, body: { expected_revision: 9 } },
     { method: 'PATCH', path: reviewPath, body: { expected_revision: 10, changes: { selected_title: '手动补充的标题' } } },
     { method: 'POST', path: `${reviewPath}/confirm`, body: { expected_revision: 12, confirmed: true } },
   ])
+})
+
+test('未保存的标题在离开和选用其他候选前确认，取消保留草稿，保存后直接放行', async ({ page }) => {
+  const writes = await openReview(page)
+  const input = page.getByLabel('修改标题')
+  const dialogs: string[] = []
+  page.on('dialog', async dialog => {
+    dialogs.push(dialog.message())
+    await dialog.dismiss()
+  })
+  await input.fill('手写标题')
+  await page.getByRole('link', { name: '打开图片替换' }).click()
+  await expect.poll(() => dialogs.length).toBe(1)
+  await expect(input).toHaveValue('手写标题')
+  await page.getByRole('button', { name: '收纳箱候选标题' }).click()
+  await expect.poll(() => dialogs.length).toBe(2)
+  await expect(input).toHaveValue('手写标题')
+  expect(writes).toEqual([])
+  await page.getByRole('button', { name: '保存标题' }).click()
+  await expect(page.locator('[data-title-save-status]')).toHaveText('标题已保存')
+  await page.getByRole('link', { name: '打开图片替换' }).click()
+  await expect(page).toHaveURL('/05-image-review.html?task_id=review-1')
+  expect(dialogs).toHaveLength(2)
+  expect(writes).toHaveLength(1)
 })
 
 test('人工重试仅返回新标题时能看到新旧候选，点击前保留原来的标题', async ({ page }) => {

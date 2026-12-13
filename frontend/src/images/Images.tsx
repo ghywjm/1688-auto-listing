@@ -1,12 +1,12 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button, Card, Chip, Label, ListBox, Select, TextArea, TextField, ToggleButton } from '@heroui/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { api, ApiError, json, taskPath, type Review, type Task } from '../api'
 import { labelStatus, tagClass } from '../labels'
-import { href, Page, type TaskProps } from '../ui'
+import { Page, usePageRoute, type TaskProps } from '../ui'
 import {
-  decisionLabels, imageId, prepareSubmission, readDraft, slotName, targetLabels,
+  decisionLabels, imageId, prepareSubmission, readDraft, reviewState, slotName, targetLabels,
   type Decision, type Decisions, type Generation, type Round, type Slot,
 } from './model'
 
@@ -21,25 +21,27 @@ const field = 'mt-1.5 w-full rounded-[10px] border border-solid border-line bg-w
 export default function Images({ taskId, taskError }: TaskProps) {
   const path = taskPath(taskId)
   const generations = useQuery({
-    queryKey: ['image-generations', taskId], enabled: !!taskId,
+    queryKey: ['image-generations', taskId], enabled: !!taskId, refetchOnWindowFocus: true,
     queryFn: () => api<Generation[]>(`${path}/image-generations`),
   })
   const generation = generations.data?.find(item => item.selected) ?? generations.data?.at(-1)
   const revision = generation?.generation_revision
   const base = `${path}/image-generations/${revision}`
   const round = useQuery({
-    queryKey: ['image-review', taskId, revision], enabled: !!generation,
+    queryKey: ['image-review', taskId, revision], enabled: !!generation, refetchOnWindowFocus: true,
     queryFn: () => api<Round>(`${base}/review`),
   })
-  const task = useQuery({ queryKey: ['task', taskId], enabled: !!generation, queryFn: () => api<Task>(path) })
+  const task = useQuery({
+    queryKey: ['task', taskId], enabled: !!generation, refetchOnWindowFocus: true, queryFn: () => api<Task>(path),
+  })
   const product = useQuery({
-    queryKey: ['review', taskId], enabled: !!generation, queryFn: () => api<Review>(`${path}/review`),
+    queryKey: ['review', taskId], enabled: !!generation, refetchOnWindowFocus: true, queryFn: () => api<Review>(`${path}/review`),
   })
   const error = taskError ?? generations.error ?? round.error ?? task.error ?? product.error
-  if (error || !generation || !round.data || !task.data || !product.data) {
+  if (!generation || !round.data || !task.data || !product.data) {
     const pending = generations.isPending || !!generation
     return <Page error={error} pending={pending}>
-      <Heading taskId={taskId} progress={error ? `没有读到生图审核：${error.message}`
+      <Heading progress={error ? `没有读到生图审核：${error.message}`
         : pending ? '正在读取生图审核…' : '这条任务还没有生图轮次。'} />
       <div className={stage}>
         <figure className={previewColumn}>
@@ -53,20 +55,21 @@ export default function Images({ taskId, taskError }: TaskProps) {
 
   const draftKey = `1688:image-review:${taskId}:${revision}:${round.data.run_no}:${round.data.review_token}`
   return <Editor key={draftKey} draftKey={draftKey} taskId={taskId} base={base} generation={generation}
-    round={round.data} product={product.data}
+    round={round.data} product={product.data} refreshError={error}
     readOnly={['WORKFLOW_STOPPED', 'PUBLISHING', 'PUBLISHED', 'PUBLISH_UNKNOWN'].includes(task.data.state)} />
 }
 
-function Heading({ taskId, progress, status, onSubmit }: {
-  taskId: string; progress: string; status?: string; onSubmit?: () => void
+function Heading({ progress, status, onSubmit }: {
+  progress: string; status?: string; onSubmit?: () => void
 }) {
+  const { href } = usePageRoute()
   return <div className="hero">
     <div>
       <h1>生图审核</h1>
       <p className="lead"><span data-review-progress="">{progress}</span>{' '}<small data-draft-status="" role="status">{status}</small></p>
     </div>
     <div className="actions">
-      <Link className="btn ghost" to={href('tasks', taskId)}>返回任务</Link>
+      <Link className="btn ghost" to={href('tasks')}>返回任务</Link>
       <Button className="btn" data-submit-review="" isDisabled={!onSubmit} onPress={onSubmit}>提交本轮审核</Button>
     </div>
   </div>
@@ -94,9 +97,10 @@ function ReviewSelect<T extends string | number>({ label, options, disabled, val
 
 type EditorProps = {
   taskId: string; base: string; draftKey: string; generation: Generation; round: Round; product: Review; readOnly: boolean
+  refreshError: Error | null
 }
 
-function Editor({ taskId, base, draftKey, generation, round, product, readOnly }: EditorProps) {
+function Editor({ taskId, base, draftKey, generation, round, product, readOnly, refreshError }: EditorProps) {
   const client = useQueryClient()
   const frame = useRef<HTMLDivElement>(null)
   const reason = useRef<HTMLTextAreaElement>(null)
@@ -116,7 +120,23 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly }
   const picked = slot && decisions[slot.image_key]
   const allowed = slot?.available_decisions ?? []
   const targets = slot?.rework_targets?.length ? slot.rework_targets : ['writer'] as const
-  const last = generation.commands?.findLast(command => command.operation === 'review')
+  const [submittedId, setSubmittedId] = useState(() => {
+    const last = generation.commands?.findLast(command => command.operation === 'review')
+    return last?.status === 'pending' ? last.command_id : undefined
+  })
+  const { command, queued, rejected, terminal, syncing, refreshing, locked: reviewLocked } =
+    reviewState(generation, round, readOnly, submittedId)
+
+  useEffect(() => {
+    if (!refreshing) return
+    const timer = window.setInterval(() => {
+      if (document.hidden) return
+      for (const queryKey of [['image-generations', taskId], ['task', taskId], ['image-review', taskId, revision], ['review', taskId]]) {
+        void client.refetchQueries({ queryKey, type: 'active' }, { cancelRefetch: false })
+      }
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [client, refreshing, taskId, revision])
 
   function save(nextIndex: number, nextDecisions: Decisions) {
     let status = '草稿已保存到此浏览器'
@@ -151,9 +171,13 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly }
   })
 
   const submit = useMutation({
-    mutationFn: (items: (Decision & { image_key: string })[]) => api(`${base}/review`, json('POST', {
-      command_id: crypto.randomUUID?.() ?? `ui-review-${Date.now()}`, expected_run_no: run_no, review_token, items,
-    })),
+    mutationFn: ({ command_id, items }: { command_id: string; items: (Decision & { image_key: string })[] }) =>
+      api<Generation>(`${base}/review`, json('POST', { command_id, expected_run_no: run_no, review_token, items })),
+    onSuccess: (updated, { command_id }) => {
+      setSubmittedId(command_id)
+      client.setQueryData<Generation[]>(['image-generations', taskId], list =>
+        list?.map(item => item.generation_revision === revision ? updated : item))
+    },
     onError: async err => {
       if (!(err instanceof ApiError && err.status === 409)) {
         window.alert(`提交本轮审核没有成功：${err.message}`)
@@ -174,11 +198,9 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly }
       }
     },
   })
-  const queued = submit.isSuccess || last?.status === 'pending'
-  const rejected = !queued && !!review_token && last?.status === 'rejected'
-  const locked = readOnly || !review_token || queued || submit.isPending
+  const locked = reviewLocked || submit.isPending
   const disabled = locked || upload.isPending || !!(slot && replacement(slot))
-  const uploadDisabled = readOnly || upload.isPending || submit.isPending
+  const uploadDisabled = readOnly || queued || upload.isPending || submit.isPending
 
   function select(nextIndex: number) {
     setFeedback('')
@@ -188,32 +210,37 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly }
 
   function submitRound() {
     const result = prepareSubmission(pending, decisions)
-    if (result.items) return submit.mutate(result.items)
+    if (result.items) return submit.mutate({
+      command_id: crypto.randomUUID?.() ?? `ui-review-${Date.now()}`, items: result.items,
+    })
     if (result.focus) select(slots.indexOf(result.focus))
     window.alert(result.message)
     if (result.focus) requestAnimationFrame(() => reason.current?.focus())
   }
 
-  function preview(item: Slot, choice?: Decision) {
-    const id = imageId(item, choice)
-    return replacement(item)?.preview_url || (id && `${base}/images/${encodeURIComponent(id)}`)
-  }
-
-  const src = slot && preview(slot, picked)
+  const previews = slots.map(item => {
+    const custom = replacement(item)
+    if (custom) return custom.preview_url
+    const id = imageId(item, decisions[item.image_key])
+    return id && `${base}/images/${encodeURIComponent(id)}`
+  })
+  const src = previews[index]
   const status = labelStatus(slot?.status)
   const count = pending.filter(item => decisions[item.image_key]?.decision).length
   const prefix = `第 ${revision} 版 · 第 ${run_no} 轮 · 共 ${slots.length} 张`
   let progress = `${prefix} · 已决定 ${count}/${pending.length}`
   if (queued) progress = '审核已在上架后台排队，等待生图服务接收。'
-  else if (!review_token) {
-    const phase = last?.status === 'accepted' && remote?.status === 'running' ? '返工中' : labelStatus(remote?.status || generation.phase)
+  else if (syncing && remote?.status === 'waiting_review') progress = '本轮审核已受理，正在同步最新候选。'
+  else if (!review_token || refreshing || terminal) {
+    const phase = command?.status === 'accepted' && remote?.status === 'running' ? '返工中' : labelStatus(remote?.status || generation.phase)
     progress = `${prefix} · ${phase}`
     if (remote?.progress) progress += ` · 已定稿 ${remote.progress.finalized_images} 张 · 已放弃 ${remote.progress.dropped_images} 张`
   }
-  const draftStatus = [draft.status, rejected && `上次提交未受理。${last.error || ''}`].filter(Boolean).join(' · ')
+  const draftStatus = [draft.status, rejected && `上次提交未受理。${command?.error || ''}`].filter(Boolean).join(' · ')
 
-  return <Page pending={false} error={null} flag={queued ? '审核已排队' : rejected ? '上次审核被拒绝' : undefined}>
-    <Heading taskId={taskId} progress={progress} status={draftStatus}
+  const flag = refreshError ? '刷新失败，显示上次结果' : queued ? '审核已排队' : rejected ? '上次审核被拒绝' : undefined
+  return <Page pending={false} error={refreshError} flag={flag}>
+    <Heading progress={progress} status={draftStatus}
       onSubmit={locked || upload.isPending || !pending.length ? undefined : submitRound} />
     <div className={stage}>
       <figure className={previewColumn}>
@@ -277,7 +304,7 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly }
       </Card>
       <div className={gallery} role="group" aria-label="本轮所有图片">
         {slots.map((item, i) => {
-          const thumb = preview(item)
+          const thumb = previews[i]
           const choice = decisions[item.image_key]?.decision
           return <ToggleButton key={item.image_key} data-slot={i} isSelected={index === i}
             className="flex min-w-0 flex-col items-stretch gap-[3px] rounded-[10px] border border-solid border-line bg-white p-1 pb-2 text-start text-[13px] text-ink hover:border-hovered aria-pressed:border-ink aria-pressed:shadow-[inset_0_0_0_1px_var(--color-ink)]"

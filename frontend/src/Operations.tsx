@@ -3,6 +3,7 @@ import { Button, Card, Form, Input, Table } from '@heroui/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, json } from './api'
 import { Page, tableControlProps } from './ui'
+import { useUnsavedChanges } from './useUnsavedChanges'
 
 type Config = {
   logistics_profiles: { style_code: string; freight_template_name: string }[]
@@ -23,6 +24,14 @@ export default function Operations() {
   const [flag, setFlag] = useState('')
   const upload = useRef<HTMLInputElement>(null)
   const config = draft ?? query.data
+  const payload = draft ? {
+    ...draft,
+    pricing_rules: draft.pricing_rules.map(row => ({
+      ...row, begin_amount: Number(row.begin_amount), unit_price: Number(row.unit_price),
+    })),
+  } : query.data
+  const dirty = !!draft && JSON.stringify(payload) !== JSON.stringify(query.data)
+  useUnsavedChanges(dirty)
   const write = useMutation({
     mutationFn: async (file?: File) => {
       if (file) {
@@ -30,12 +39,7 @@ export default function Operations() {
         body.append('file', file)
         return api<Config>(`${path}/upload`, { method: 'POST', body })
       }
-      return api<Config>(path, json('PUT', {
-        logistics_profiles: config!.logistics_profiles,
-        pricing_rules: config!.pricing_rules.map(row => ({
-          style_code: row.style_code, begin_amount: Number(row.begin_amount), unit_price: Number(row.unit_price),
-        })),
-      }))
+      return api<Config>(path, json('PUT', payload))
     },
     onSuccess: (data, file) => {
       client.setQueryData(queryKey, data)
@@ -75,13 +79,14 @@ export default function Operations() {
       <div className="hero">
         <div><h1>运营配置</h1><p className="lead">物流配置和数量报价来自当前 operations.xlsx。可以在线改，也可以上传或下载这份表。</p></div>
         <div className="actions">
-          <Button className="btn ghost" onPress={() => { window.location.href = `${path}/download` }}>下载当前配置</Button>
+          <a className="btn ghost" href={`${path}/download`} target="_blank" rel="noopener">下载当前配置</a>
           <Button className="btn ghost" isDisabled={write.isPending} onPress={() => upload.current?.click()}>上传 Excel</Button>
           <input type="file" accept=".xlsx" ref={upload} hidden onChange={event => {
             const file = event.target.files?.[0]
             event.target.value = ''
             if (!file) return
             if (!file.name.toLowerCase().endsWith('.xlsx')) return window.alert('只支持 .xlsx 格式的 Excel 文件')
+            if (dirty && !window.confirm('上传 Excel 会覆盖未保存的运营配置，确定继续吗？')) return
             write.mutate(file)
           }} />
           <Button className="btn" type="submit" isDisabled={disabled}>保存</Button>
@@ -146,9 +151,10 @@ export default function Operations() {
                 {pricing.map((row, index) => <Table.Row key={index} id={index} textValue={row.style_code || '新增数量报价'}>
                   {(['style_code', 'begin_amount', 'unit_price'] as const).map(field => {
                     const label = { style_code: '款式编码', begin_amount: '起订量', unit_price: '单价' }[field]
+                    const step = { style_code: undefined, begin_amount: 1, unit_price: 0.0001 }[field]
                     return <Table.Cell key={field} focusMode="child"><Input className={cellInput} {...tableControlProps}
                       aria-label={label} placeholder={`输入${label}`} type={field === 'style_code' ? 'text' : 'number'}
-                      min={field === 'begin_amount' ? 1 : 0} step={field === 'begin_amount' ? 1 : 'any'}
+                      min={step} step={step}
                       disabled={disabled} value={row[field]} autoFocus={!row.style_code && field === 'style_code'}
                       onChange={event => edit({ pricing_rules: pricing.map(item => item === row
                         ? { ...row, [field]: event.target.value } : item) })} /></Table.Cell>

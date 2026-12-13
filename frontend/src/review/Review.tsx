@@ -4,7 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router'
 import { api, json, taskPath, type Review, type Task } from '../api'
 import { categoryAuthorizationError, cleanError, policyText } from '../labels'
-import { href, Page, type TaskProps } from '../ui'
+import { Page, usePageRoute, type TaskProps } from '../ui'
+import { useUnsavedChanges } from '../useUnsavedChanges'
 
 type Feedback = { text: string; kind?: 'ok' | 'error' }
 type Action = { kind: 'adopt' } | { kind: 'save' | 'confirm'; title: string }
@@ -14,6 +15,7 @@ const candidate = 'mt-2.5 flex items-center justify-between gap-3 rounded-[14px]
 export default function ReviewPage({ taskId, taskError }: TaskProps) {
   const client = useQueryClient()
   const navigate = useNavigate()
+  const { href } = usePageRoute()
   const path = `${taskPath(taskId)}/review`
   const reviewKey = ['review', taskId]
   const query = useQuery({ queryKey: reviewKey, queryFn: () => api<Review>(path), enabled: !!taskId })
@@ -25,6 +27,8 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
   const [attributeStatus, setAttributeStatus] = useState<Feedback>({ text: '' })
   const savedTitle = review?.product.selected_title ?? ''
   const title = draft ?? savedTitle
+  const dirty = draft !== undefined && draft.trim() !== savedTitle
+  useUnsavedChanges(dirty)
 
   const change = useMutation({
     mutationFn: async (action: Action) => {
@@ -53,7 +57,7 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
       setTitleStatus({ text: '标题已保存', kind: 'ok' })
       if (action.kind === 'confirm') {
         await api(`${path}/confirm`, json('POST', { expected_revision: current.revision, confirmed: true }))
-        await navigate(href('assembly', taskId))
+        await navigate(href('assembly'))
       }
     },
     onError: (err, action) => {
@@ -105,7 +109,10 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
             const selected = text === savedTitle
             return <ToggleButton key={index} data-title-index={index} isSelected={selected} isDisabled={disabled}
               className={`${candidate} w-full bg-white text-left [font:inherit] text-inherit aria-pressed:border-ink aria-pressed:inset-ring-1 aria-pressed:inset-ring-ink enabled:hover:border-hovered`}
-              onPress={() => change.mutate({ kind: 'save', title: text })}>
+              onPress={() => {
+                if (dirty && title.trim() !== text && !window.confirm('选用候选会覆盖未保存的标题，确定继续吗？')) return
+                change.mutate({ kind: 'save', title: text })
+              }}>
               <b className="min-w-0">{text}</b>{selected && <Chip className="tag ok">已选</Chip>}
             </ToggleButton>
           }) : <div className={candidate}><div>
@@ -124,7 +131,7 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
         </TextField>
         <div className="title-save-row">
           <Button className="btn ghost" data-save-title=""
-            isDisabled={disabled || !title.trim() || title.trim() === savedTitle}
+            isDisabled={disabled || !title.trim() || !dirty}
             onPress={() => change.mutate({ kind: 'save', title })}>保存标题</Button>
           <p className="action-feedback" data-title-save-status="" role="status" data-kind={titleStatus.kind}>{titleStatus.text}</p>
         </div>
@@ -147,7 +154,7 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
       {task.data && <>
         <h2>商品图片</h2>
         <p className="hint">上传自制图片替换指定图位，在生图审核中保存后会进入最终商品图片。</p>
-        <Link className="btn ghost" to={href('images', taskId)}>打开图片替换</Link>
+        <Link className="btn ghost" to={href('images')}>打开图片替换</Link>
         {task.data.state === 'WORKFLOW_STOPPED' && <p className="hint">此任务已停止，图片仅供查看。</p>}
       </>}
     </Card>
@@ -155,6 +162,7 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
 }
 
 function Attributes({ review, disabled, onAdopt }: { review: Review; disabled: boolean; onAdopt: () => void }) {
+  const { href } = usePageRoute()
   const { failures, issues } = review
   const pending = review.pending_candidates.includes('attributes')
   const attributes = pending ? review.candidates.attributes?.output?.cat_prop : review.product.attributes
@@ -181,7 +189,7 @@ function Attributes({ review, disabled, onAdopt }: { review: Review; disabled: b
     {failure && <div className={candidate}><div><b>{cleanError(failure)}</b></div><Chip className="tag warn">属性待处理</Chip></div>}
     {(issues.length > 0 || failures.operations) && <h3 className="mt-5">商品资料待处理</h3>}
     {failures.operations && <div className={candidate}>
-      <div><b>{failures.operations}</b><Link to={href('ops', review.task_id)}>查看运营配置</Link></div>
+      <div><b>{failures.operations}</b><Link to={href('ops')}>查看运营配置</Link></div>
       <Chip className="tag warn">报价配置</Chip>
     </div>}
     {issues.map((issue, index) => {

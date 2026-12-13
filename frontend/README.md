@@ -20,7 +20,9 @@ npm run dev
 
 ## 界面开发约定
 
-- 七个页面由 React Router 按路由加载，组装和发布结果共用 `src/publish/Progress.tsx`。站内跳转使用 `Link` 和 `href()` 传递任务编号。
+- 七个页面由 React Router 按路由加载。站内链接和自动跳转使用 `usePageRoute()` 返回的 `href()`，保留任务编号和任务列表的状态筛选。
+- 商品标题和运营配置共用 `useUnsavedChanges()`。离开、刷新或覆盖未保存内容前会提醒用户，取消后继续编辑。图片审核草稿按任务、生成版本、轮次和审核凭据保存在当前浏览器。
+- 图片审核依据后台命令和当前轮次刷新进度。组装和发布结果共用 `src/publish/Progress.tsx`，依据当前资料版本、运行命令和发布策略决定提示及可用操作。
 - 表格、表单、按钮和状态标签使用 HeroUI v3。上传入口由按钮唤起浏览器原生文件选择器。表格中的编辑控件和链接使用 `tableControlProps` 保留逐格 Tab 导航。
 - `src/styles.css` 用 Tailwind CSS v4 的 `@theme` 管理工作台配色、字体和圆角，共用样式放在 `@layer components`，页面专用布局直接写在 TSX 中。工作台保留原有中文排版，未启用 Preflight 和 HeroUI 默认主题样式。
 

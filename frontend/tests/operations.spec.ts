@@ -58,6 +58,66 @@ test('空表保持表头，键盘新增后可逐格编辑、校验缺项并保�
   })
 })
 
+test('单价须为正数且最多四位小数，修正前不会提交', async ({ page }) => {
+  const prices: number[] = []
+  await page.route('**/api/**', route => {
+    if (route.request().method() === 'PUT') prices.push(route.request().postDataJSON().pricing_rules[0].unit_price)
+    return route.fulfill({ json: config })
+  })
+  await page.goto('/06-operations.html')
+  const price = page.getByLabel('单价')
+  const save = page.getByRole('button', { name: '保存' })
+  for (const invalid of ['0', '-1', '1.00001']) {
+    await price.fill(invalid)
+    await save.click()
+    await expect(price).toBeFocused()
+    expect(prices).toEqual([])
+  }
+  await price.fill('0.0001')
+  await save.click()
+  await expect(page.getByRole('status')).toHaveText('运营配置已保存')
+  expect(prices).toEqual([0.0001])
+})
+
+test('运营草稿在后退、刷新、上传覆盖时受保护，确认离开才丢弃', async ({ page }) => {
+  const writes: string[] = []
+  await page.route('**/api/**', route => {
+    if (route.request().method() !== 'GET') writes.push(route.request().method())
+    const data = route.request().url().endsWith('operations-config') ? config : { items: [], total_pages: 1 }
+    return route.fulfill({ json: data })
+  })
+  await page.goto('/01-tasks.html')
+  await page.getByRole('link', { name: '运营配置' }).click()
+  const price = page.getByLabel('单价')
+  const dialogs: string[] = []
+  page.on('dialog', async dialog => {
+    dialogs.push(dialog.type())
+    if (dialogs.length === 4) await dialog.accept()
+    else await dialog.dismiss()
+  })
+  await price.fill('5')
+  await page.goBack()
+  await expect.poll(() => dialogs).toEqual(['confirm'])
+  await expect(page).toHaveURL('/06-operations.html')
+  await expect(price).toHaveValue('5')
+  await page.evaluate(() => location.reload())
+  await expect.poll(() => dialogs.length).toBe(2)
+  await expect(price).toHaveValue('5')
+  await page.locator('input[type=file]').setInputFiles({ name: 'new.xlsx', mimeType: 'application/octet-stream', buffer: Buffer.from('test') })
+  await expect.poll(() => dialogs.length).toBe(3)
+  await expect(price).toHaveValue('5')
+  await page.getByRole('link', { name: '任务', exact: true }).click()
+  await expect(page).toHaveURL('/01-tasks.html')
+  await page.getByRole('link', { name: '运营配置' }).click()
+  await expect(price).toHaveValue('2.5')
+  await price.fill('6')
+  await price.fill('2.50')
+  await page.getByRole('link', { name: '任务', exact: true }).click()
+  await expect(page).toHaveURL('/01-tasks.html')
+  expect(dialogs).toEqual(['confirm', 'beforeunload', 'confirm', 'confirm'])
+  expect(writes).toEqual([])
+})
+
 test('两张表独立增删，提示缺失字段，按接口约定保存并读回', async ({ page }) => {
   let saved = config
   let writes = 0
@@ -105,7 +165,7 @@ test('上传 Excel 后刷新两张表，下载从同源接口读取', async ({ p
     expect(route.request().postData()).toContain('name="file"; filename="new.xlsx"')
     return route.fulfill({ json: { logistics_profiles: [], pricing_rules: [] } })
   })
-  await page.route('**/api/v2/operations-config/download', route => route.fulfill({
+  await page.context().route('**/api/v2/operations-config/download', route => route.fulfill({
     headers: { 'content-disposition': 'attachment; filename="operations.xlsx"' }, body: 'test',
   }))
   await page.goto('/06-operations.html')
@@ -115,9 +175,12 @@ test('上传 Excel 后刷新两张表，下载从同源接口读取', async ({ p
   await (await chooser).setFiles({ name: 'new.xlsx', mimeType: 'application/octet-stream', buffer: Buffer.from('test') })
   await expect(page.getByRole('status')).toHaveText('运营配置已上传')
   await expect(page.getByText('没有数量报价')).toBeVisible()
+  await page.getByRole('region', { name: '物流配置' }).getByRole('button', { name: '新增' }).click()
+  await page.getByLabel('运费模板名称').fill('未保存模板')
   const download = page.waitForEvent('download')
-  await page.getByRole('button', { name: '下载当前配置' }).click()
+  await page.getByRole('link', { name: '下载当前配置' }).click()
   expect((await download).suggestedFilename()).toBe('operations.xlsx')
+  await expect(page.getByLabel('运费模板名称')).toHaveValue('未保存模板')
 })
 
 test('配置读取失败时禁止将空数据覆盖到工作簿', async ({ page }) => {

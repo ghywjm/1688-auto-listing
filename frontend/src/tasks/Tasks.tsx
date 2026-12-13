@@ -2,7 +2,7 @@ import { Card, Chip, Table, ToggleButton } from '@heroui/react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router'
 import { labelState, productName, sourceLabel, tagClass } from '../labels'
-import { href, Page, tableControlProps } from '../ui'
+import { Page, tableControlProps, taskFilters, usePageRoute } from '../ui'
 import { loadTasks, workflowFor, workflowText } from './model'
 
 const filters = {
@@ -14,15 +14,14 @@ const filters = {
 
 export default function Tasks() {
   const [params, setParams] = useSearchParams()
-  const keys = Object.keys(filters) as (keyof typeof filters)[]
-  const filter = keys.find(key => key === params.get('filter')) ?? 'manual'
+  const { href, filter = 'manual' } = usePageRoute()
   const { data, error, isPending } = useQuery({ queryKey: ['tasks'], queryFn: loadTasks })
   const rows = data?.filter(row => filter === 'all' || row.group === filter)
 
   return <Page pending={isPending} error={error}>
     <div className="mt-[22px] mb-3.5 flex items-center justify-between gap-4 max-[961px]:flex-wrap max-[961px]:gap-2">
       <div className="flex flex-wrap gap-2" role="group" aria-label="按任务状态筛选">
-        {keys.map(key => <ToggleButton key={key} className="chip"
+        {taskFilters.map(key => <ToggleButton key={key} className="chip"
           isSelected={filter === key} onPress={() => {
             params.set('filter', key)
             setParams(params, { replace: true })

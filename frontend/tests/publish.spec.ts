@@ -43,12 +43,14 @@ test('组装页明确提交一次，结果页跟进新运行，收到发布成�
   await button.evaluate((element: HTMLButtonElement) => element.click())
   release()
   await expect(page.locator('[data-publish-feedback]')).toContainText('正在处理中')
+  await expect(page.getByText('发布请求已提交，正在处理中。', { exact: true })).toHaveCount(1)
+  await expect(page.locator('.note')).not.toContainText('点击')
   await expect(button).toBeHidden()
   await page.getByRole('navigation').getByRole('link', { name: '发布结果' }).click()
   await expect(page).toHaveURL(/08-publish-result.html\?task_id=job-1$/)
   await expect(page.locator('[aria-current=step]')).toHaveText('发布结果')
   await expect(page.locator('[data-result] dt')).toHaveText(['发布设置', '任务状态', '商品编号', '商品链接'])
-  await expect(page.locator('[data-result]')).toContainText('待发布')
+  await expect(page.locator('[data-result]')).toContainText('发布处理中')
   await expect(button).toBeHidden()
   await expect(page.locator('.note')).not.toContainText('已准备完成')
   published = true
@@ -60,6 +62,50 @@ test('组装页明确提交一次，结果页跟进新运行，收到发布成�
   await page.clock.fastForward(10500)
   expect(reads).toBe(stoppedAt)
   expect(requests).toEqual([{ expected_revision: 3, confirmed: true }])
+})
+
+test('只确认草稿时两页均不显示已提交发布，外部等待恢复后才可手动上架', async ({ page }) => {
+  let status = 'RUNNING'
+  await page.clock.install()
+  await page.route('**/api/**', route => {
+    const pathname = new URL(route.request().url()).pathname
+    if (pathname === path) return route.fulfill({ json: { ...task, run_id: 'draft' } })
+    if (pathname === `${path}/review`) return route.fulfill({ json: review })
+    if (pathname === '/api/v2/agent/runs/draft') return route.fulfill({ json: {
+      status, input_data: status === 'RUNNING' ? { confirm_revision: 1 } : { resume_external: true },
+    } })
+    return route.abort()
+  })
+  await page.goto('/07-assembly.html?task_id=job-1')
+  await expect(page.locator('.lead')).toContainText('草稿')
+  await expect(page.locator('main')).not.toContainText('发布请求已提交')
+  await expect(page.locator('.note')).not.toContainText('点击')
+  await expect(page.locator('[data-publish]')).toBeHidden()
+  status = 'WAITING_EXTERNAL'
+  await page.getByRole('navigation').getByRole('link', { name: '发布结果' }).click()
+  await page.clock.fastForward(5100)
+  await expect(page.locator('.lead')).toContainText('外部服务')
+  await expect(page.locator('main')).not.toContainText('继续发布')
+  await expect(page.locator('[data-publish]')).toBeHidden()
+  status = 'COMPLETED'
+  await page.clock.fastForward(5100)
+  await expect(page.locator('[data-publish]')).toBeEnabled()
+})
+
+test('过期资料和结果未知都不提示点击发布', async ({ page }) => {
+  let state = task.state
+  await page.route('**/api/**', route => route.fulfill({ json: route.request().url().endsWith('/review')
+    ? { ...review, revision: 4 } : { ...task, state } }))
+  await page.goto('/07-assembly.html?task_id=job-1')
+  await expect(page.getByText('待组装', { exact: true })).toBeVisible()
+  await expect(page.getByText('待校验', { exact: true })).toBeVisible()
+  await expect(page.locator('main')).not.toContainText('点击“发布到 1688”')
+  await expect(page.locator('[data-publish]')).toBeHidden()
+  state = 'PUBLISH_UNKNOWN'
+  await page.reload()
+  await expect(page.locator('.lead')).toContainText('请先到 1688 商家后台核对商品')
+  await expect(page.locator('main')).not.toContainText('点击“发布到 1688”')
+  await expect(page.locator('[data-publish]')).toBeHidden()
 })
 
 test('资料有阻塞项时去重显示处理提示并隐藏发布按钮', async ({ page }) => {
