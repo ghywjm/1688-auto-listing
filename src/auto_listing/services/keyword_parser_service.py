@@ -12,7 +12,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field, model_validator
 
-from auto_listing.services.model_fallback_service import invoke_listing_model
+from auto_listing.services.model_fallback_service import build_title_chain, invoke_listing_model
 from auto_listing.services.retry_service import ModelRetryConfig
 
 
@@ -210,8 +210,8 @@ class KeywordParserService:
 
         def invoke_model(model) -> tuple[str, KeywordParseResult]:
             """读取 Chat Completions 或 Responses 返回的文本并解析。"""
-            structured = model.with_structured_output(KeywordParseResult, include_raw=True)
-            response = (prompt | structured).invoke(prompt_input)
+            chain = build_title_chain(prompt, model, KeywordParseResult, include_raw=True)
+            response = chain.invoke(prompt_input)
             parsed = response["parsed"]
             if parsed is None:
                 raise ValueError(f"关键词模型未返回有效的结构化结果：{response['parsing_error']}")

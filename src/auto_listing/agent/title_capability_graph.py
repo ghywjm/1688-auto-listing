@@ -330,6 +330,11 @@ def _keyword_stage(name, operation):
         return {"error": f"{name}: {exc}"}
 
 
+def _image_search_failed(raw: dict) -> bool:
+    """图搜服务可能在 HTTP 200 响应中明确标记采集失败。"""
+    return raw.get("success") is False or raw.get("collection_success") is False
+
+
 def collect_image_search_node(state):
     """执行 collect_image_search_node 对应的处理逻辑。"""
 
@@ -362,6 +367,8 @@ def collect_image_search_node(state):
             raw = adapter.collect_raw(
                 image_url=value if remote else None, local_image_path=None if remote else value
             )
+        if _image_search_failed(raw):
+            raise ValueError(raw.get("failure_reason") or "图搜采集失败")
         return {"image_search_raw": raw}
 
     return _keyword_stage("图搜采集", run)
@@ -372,10 +379,7 @@ def parse_image_search_result_node(state):
 
     def run():
         """执行 run 对应的处理逻辑。"""
-        raw = state["image_search_raw"]
-        if raw.get("success") is False or raw.get("collection_success") is False:
-            raise ValueError(raw.get("failure_reason") or "图搜采集失败")
-        items = _items(raw)
+        items = _items(state["image_search_raw"])
         if not items:
             raise ValueError("图搜响应中没有商品")
         return {"competitor_items": items}
@@ -1192,7 +1196,7 @@ def initialize_title_node(state):
     if "last_retry_count" in state:
         if retry_count == state["last_retry_count"]:
             return title_input
-        return {
+        retry = {
             **title_input,
             "last_retry_count": retry_count,
             "error": None,
@@ -1201,6 +1205,12 @@ def initialize_title_node(state):
             "repair_round": 0,
             "deadline_at": time.time() + 1800,
         }
+        # 旧断点在解析时才报告图搜失败，首步采集实际没有可复用的结果。
+        if retry["resume_until"] == "parse_image_search_result" and _image_search_failed(
+            state["image_search_raw"]
+        ):
+            retry.update(resume_until="collect_image_search", completed_nodes=[])
+        return retry
     initial_state = {
         "session_id": state["session_id"],
         "product_name": title_name,

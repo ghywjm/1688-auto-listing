@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from auto_listing.domain.keyword_planning import NormalizedKeywordPlan
 from auto_listing.domain.title_models import SlotIssue, SlotType, TitleCandidate
-from auto_listing.services.model_fallback_service import invoke_listing_model
+from auto_listing.services.model_fallback_service import build_title_chain, invoke_listing_model
 from auto_listing.services.rule_knowledge_service import RuleKnowledgeService
 from auto_listing.services.retry_service import ModelRetryConfig
 
@@ -127,7 +127,7 @@ class TitleSlotRepairService:
             """说明 invoke_model 的职责。"""
             chain = chains.get(id(model))
             if chain is None:
-                chain = prompt | model.with_structured_output(SlotRepairResult)
+                chain = build_title_chain(prompt, model, SlotRepairResult)
                 chains[id(model)] = chain
             return SlotRepairResult.model_validate(chain.invoke(prompt_input))
 

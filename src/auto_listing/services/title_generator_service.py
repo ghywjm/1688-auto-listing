@@ -9,7 +9,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field, model_validator
 
-from auto_listing.services.model_fallback_service import invoke_listing_model
+from auto_listing.services.model_fallback_service import build_title_chain, invoke_listing_model
 from auto_listing.services.retry_service import ModelRetryConfig
 
 
@@ -136,7 +136,7 @@ class TitleGeneratorService:
             """说明 invoke_model 的职责。"""
             chain = chains.get(id(model))
             if chain is None:
-                chain = prompt | model.with_structured_output(TitleGenerationResult)
+                chain = build_title_chain(prompt, model, TitleGenerationResult)
                 chains[id(model)] = chain
             return TitleGenerationResult.model_validate(chain.invoke(prompt_input))
 
@@ -580,7 +580,7 @@ class TitleSemanticReviewer:
             """说明 invoke_model 的职责。"""
             chain = chains.get(id(model))
             if chain is None:
-                chain = prompt | model.with_structured_output(SemanticReviewResult)
+                chain = build_title_chain(prompt, model, SemanticReviewResult)
                 chains[id(model)] = chain
             return SemanticReviewResult.model_validate(chain.invoke(prompt_input))
 

@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+import json
+
+import httpx
+import pytest
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_openai import ChatOpenAI
+
 from auto_listing.config.model_config import ModelProviderConfig, get_model_fallback_config
+from auto_listing.services.keyword_planner_service import KeywordPlanningResult
 from auto_listing.services.model_fallback_service import (
     build_provider_model_call,
+    build_title_chain,
     invoke_listing_model,
 )
 from auto_listing.services.retry_service import ModelRetryConfig
@@ -41,9 +50,6 @@ def test_fallback_model_uses_streaming_to_keep_long_requests_alive(monkeypatch) 
 
 def test_provider_headers_reach_responses_model_and_http_request() -> None:
     """主通道客户端标识必须实际进入模型的 HTTP 请求。"""
-    import httpx
-    from langchain_openai import ChatOpenAI
-
     received = []
     headers = {"User-Agent": "codex_cli_rs/test", "originator": "codex_cli_rs"}
 
@@ -81,6 +87,64 @@ def test_provider_headers_reach_responses_model_and_http_request() -> None:
     assert received[0].url.path == "/v1/responses"
     assert received[0].headers["User-Agent"] == headers["User-Agent"]
     assert received[0].headers["originator"] == headers["originator"]
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_astra_title_responses_supplies_schema_and_validates_result(valid) -> None:
+    """星池按 JSON 模式请求，必填字段仍由原规划模型校验。"""
+    payload = {"keyword_groups": {}}
+    if valid:
+        payload["product_anchor"] = "渔夫帽"
+    answer = json.dumps(payload, ensure_ascii=False)
+
+    def handle(request):
+        body = json.loads(request.content)
+        assert request.url.path == "/v1/responses"
+        assert body["text"]["format"]["type"] == "json_object"
+        assert body["input"][0]["content"] == "商品：豹纹渔夫帽"
+        instruction = body["input"][-1]["content"]
+        assert (
+            json.loads(instruction[instruction.index("{") :])
+            == KeywordPlanningResult.model_json_schema()
+        )
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp-test",
+                "object": "response",
+                "created_at": 1,
+                "model": body["model"],
+                "status": "completed",
+                "output": [
+                    {
+                        "id": "msg-test",
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [{"type": "output_text", "text": answer, "annotations": []}],
+                    }
+                ],
+            },
+        )
+
+    prompt = ChatPromptTemplate.from_messages([("human", "商品：{product}")])
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        model = ChatOpenAI(
+            model="gpt-6.3-astra",
+            use_responses_api=True,
+            api_key="test-key",
+            base_url="https://primary.example/v1",
+            http_client=client,
+        )
+        chain = build_title_chain(prompt, model, KeywordPlanningResult, include_raw=True)
+        result = chain.invoke({"product": "豹纹渔夫帽"})
+    assert len(prompt.messages) == 1
+    assert result["raw"].text == answer
+    if valid:
+        assert result["parsed"].product_anchor == "渔夫帽"
+    else:
+        assert result["parsed"] is None
+        assert "product_anchor" in str(result["parsing_error"])
 
 
 def test_listing_uses_fallback_when_primary_key_is_empty(monkeypatch) -> None:

@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Callable
 from functools import partial
 from typing import Any, TypeVar
+
+from langchain_core.messages import HumanMessage
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import Runnable
+from langchain_openai import ChatOpenAI
+from pydantic import BaseModel
 
 from auto_listing.config.model_config import ModelProviderConfig, get_listing_model_provider
 from auto_listing.domain.errors import ExternalConfigurationError
@@ -16,6 +23,28 @@ from auto_listing.services.retry_service import (
 )
 
 TResult = TypeVar("TResult")
+
+
+def build_title_chain(
+    prompt: ChatPromptTemplate,
+    model: ChatOpenAI,
+    schema: type[BaseModel],
+    *,
+    include_raw: bool = False,
+) -> Runnable:
+    """星池 Astra 的 Responses 接口不接受标题节点的嵌套 JSON Schema。"""
+    if getattr(model, "use_responses_api", False) and model.model_name == "gpt-6.3-astra":
+        prompt = prompt + HumanMessage(
+            content=(
+                "请按以下 JSON Schema 只输出一个完整的 JSON 对象，须包含全部必填字段，"
+                "字段名严格一致。遵守原有业务规则和输入事实。"
+                + json.dumps(schema.model_json_schema(), ensure_ascii=False)
+            )
+        )
+        return prompt | model.with_structured_output(
+            schema, method="json_mode", include_raw=include_raw
+        )
+    return prompt | model.with_structured_output(schema, include_raw=include_raw)
 
 
 def model_request_timeout_seconds() -> float:

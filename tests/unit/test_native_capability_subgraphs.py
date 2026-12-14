@@ -272,6 +272,58 @@ async def test_attribute_retry_reuses_sources_but_recomputes_dependent_form(tmp_
     assert deps.peer_collector.poll.call_count == 2
 
 
+@pytest.mark.parametrize("failure_flag", ["success", "collection_success"])
+async def test_title_retry_recollects_failed_image_search_from_legacy_checkpoint(
+    monkeypatch, failure_flag
+):
+    """旧断点将失败的图搜记作采集成功，重试必须重新取图搜结果。"""
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from auto_listing.agent import title_capability_graph as module
+
+    items = [{"title": "豹纹渔夫帽"}]
+    collect = Mock(return_value={"success": True, "items": items})
+    monkeypatch.setattr(module.ImageSearchCollectorHttpAdapter, "collect_raw", collect)
+    app = module.create_title_capability_graph().compile(
+        checkpointer=InMemorySaver(), interrupt_after=["parse_image_search_result"]
+    )
+    config = {"configurable": {"thread_id": "legacy-image-search"}}
+    await app.aupdate_state(
+        config,
+        {
+            "last_retry_count": 0,
+            "completed_nodes": ["collect_image_search"],
+            "failed_node": "parse_image_search_result",
+            "image_search_raw": {failure_flag: False, "failure_reason": "本地图片不存在"},
+            "error": "parse_image_search_result: 解析图搜结果: 本地图片不存在",
+        },
+        as_node="finalize",
+    )
+    await app.ainvoke(
+        {
+            "session_id": "legacy-image-search",
+            "image_urls": ["https://example.test/main.png"],
+            "title_retry_count": 1,
+        },
+        config,
+    )
+    state = (await app.aget_state(config)).values
+    collect.assert_called_once()
+    assert state["competitor_items"] == items
+    assert state["completed_nodes"] == ["collect_image_search", "parse_image_search_result"]
+    assert state["error"] is None
+
+
+def test_image_search_business_failure_is_reported_at_collection(monkeypatch):
+    """HTTP 成功但图搜失败时，采集节点不能提交为成功。"""
+    from auto_listing.agent import title_capability_graph as module
+
+    failure = {"success": True, "collection_success": False, "failure_reason": "本地图片不存在"}
+    monkeypatch.setattr(module.ImageSearchCollectorHttpAdapter, "collect_raw", Mock(return_value=failure))
+    result = module.collect_image_search_node({"image_urls": ["https://example.test/main.png"]})
+    assert result == {"error": "图搜采集: 本地图片不存在"}
+
+
 async def test_production_title_failure_retains_resume_node_through_finalize(tmp_path, monkeypatch):
     """真实标题图结束节点保留失败位置，人工重试跳过所有成功来源步骤。"""
     from auto_listing.agent import title_capability_graph as module

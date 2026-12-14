@@ -9,7 +9,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
-from auto_listing.services.model_fallback_service import invoke_listing_model
+from auto_listing.services.model_fallback_service import build_title_chain, invoke_listing_model
 from auto_listing.services.retry_service import ModelRetryConfig
 
 
@@ -140,7 +140,7 @@ class KeywordPlannerService:
             """说明 invoke_model 的职责。"""
             chain = chains.get(id(model))
             if chain is None:
-                chain = prompt | model.with_structured_output(KeywordPlanningResult)
+                chain = build_title_chain(prompt, model, KeywordPlanningResult)
                 chains[id(model)] = chain
             return KeywordPlanningResult.model_validate(chain.invoke(prompt_input))
 
