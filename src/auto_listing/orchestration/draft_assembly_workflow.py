@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from pathlib import Path
 from typing import Protocol
 
@@ -87,6 +88,7 @@ class OperationsResolver(Protocol):
         style_codes: set[str],
         explicit_profile_id: str | None,
         freight_templates: list[dict[str, object]],
+        quantity_cost: Decimal | None,
     ) -> EffectiveOperationsProfile:
         """解析并匹配唯一运营 profile。"""
         ...
@@ -436,7 +438,10 @@ class DraftAssemblyWorkflow:
             style_codes={sku.style_code for sku in attribute.sku_table},
             explicit_profile_id=requested_profile_id,
             freight_templates=freight_templates,
+            quantity_cost=attribute.quantity_cost,
         )
+        if attribute.pricing_values.by_quantity and profile.pricing is None:
+            raise DraftValidationError(["没有可用的统一成本或手动报价，请核对聚水潭成本"])
         self.artifact_repository.write_json(
             job_id,
             OPERATIONS_PROFILE_PATH,

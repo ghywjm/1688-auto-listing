@@ -251,27 +251,75 @@ def test_output_uses_only_real_skus_and_blocks_bad_cost():
         resolver.assemble_output(form, schema(), real, "测试类目")
 
 
-def test_purchase_price_takes_priority_and_cost_remains_fallback():
-    """有采购价时优先采用采购事实，成本价仅作为回退值。"""
+def test_complete_purchase_prices_are_used_for_the_whole_sku_group():
+    """采购价齐全时整组使用采购价判定报价，与成本价和基本售价无关。"""
     from decimal import Decimal
     from auto_listing.services.attribute_form_resolver import AttributeFormResolver
 
     resolver = AttributeFormResolver()
     real = facts()
     real.skus[0].purchase_price = Decimal("3.5")
-    real.skus[0].cost_price = None
+    real.skus[0].cost_price = Decimal("8")
     real.skus[1].purchase_price = Decimal("3.5")
-    real.skus[1].cost_price = Decimal("8")
+    real.skus[1].cost_price = Decimal("9")
+    real.skus[0].sale_price = None
+    real.skus[1].sale_price = None
     form = resolver.resolve(schema(), 3, "popular", real, [])
     output = resolver.assemble_output(form, schema(), real, "测试类目")
     assert output.pricing_values.mode == "quantity"
     assert [sku.cost_price for sku in output.sku_table] == [Decimal("3.5"), Decimal("3.5")]
 
+    real.skus[1].purchase_price = Decimal("4.5")
+    real.skus[0].sale_price = Decimal("2")
+    real.skus[1].sale_price = Decimal("2")
+    specification = resolver.assemble_output(form, schema(), real, "测试类目")
+    assert specification.pricing_values.mode == "specification"
+    assert [sku.cost_price for sku in specification.sku_table] == [
+        Decimal("3.5"),
+        Decimal("4.5"),
+    ]
+
+
+def test_incomplete_purchase_prices_fall_back_to_cost_as_a_whole_group():
+    """采购价缺一项时整组使用一致成本价，可用数量价而不要求基本售价。"""
+    from decimal import Decimal
+    from auto_listing.services.attribute_form_resolver import AttributeFormResolver
+
+    resolver = AttributeFormResolver()
+    real = facts()
+    real.skus[0].purchase_price = Decimal("6")
     real.skus[1].purchase_price = None
-    real.skus[1].cost_price = Decimal("3.5")
-    fallback = resolver.assemble_output(form, schema(), real, "测试类目")
-    assert fallback.pricing_values.mode == "quantity"
-    assert fallback.sku_table[1].cost_price == Decimal("3.5")
+    real.skus[0].cost_price = Decimal("5.7")
+    real.skus[1].cost_price = Decimal("5.7")
+    real.skus[0].sale_price = None
+    real.skus[1].sale_price = None
+    form = resolver.resolve(schema(), 3, "popular", real, [])
+
+    output = resolver.assemble_output(form, schema(), real, "测试类目")
+
+    assert output.pricing_values.mode == "quantity"
+    assert [sku.cost_price for sku in output.sku_table] == [Decimal("5.7"), Decimal("5.7")]
+    assert all(sku.price is None and sku.publish_price is None for sku in output.sku_table)
+
+
+def test_incomplete_purchase_prices_with_different_costs_use_specification_prices():
+    """采购价不齐且成本价不同，按 SKU 基本售价走规格报价。"""
+    from decimal import Decimal
+    from auto_listing.services.attribute_form_resolver import AttributeFormResolver
+
+    resolver = AttributeFormResolver()
+    real = facts()
+    real.skus[0].purchase_price = Decimal("6")
+    real.skus[1].purchase_price = None
+    real.skus[0].cost_price = Decimal("5.7")
+    real.skus[1].cost_price = Decimal("5.8")
+    form = resolver.resolve(schema(), 3, "popular", real, [])
+
+    output = resolver.assemble_output(form, schema(), real, "测试类目")
+
+    assert output.pricing_values.mode == "specification"
+    assert [sku.cost_price for sku in output.sku_table] == [Decimal("5.7"), Decimal("5.8")]
+    assert [sku.price for sku in output.sku_table] == [Decimal("2"), Decimal("2")]
 
 
 def test_hidden_and_readonly_fields_and_disabled_options_never_filled():

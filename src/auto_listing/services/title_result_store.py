@@ -53,6 +53,7 @@ class TitleResultStore:
             "selected_title": result.selected_title,
             "best_available_title": result.best_available_title,
             "all_candidates": result.all_candidates,
+            "selling_points": result.selling_points,
             "review_candidates": [
                 item.model_dump(mode="json") for item in result.review_candidates
             ],
@@ -114,6 +115,7 @@ class TitleResultStore:
             selected_title=result_data.get("selected_title"),
             best_available_title=result_data.get("best_available_title"),
             all_candidates=result_data.get("all_candidates", []),
+            selling_points=result_data.get("selling_points", []),
             review_candidates=result_data.get("review_candidates", []),
             iterations=result_data["iterations"],
             failure_reason=result_data.get("failure_reason"),

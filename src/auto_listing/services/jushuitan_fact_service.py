@@ -69,6 +69,7 @@ class JushuitanFactService:
         return JushuitanSkuFact(
             sku_id=sku_id,
             sku_code=sku_code,
+            barcode=self._text(raw_item, "sku_codes", "barcode").split(",")[0].strip(),
             properties_value=self._text(raw_item, "properties_value", "propertiesValue"),
             cost_price=self._decimal(raw_item, "cost_price", "costPrice", "cost"),
             purchase_price=self._decimal(raw_item, "purchase_price"),

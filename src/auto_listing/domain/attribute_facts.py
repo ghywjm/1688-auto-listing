@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -19,6 +19,7 @@ class JushuitanSkuFact(AttributeFactModel):
     sku_id: str = Field(min_length=1)
     sku_code: str = Field(min_length=1)
     properties_value: str = ""
+    barcode: str = ""
     cost_price: Decimal | None = Field(default=None, ge=0)
     purchase_price: Decimal | None = Field(default=None, ge=0)
     sale_price: Decimal | None = Field(default=None, ge=0)
@@ -41,6 +42,23 @@ class JushuitanProductFacts(AttributeFactModel):
     category_id: int | None = Field(default=None, gt=0)
     skus: list[JushuitanSkuFact] = Field(min_length=1)
     attributes: dict[str, str] = Field(default_factory=dict)
+
+    @property
+    def pricing_costs(self) -> list[Decimal | None]:
+        """同款 SKU 整组使用采购价，采购价不齐时整组使用成本价。"""
+        if all(sku.purchase_price is not None for sku in self.skus):
+            return [sku.purchase_price for sku in self.skus]
+        return [sku.cost_price for sku in self.skus]
+
+    @property
+    def uniform_cost(self) -> Decimal | None:
+        """返回全部规格一致的成本价。"""
+        costs = {
+            price.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            if price is not None else None
+            for price in self.pricing_costs
+        }
+        return next(iter(costs)) if len(costs) == 1 else None
 
 
 class PeerAttributeCandidate(AttributeFactModel):

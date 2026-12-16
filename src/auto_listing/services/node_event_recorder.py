@@ -21,12 +21,14 @@ class NodeEventRecorder(BaseCallbackHandler):
     run_inline = True
 
     def __init__(self, repository: AgentSessionRepository, session_id: str, run_id: str):
+        """关联事件仓库、会话和本次运行。"""
         self.repository = repository
         self.session_id = session_id
         self.run_id = run_id
         self.active: dict[UUID, dict] = {}
 
     def _append(self, node: dict, status: str, message: str = "") -> None:
+        """记录节点状态和说明。"""
         self.repository.append_event(
             self.session_id,
             "NODE_" + status,
@@ -39,6 +41,7 @@ class NodeEventRecorder(BaseCallbackHandler):
         )
 
     def on_chain_start(self, serialized, inputs, *, run_id, metadata=None, **kwargs):
+        """跟踪新启动的节点。"""
         metadata = metadata or {}
         node = metadata.get("langgraph_node")
         if not node or kwargs.get("name") != node:
@@ -52,6 +55,7 @@ class NodeEventRecorder(BaseCallbackHandler):
         self._append(item, "RUNNING")
 
     def on_chain_end(self, outputs, *, run_id, **kwargs):
+        """记录节点结束状态。"""
         item = self.active.pop(run_id, None)
         if item is None:
             return
@@ -72,6 +76,7 @@ class NodeEventRecorder(BaseCallbackHandler):
         )
 
     def on_chain_error(self, error, *, run_id, **kwargs):
+        """记录节点异常或中断。"""
         item = self.active.pop(run_id, None)
         if item is None:
             return
@@ -88,6 +93,7 @@ class NodeEventRecorder(BaseCallbackHandler):
 
 @contextmanager
 def record_node_events(repository: AgentSessionRepository, session_id: str, run_id: str):
+    """在工作流执行期间记录节点事件。"""
     token = _recorder.set(NodeEventRecorder(repository, session_id, run_id))
     try:
         yield

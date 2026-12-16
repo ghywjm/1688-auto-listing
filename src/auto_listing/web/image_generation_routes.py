@@ -86,7 +86,8 @@ def create_image_generation_router():
     def list_generations(task_id: str, request: Request):
         """列出商品的当前与历史生成版本。"""
         current = request.app.state.image_generation_service
-        invoke(request.app.state.task_repository.load, task_id)
+        if not hasattr(request.state, "shop_task"):
+            invoke(request.app.state.task_repository.load, task_id)
         return (
             []
             if current is None
@@ -101,7 +102,20 @@ def create_image_generation_router():
     @router.get("/tasks/{task_id}/image-generations/{revision}/review")
     def review(task_id: str, revision: int, request: Request):
         """获取原版本的候选和当前审核凭据。"""
-        return invoke(service(request).review, task_id, revision)
+        return invoke(service(request).review, task_id, revision,
+                      scope=getattr(request.state, "image_scope", None))
+
+    @router.get("/tasks/{task_id}/image-generations/{revision}/context")
+    def review_context(task_id: str, revision: int, request: Request):
+        """审核操作只需要商品状态、资料版本与运营替换图。"""
+        current = service(request)
+        scope = getattr(request.state, "image_scope", None)
+        if scope is not None:
+            state = scope["task_state"]
+        else:
+            task = getattr(request.state, "shop_task", None) or invoke(current.tasks.load, task_id)
+            state = task.state.value
+        return {"state": state, **invoke(current.reviews.image_context, task_id)}
 
     @router.post("/tasks/{task_id}/image-generations/{revision}/replacements/{image_key}")
     async def replace_image(
@@ -184,10 +198,14 @@ def create_image_generation_router():
         )
 
     @router.get("/tasks/{task_id}/image-generations/{revision}/images/{image_id}")
-    def image(task_id: str, revision: int, image_id: str, request: Request):
+    def image(task_id: str, revision: int, image_id: str, request: Request, thumbnail: bool = False):
         """代理读取本任务允许的候选图片。"""
-        path, mime = invoke(service(request).preview, task_id, revision, image_id)
-        return FileResponse(path, media_type=mime)
+        path, mime = invoke(service(request).preview, task_id, revision, image_id,
+                            scope=getattr(request.state, "image_scope", None), thumbnail=thumbnail)
+        return FileResponse(path, media_type=mime, headers={
+            "Cache-Control": "private, max-age=300, must-revalidate",
+            "Vary": "Cookie, Authorization, X-API-Key",
+        })
 
     @router.get("/tasks/{task_id}/image-generations/{revision}/originals/{image_id}")
     def original(task_id: str, revision: int, image_id: str, request: Request):

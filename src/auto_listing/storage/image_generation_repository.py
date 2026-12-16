@@ -1,21 +1,24 @@
-"""在 Session SQLite 中保存生图意图、关联与待发送命令。"""
+"""在会话数据库内保存生图意图、关联与待发送命令。"""
 
 import json
 import sqlite3
 from pathlib import Path
-from contextlib import contextmanager
 
 from auto_listing.domain.image_generation import ImageGenerationRecord
+from auto_listing.storage.database import Database, connect_repository, is_postgres
 
 
 class ImageGenerationRepository:
-    """将生图关联和发送意图保存在 Session SQLite。"""
+    """按任务和版本管理生图关联与命令。"""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Database):
         """增量建立生图关联、当前版本及命令表。"""
-        self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with self.connect() as db:
+        self.database = path if is_postgres(path) else Path(path).resolve()
+        self.path = None if is_postgres(self.database) else self.database
+        if is_postgres(self.database):
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self.path) as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS listing_image_generations (
                     task_id TEXT NOT NULL, revision INTEGER NOT NULL, selected INTEGER NOT NULL,
@@ -30,16 +33,9 @@ class ImageGenerationRepository:
                 );
             """)
 
-    @contextmanager
     def connect(self):
         """在事务结束后提交或回滚，并关闭数据库连接。"""
-        db = sqlite3.connect(self.path, timeout=30)
-        db.row_factory = sqlite3.Row
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+        return connect_repository(self.database)
 
     def save(self, value: ImageGenerationRecord):
         """保存同一生成版本的最新关联与导入结果。"""
@@ -49,7 +45,7 @@ class ImageGenerationRepository:
                 (
                     value.task_id,
                     value.generation_revision,
-                    int(value.selected),
+                    value.selected,
                     value.model_dump_json(),
                 ),
             )
@@ -59,10 +55,11 @@ class ImageGenerationRepository:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(
-                "UPDATE listing_image_generations SET selected=0 WHERE task_id=?", (value.task_id,)
+                "UPDATE listing_image_generations SET selected=FALSE WHERE task_id=?",
+                (value.task_id,),
             )
             db.execute(
-                "INSERT INTO listing_image_generations VALUES(?,?,1,?)",
+                "INSERT INTO listing_image_generations VALUES(?,?,TRUE,?)",
                 (value.task_id, value.generation_revision, value.model_dump_json()),
             )
 
@@ -71,11 +68,23 @@ class ImageGenerationRepository:
         with self.connect() as db:
             row = db.execute(
                 "SELECT data,selected FROM listing_image_generations WHERE task_id=? AND "
-                + ("selected=1" if revision is None else "revision=?"),
+                + ("selected" if revision is None else "revision=?"),
                 (task_id,) if revision is None else (task_id, revision),
             ).fetchone()
-        if row is None:
-            return None
+        return self._from_row(row) if row is not None else None
+
+    def image_scope(self, shop_id, task_id, revision):
+        """在同一快照内检查店铺、商品归属与指定生成版本。"""
+        with self.connect() as db:
+            return db.execute(
+                "SELECT is_active, task_state, remote_task_id, run_no FROM listing_image_scope "
+                "WHERE shop_id=? AND task_id=? AND revision=?",
+                (shop_id, task_id, revision),
+            ).fetchone()
+
+    @staticmethod
+    def _from_row(row) -> ImageGenerationRecord:
+        """版本切换只更新选择列，加载时以该列覆盖快照内的旧状态。"""
         value = ImageGenerationRecord.model_validate_json(row["data"])
         value.selected = bool(row["selected"])
         return value
@@ -85,26 +94,33 @@ class ImageGenerationRepository:
         if not task_ids:
             return {}
         placeholders = ",".join("?" for _ in task_ids)
+        status_expression = (
+            "COALESCE(data #>> '{remote,status}', data ->> 'phase')"
+            if is_postgres(self.database)
+            else "COALESCE(json_extract(data, '$.remote.status'), json_extract(data, '$.phase'))"
+        )
         with self.connect() as db:
             rows = db.execute(
-                f"""SELECT task_id, COALESCE(json_extract(data, '$.remote.status'),
-                                            json_extract(data, '$.phase')) AS status
+                f"""SELECT task_id, {status_expression} AS status
                     FROM listing_image_generations
-                    WHERE selected=1 AND task_id IN ({placeholders})""",
+                    WHERE selected AND task_id IN ({placeholders})""",
                 task_ids,
             )
             return {row["task_id"]: row["status"] for row in rows}
 
-    def list(self, task_id=None):
+    def list(self, task_id=None, *, active_shops_only=False):
         """列出持久生成版本，供后台恢复及历史查看。"""
+        query = "SELECT g.data, g.selected FROM listing_image_generations g"
+        if active_shops_only and is_postgres(self.database):
+            query += " JOIN listing_tasks t ON t.task_id=g.task_id JOIN shops s ON s.shop_id=t.shop_id AND s.is_active"
+        if task_id:
+            query += " WHERE g.task_id=?"
         with self.connect() as db:
             rows = db.execute(
-                "SELECT task_id,revision FROM listing_image_generations"
-                + (" WHERE task_id=?" if task_id else "")
-                + " ORDER BY revision",
+                query + " ORDER BY g.revision",
                 (task_id,) if task_id else (),
             ).fetchall()
-        return [self.get(row["task_id"], row["revision"]) for row in rows]
+        return [self._from_row(row) for row in rows]
 
     def accept_command(self, task_id, revision, operation, payload):
         """先保存命令身份与内容，同键异内容拒绝接受。"""
@@ -135,7 +151,8 @@ class ImageGenerationRepository:
             return [
                 dict(row)
                 for row in db.execute(
-                    "SELECT * FROM listing_image_commands WHERE task_id=? AND revision=? ORDER BY rowid",
+                    "SELECT * FROM listing_image_commands WHERE task_id=? AND revision=? ORDER BY "
+                    + ("command_order" if is_postgres(self.database) else "rowid"),
                     (task_id, revision),
                 ).fetchall()
             ]

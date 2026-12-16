@@ -10,6 +10,7 @@ from auto_listing.adapters.sycm_collector_http import SycmCollectorHttpAdapter
 
 
 def query_result(keyword="雷锋帽", **updates):
+    """构造单词查询响应。"""
     return {
         "source": "start",
         "query_keyword": keyword,
@@ -44,6 +45,7 @@ def query_result(keyword="雷锋帽", **updates):
 
 
 def job_result(**updates):
+    """构造采集任务状态响应。"""
     return {
         "success": True,
         "status": "succeeded",
@@ -57,14 +59,17 @@ def job_result(**updates):
 
 
 def adapter_for(handler, **kwargs):
+    """构建使用模拟传输的采集客户端。"""
     client = httpx.Client(transport=httpx.MockTransport(handler))
     return SycmCollectorHttpAdapter("http://sycm", "test-token", client=client, **kwargs), client
 
 
 def test_30d_job_submission_polling_and_all_evidence_are_preserved():
+    """验证近三十天任务的提交、轮询和证据留存。"""
     calls = []
 
     def handler(request):
+        """模拟采集接口响应并核对请求。"""
         calls.append(request)
         assert request.headers["Authorization"] == "Bearer test-token"
         if request.method == "POST":
@@ -120,7 +125,9 @@ def test_30d_job_submission_polling_and_all_evidence_are_preserved():
     ],
 )
 def test_invalid_request_is_rejected_before_submitting(kwargs):
+    """验证无效请求在提交前被拒绝。"""
     def handler(request):
+        """模拟采集接口响应并核对请求。"""
         raise AssertionError("非法参数不应发起远程任务")
 
     adapter, client = adapter_for(handler)
@@ -129,9 +136,11 @@ def test_invalid_request_is_rejected_before_submitting(kwargs):
 
 
 def test_submission_business_failure_does_not_poll_or_resubmit():
+    """验证提交业务失败后不轮询也不重复提交。"""
     calls = []
 
     def handler(request):
+        """模拟采集接口响应并核对请求。"""
         calls.append(request)
         return httpx.Response(200, json={"success": False, "status": "invalid_shop", "job_id": ""})
 
@@ -154,7 +163,9 @@ def test_submission_business_failure_does_not_poll_or_resubmit():
     ],
 )
 def test_poll_cannot_switch_job_shop_or_accept_unknown_status(change):
+    """验证轮询不能切换任务、店铺或接受未知状态。"""
     def handler(request):
+        """模拟采集接口响应并核对请求。"""
         return httpx.Response(
             200,
             json=(
@@ -170,6 +181,7 @@ def test_poll_cannot_switch_job_shop_or_accept_unknown_status(change):
 
 
 def test_partial_job_keeps_failure_action_and_structured_skips():
+    """验证部分成功保留失败操作和跳过原因。"""
     failed = query_result(
         "贝雷帽",
         success=False,
@@ -181,6 +193,7 @@ def test_partial_job_keeps_failure_action_and_structured_skips():
     )
 
     def handler(request):
+        """模拟采集接口响应并核对请求。"""
         return httpx.Response(
             200,
             json=(
@@ -212,11 +225,13 @@ def test_partial_job_keeps_failure_action_and_structured_skips():
 
 
 def test_submission_consumes_wait_budget_and_timeout_keeps_job_id(monkeypatch):
+    """验证提交耗时计入等待预算并在超时保留任务号。"""
     clock = [0.0]
     calls = []
     monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
 
     def handler(request):
+        """模拟采集接口响应并核对请求。"""
         calls.append(request)
         if request.method == "POST":
             assert request.extensions["timeout"]["read"] <= 5
@@ -242,6 +257,7 @@ def test_submission_consumes_wait_budget_and_timeout_keeps_job_id(monkeypatch):
 
 
 def test_non_json_response_is_reported_without_echoing_body():
+    """验证非结构化响应报错时不泄露正文。"""
     adapter, client = adapter_for(lambda r: httpx.Response(200, text="private-cookie-value"))
     with client, pytest.raises(ValueError, match="JSON") as error:
         adapter.query_batch_async("雷锋帽")

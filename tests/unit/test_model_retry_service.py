@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import httpx
 import pytest
-from openai import NotFoundError, PermissionDeniedError
+from openai import InternalServerError, NotFoundError, PermissionDeniedError
 
 from auto_listing.services.retry_service import (
     ModelFallbackExhaustedError,
@@ -168,6 +168,29 @@ def test_model_fallback_switches_immediately_for_timeout_or_quota(error: Excepti
     assert is_model_failover_error(error)
 
 
+@pytest.mark.parametrize("status", [500, 502, 503, 504, 524])
+def test_provider_outage_switches_once_or_retries_without_backup(status: int) -> None:
+    """验证供应商故障时切换一次或按配置重试。"""
+    calls = []
+
+    def unavailable():
+        """构造模型服务不可用的异常。"""
+        calls.append("primary")
+        raise InternalServerError(
+            f"Error code: {status} - Service temporarily unavailable",
+            response=httpx.Response(status, request=httpx.Request("POST", "https://primary.example/v1/responses")),
+            body=None,
+        )
+
+    policy = ModelRetryConfig(max_attempts=3, initial_delay=0)
+    assert invoke_model_with_fallback(unavailable, lambda: "ok", policy) == "ok"
+    assert calls == ["primary"]
+    calls.clear()
+    with pytest.raises(ModelRetryExhaustedError):
+        invoke_model_with_fallback(unavailable, None, policy)
+    assert calls == ["primary"] * 3
+
+
 def test_model_fallback_missing_keeps_original_primary_retry_behavior() -> None:
     """说明 test_model_fallback_missing_keeps_original_primary_retry_behavior 的职责。"""
     primary_calls = 0
@@ -204,13 +227,16 @@ def test_model_fallback_missing_keeps_original_primary_retry_behavior() -> None:
     ],
 )
 def test_missing_primary_model_switches_to_fallback(error: Exception) -> None:
+    """验证缺少主模型时切换备用模型。"""
     calls = []
 
     def primary() -> str:
+        """模拟主模型调用。"""
         calls.append("primary")
         raise error
 
     def fallback() -> str:
+        """模拟备用模型调用。"""
         calls.append("fallback")
         return "fallback-ok"
 
@@ -245,10 +271,12 @@ def test_client_not_allowed_switches_to_fallback_once(body: dict) -> None:
     calls = []
 
     def primary() -> str:
+        """模拟主模型调用。"""
         calls.append("primary")
         raise error
 
     def fallback() -> str:
+        """模拟备用模型调用。"""
         calls.append("fallback")
         return "fallback-ok"
 
@@ -285,10 +313,12 @@ def test_other_forbidden_errors_do_not_switch_models(body: dict | None) -> None:
     calls = []
 
     def primary() -> str:
+        """模拟主模型调用。"""
         calls.append("primary")
         raise error
 
     def fallback() -> str:
+        """模拟备用模型调用。"""
         calls.append("fallback")
         return "fallback"
 
@@ -308,13 +338,16 @@ def test_other_forbidden_errors_do_not_switch_models(body: dict | None) -> None:
     ],
 )
 def test_unrelated_client_errors_do_not_switch_models(message: str) -> None:
+    """验证无关客户端错误不会切换模型。"""
     calls = []
 
     def primary() -> str:
+        """模拟主模型调用。"""
         calls.append("primary")
         raise RuntimeError(message)
 
     def fallback() -> str:
+        """模拟备用模型调用。"""
         calls.append("fallback")
         return "fallback"
 

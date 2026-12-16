@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -134,6 +135,7 @@ def _create_ready_workflow(
     publisher: object,
     *,
     auto_publish: bool = False,
+    form_values: dict | None = None,
 ) -> tuple[PublishWorkflow, SQLiteTaskRepository, DraftStore, ArtifactStore]:
     """创建状态、草稿、Payload 和清单彼此一致的可发布任务。"""
     tasks = SQLiteTaskRepository(tmp_path / ".state/tasks.sqlite3")
@@ -167,7 +169,7 @@ def _create_ready_workflow(
             updated_at=now,
         )
     )
-    payload = PublishPayload(cat_id=1, scene="popular", data_body={})
+    payload = PublishPayload(cat_id=1, scene="popular", data_body={"formValues": form_values} if form_values else {})
     artifacts = ArtifactStore(tmp_path)
     artifacts.write_json(
         "JOB-1",
@@ -186,6 +188,36 @@ def _create_ready_workflow(
         ).model_dump(mode="json"),
     )
     return PublishWorkflow(tasks, drafts, artifacts, publisher), tasks, drafts, artifacts
+
+
+@pytest.mark.parametrize("templates", [[], [{"id": 15, "name": "同名"}], AlibabaApiError("超时")])
+def test_freight_precheck_failure_precedes_publish_intent(tmp_path, templates):
+    """验证运费预检失败时不会写入发布意图。"""
+    publisher = Mock()
+    publisher.get_freight_templates.side_effect = [templates]
+    workflow, tasks, _, artifacts = _create_ready_workflow(
+        tmp_path, publisher, auto_publish=True,
+        form_values={"cbuSendAddress": {"value": "32"}, "freight": {"freightId": 99}},
+    )
+    with pytest.raises(PublishPreconditionError, match="运费模板"):
+        workflow.publish_automatically("JOB-1")
+    publisher.get_freight_templates.assert_called_once_with(1, 32)
+    publisher.publish_product.assert_not_called()
+    assert tasks.load("JOB-1").state is TaskState.READY_FOR_PUBLISH
+    assert not artifacts.exists("JOB-1", "publish_intent.json")
+
+
+def test_freight_precheck_accepts_selected_id_from_current_address(tmp_path):
+    """验证所选模板编号属于当前发货地址。"""
+    publisher = FakePublisher()
+    publisher.get_freight_templates = Mock(return_value=[{"id": "99"}])
+    workflow, _, _, _ = _create_ready_workflow(
+        tmp_path, publisher,
+        form_values={"cbuSendAddress": {"value": 32}, "freight": {"freightId": 99}},
+    )
+    workflow.publish("JOB-1", "PUBLISH-JOB-1")
+    publisher.get_freight_templates.assert_called_once_with(1, 32)
+    assert publisher.calls == 1
 
 
 def test_publish_requires_exact_confirmation_before_calling_remote(tmp_path: Path) -> None:

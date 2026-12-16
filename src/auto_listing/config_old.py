@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic_settings.sources import ENV_FILE_SENTINEL, DotenvType
+
+from auto_listing.storage.database import Database, Postgres
 
 DEFAULT_MAX_REQUEST_BODY_BYTES = 320 * 1024 * 1024
 MAX_REQUEST_BODY_BYTES = 512 * 1024 * 1024
@@ -86,6 +89,10 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("AUTO_LISTING_API_KEY"),
     )
+    database_url: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("AUTO_LISTING_DATABASE_URL"),
+    )
     max_request_body_bytes: int = Field(
         default=DEFAULT_MAX_REQUEST_BODY_BYTES,
         ge=1,
@@ -117,6 +124,12 @@ class Settings(BaseSettings):
             "AUTO_LISTING_ALIBABA_MEMBER_ID",
         ),
     )
+    alibaba_shop_member_ids: dict[str, str] = Field(
+        default_factory=dict,
+        validation_alias=AliasChoices(
+            "ALIBABA_SHOP_MEMBER_IDS", "AUTO_LISTING_ALIBABA_SHOP_MEMBER_IDS"
+        ),
+    )
     image_service_base_url: str = ""
     image_service_api_token: SecretStr | None = None
     image_service_poll_seconds: float = Field(default=10, ge=2, le=300)
@@ -126,7 +139,7 @@ class Settings(BaseSettings):
     feishu_base_token: str = ""
     feishu_table_id: str = ""
     feishu_ready_field: str = Field(default="提交上架", min_length=1)
-    feishu_poll_seconds: float = Field(default=120, ge=5, le=3600)
+    feishu_poll_seconds: float = Field(default=600, ge=5, le=3600)
     feishu_max_active_tasks: int = Field(default=3, ge=1)
     image_search_base_url: str = Field(
         default="http://127.0.0.1:3000",
@@ -182,8 +195,8 @@ class Settings(BaseSettings):
         ),
     )
     peer_attribute_poll_interval_seconds: float = Field(default=2, gt=0)
-    peer_attribute_poll_timeout_seconds: float = Field(default=60, gt=0)
-    listing_model: str = Field(default="gpt-6.3-astra", validation_alias="LISTING_MODEL")
+    peer_attribute_poll_timeout_seconds: float = Field(default=600, gt=0)
+    listing_model: str = Field(default="gpt-6.1-sol", validation_alias="LISTING_MODEL")
     listing_model_base_url: str = Field(default="", validation_alias="LISTING_MODEL_BASE_URL")
     listing_model_api_key: SecretStr | None = Field(
         default=None,
@@ -204,6 +217,15 @@ class Settings(BaseSettings):
     listing_model_fallback_api_key: SecretStr | None = Field(
         default=None,
         validation_alias="LISTING_MODEL_FALLBACK_API_KEY",
+    )
+    listing_model_fallback_model: str = Field(
+        default="", validation_alias="LISTING_MODEL_FALLBACK_MODEL"
+    )
+    listing_model_fallback_protocol: Literal["chat_completions", "responses"] = Field(
+        default="chat_completions", validation_alias="LISTING_MODEL_FALLBACK_PROTOCOL"
+    )
+    listing_model_fallback_headers: dict[str, str] = Field(
+        default_factory=dict, validation_alias="LISTING_MODEL_FALLBACK_HEADERS"
     )
     keyword_parser_temperature: float = Field(
         default=0.3,
@@ -337,6 +359,8 @@ class Settings(BaseSettings):
         candidate = self.output_dir
         if not candidate.is_absolute():
             candidate = project_root / candidate
+        if self.resolved_postgres_database:
+            candidate /= "listing_agent"
         resolved = candidate.resolve()
 
         # 输出目录必须位于独立项目内，防止错误配置覆盖旧测试项目或系统文件。
@@ -351,25 +375,41 @@ class Settings(BaseSettings):
         candidate = self.input_dir
         if not candidate.is_absolute():
             candidate = project_root / candidate
+        if self.resolved_postgres_database:
+            candidate /= "listing_agent"
         resolved = candidate.resolve()
         if not resolved.is_relative_to(project_root):
             raise ValueError("工作流输入目录必须位于当前项目根目录内")
         return resolved
 
     @property
-    def resolved_task_database(self) -> Path:
-        """返回新流水线独立于任务产物目录的 SQLite 路径。"""
-        return self.resolved_output_dir / ".state" / "tasks.sqlite3"
+    def resolved_task_database(self) -> Database:
+        """返回 PostgreSQL 数据源或兼容开发模式的 SQLite 路径。"""
+        return (
+            self.resolved_postgres_database or self.resolved_output_dir / ".state" / "tasks.sqlite3"
+        )
 
     @property
-    def resolved_agent_session_database(self) -> Path:
-        """返回与 Task DB 分离的 Agent Session SQLite 路径。"""
-        return self.resolved_output_dir / ".state" / "agent_sessions.sqlite3"
+    def resolved_agent_session_database(self) -> Database:
+        """返回 PostgreSQL 数据源或兼容开发模式的 Session SQLite 路径。"""
+        return (
+            self.resolved_postgres_database
+            or self.resolved_output_dir / ".state" / "agent_sessions.sqlite3"
+        )
 
     @property
-    def resolved_checkpoint_database(self) -> Path:
-        """返回与业务数据库分离的 LangGraph checkpoint 路径。"""
-        return self.resolved_output_dir / ".state" / "langgraph_checkpoints.sqlite3"
+    def resolved_checkpoint_database(self) -> Database:
+        """返回 PostgreSQL 数据源或兼容开发模式的 checkpoint SQLite 路径。"""
+        return (
+            self.resolved_postgres_database
+            or self.resolved_output_dir / ".state" / "langgraph_checkpoints.sqlite3"
+        )
+
+    @cached_property
+    def resolved_postgres_database(self) -> Postgres | None:
+        """返回统一的 listing_agent PostgreSQL 连接配置。"""
+        dsn = self.database_url.get_secret_value().strip() if self.database_url else ""
+        return Postgres(dsn) if dsn else None
 
     @property
     def resolved_session_asset_dir(self) -> Path:

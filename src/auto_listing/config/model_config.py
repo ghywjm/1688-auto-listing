@@ -25,7 +25,7 @@ class ModelProviderConfig:
 @lru_cache(maxsize=1)
 def get_model_config() -> dict[str, dict[str, str | float]]:
     """为标题和属性使用同一个模型名称，并读取各节点的温度。"""
-    listing_model = os.getenv("LISTING_MODEL", "gpt-6.3-astra")
+    listing_model = os.getenv("LISTING_MODEL", "gpt-6.1-sol")
     return {
         "keyword_parser": {
             "model": listing_model,
@@ -94,10 +94,9 @@ def get_listing_model_provider(*, fallback: bool = False) -> ModelProviderConfig
     return ModelProviderConfig(
         base_url=os.getenv(f"{prefix}_BASE_URL", "").strip().rstrip("/"),
         api_key=os.getenv(f"{prefix}_API_KEY", "").strip(),
-        use_responses_api=not fallback and os.getenv("LISTING_MODEL_PROTOCOL") == "responses",
-        default_headers=json.loads(os.getenv("LISTING_MODEL_HEADERS", "{}"))
-        if not fallback
-        else {},
+        model=os.getenv(f"{prefix}_MODEL", "").strip() if fallback else "",
+        use_responses_api=os.getenv(f"{prefix}_PROTOCOL", "chat_completions") == "responses",
+        default_headers=json.loads(os.getenv(f"{prefix}_HEADERS", "{}")),
     )
 
 

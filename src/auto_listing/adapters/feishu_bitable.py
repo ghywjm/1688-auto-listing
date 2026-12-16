@@ -1,13 +1,16 @@
 """用飞书应用身份读取多维表格、下载附件并回写接收标记。"""
 
+import json
 from collections.abc import AsyncIterator
 from time import monotonic
 from typing import Any
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
-from auto_listing.application.feishu import FeishuAPIError, FeishuRecord
+from auto_listing.application.feishu import (
+    SHOP_DETAIL_FIELD, FeishuAPIError, FeishuAttachment, FeishuRecord,
+)
 
 FEISHU_API_ORIGIN = "https://open.feishu.cn"
 RECORD_PAGE_SIZE = 100
@@ -79,6 +82,37 @@ class FeishuBitableClient:
             if not records:
                 raise FeishuAPIError("飞书记录分页未返回下一批数据")
 
+    async def detail_images(self) -> list[FeishuAttachment]:
+        """只取全店非空配置，包含已接收行。两行就足以判断重复配置。"""
+        operation = f"读取飞书「{SHOP_DETAIL_FIELD}」"
+        response = await self._request(
+            operation,
+            "GET",
+            f"/open-apis/base/v3/bases/{self.base_token}/tables/{self.table_id}/records",
+            headers=await self._authorization(),
+            params={
+                "field_id": SHOP_DETAIL_FIELD,
+                "filter": json.dumps({"logic": "and", "conditions": [[SHOP_DETAIL_FIELD, "non_empty"]]}),
+                "limit": 2,
+                "offset": 0,
+            },
+        )
+        data = self._json_result(operation, response)["data"]
+        if data["field_type_list"] != ["attachment"]:
+            raise FeishuAPIError(f"「{SHOP_DETAIL_FIELD}」必须是附件列")
+        rows = data["data"]
+        if not rows:
+            return []
+        if len(rows) > 1:
+            raise FeishuAPIError(f"「{SHOP_DETAIL_FIELD}」全店只应填写一行")
+        cell = rows[0][0]
+        if not isinstance(cell, list) or len(cell) != 2:
+            raise FeishuAPIError(f"「{SHOP_DETAIL_FIELD}」请在同一格按顺序放两张图片")
+        try:
+            return [FeishuAttachment.model_validate(item) for item in cell]
+        except ValidationError:
+            raise FeishuAPIError(f"「{SHOP_DETAIL_FIELD}」附件信息不完整") from None
+
     async def mark_received(self, record_id: str, received_field: str) -> None:
         """只更新目标行的接收复选框，并识别飞书忽略字段的响应。"""
         operation = "勾选飞书接收记录"
@@ -101,7 +135,29 @@ class FeishuBitableClient:
             "GET",
             f"/open-apis/drive/v1/medias/{file_token}/download",
             headers=await self._authorization(),
+            allow_forbidden=True,
         )
+        if response.status_code == 403:
+            # 部分表只允许同一应用通过飞书签发的临时链接下载附件。
+            links = await self._request(
+                operation,
+                "GET",
+                "/open-apis/drive/v1/medias/batch_get_tmp_download_url",
+                headers=await self._authorization(),
+                params={"file_tokens": file_token},
+            )
+            data = self._json_result(operation, links).get("data") or {}
+            url = next(
+                (
+                    item.get("tmp_download_url")
+                    for item in data.get("tmp_download_urls", [])
+                    if item.get("file_token") == file_token
+                ),
+                None,
+            )
+            if not url or not url.startswith("https://"):
+                raise FeishuAPIError("飞书未返回该附件的临时下载链接")
+            response = await self._request(operation, "GET", url)
         if "application/json" in response.headers.get("content-type", ""):
             self._json_result(operation, response)
             raise FeishuAPIError("飞书附件接口未返回文件")
@@ -130,7 +186,13 @@ class FeishuBitableClient:
         return {"Authorization": f"Bearer {self._token}"}
 
     async def _request(
-        self, operation: str, method: str, path: str, **kwargs: Any
+        self,
+        operation: str,
+        method: str,
+        path: str,
+        *,
+        allow_forbidden: bool = False,
+        **kwargs: Any,
     ) -> httpx.Response:
         """发送飞书请求并生成不含请求细节的 HTTP 错误。"""
         try:
@@ -139,7 +201,9 @@ class FeishuBitableClient:
             raise FeishuAPIError(f"{operation}失败（{type(exc).__name__}）") from None
         if response.status_code == 401:
             self._token = ""
-        if response.is_error:
+        if response.is_error and not (allow_forbidden and response.status_code == 403):
+            if "application/json" in response.headers.get("content-type", ""):
+                self._json_result(operation, response)
             raise FeishuAPIError(f"{operation}失败（HTTP {response.status_code}）")
         return response
 

@@ -2,11 +2,15 @@
 
 import asyncio
 from hashlib import sha256
+from io import BytesIO
 import json
 import logging
 from threading import RLock
+from time import monotonic
+from uuid import uuid4
 
 import httpx
+from PIL import Image
 
 from auto_listing.domain.image_generation import ImageAPIError, ImageGenerationRecord, RemoteImage
 from auto_listing.domain.task import TaskState
@@ -23,14 +27,18 @@ PROTECTED = {
 class ImageGenerationService:
     """协调独立生图服务与上架商品资料，不执行生图模型。"""
 
-    def __init__(self, repository, client, sessions, assets, tasks, reviews, *, poll_seconds=10):
+    def __init__(
+        self, repository, client, sessions, assets, tasks, reviews, *, poll_seconds=10, shops=None
+    ):
         """连接持久存储、专用客户端及商品资料服务。"""
         self.repository, self.client = repository, client
         self.sessions, self.assets, self.tasks, self.reviews = sessions, assets, tasks, reviews
         self.artifacts = reviews.artifacts
         self.reviews.image_generation_repository = repository
         self.poll_seconds = poll_seconds
+        self.shops = shops
         self._locks = {}
+        self._candidates = {}
         self._stopping = asyncio.Event()
 
     def lock(self, task_id):
@@ -40,7 +48,8 @@ class ImageGenerationService:
     def create(self, task_id, revision, inputs):
         """先冻结完整素材和请求身份，网络操作交给后台。"""
         with self.lock(task_id):
-            if self.tasks.load(task_id).state in PROTECTED:
+            task = self.tasks.load(task_id)
+            if task.state in PROTECTED:
                 raise ValueError("当前商品状态不能创建生图任务")
             old = self.repository.get(task_id, revision)
             if old:
@@ -59,7 +68,7 @@ class ImageGenerationService:
                 )
             ):
                 raise ValueError("请先停止旧生图任务并等待确认，再创建新版本")
-            session = self.sessions.find_session_by_task_id(task_id)
+            session = self.sessions.find_session_by_task_id(task_id, shop_id=task.shop_id)
             if session is None:
                 raise ValueError("商品尚未关联 Session")
             materials = {}
@@ -85,11 +94,15 @@ class ImageGenerationService:
                     "filename": asset.original_name,
                     "sha256": asset.sha256,
                 }
-            request_id = "listing-" + sha256(f"{task_id}:{revision}".encode()).hexdigest()
+            # 远端同时按商品号和版本查重。重新领取分配新商品号，同一次领取沿用。
+            client_task_id = current.client_task_id if current else f"listing-{uuid4().hex}"
+            identity = f"{client_task_id}:{revision}"
+            request_id = "listing-" + sha256(identity.encode()).hexdigest()
             value = ImageGenerationRecord(
                 task_id=task_id,
                 session_id=session.session_id,
                 generation_revision=revision,
+                client_task_id=client_task_id,
                 client_request_id=request_id,
                 input=inputs,
                 materials=materials,
@@ -142,7 +155,7 @@ class ImageGenerationService:
         """核对任务归属后保存远端事实。"""
         if (
             (remote.client_task_id, remote.client_request_id, remote.generation_revision)
-            != (value.task_id, value.client_request_id, value.generation_revision)
+            != (value.client_task_id, value.client_request_id, value.generation_revision)
             or value.remote
             and remote.task_id != value.remote.task_id
         ):
@@ -171,7 +184,7 @@ class ImageGenerationService:
             info = self.client.upload(
                 content,
                 upload_key=f"{value.client_request_id}:{asset_id}",
-                task_id=value.task_id,
+                task_id=value.client_task_id,
                 revision=value.generation_revision,
                 kind=material["kind"],
                 filename=material["filename"],
@@ -185,7 +198,7 @@ class ImageGenerationService:
         value.request = {
             "protocol_version": "2.0",
             "client_request_id": value.client_request_id,
-            "client_task_id": value.task_id,
+            "client_task_id": value.client_task_id,
             "generation_revision": value.generation_revision,
             "input": {
                 "product_name": inputs.product_name,
@@ -266,14 +279,30 @@ class ImageGenerationService:
             )
             return self.view(value)
 
-    def review(self, task_id, revision):
-        """读取原任务审核内容并核对版本关联。"""
+    def _image_scope(self, task_id, revision):
+        """本地调用和 SQLite 读取同一生成版本的关联。"""
         value = self.repository.get(task_id, revision)
         if value is None or value.remote is None:
             raise ValueError("生图任务尚未创建成功")
-        result = self.client.review(value.remote.task_id)
-        if (result["task_id"], result["generation_revision"]) != (value.remote.task_id, revision):
+        return {"remote_task_id": value.remote.task_id, "run_no": str(value.remote.run_no)}
+
+    def review(self, task_id, revision, *, scope=None):
+        """每次读取审核轮次都替换候选索引，不缓存审核凭据。"""
+        scope = scope or self._image_scope(task_id, revision)
+        remote_id = scope["remote_task_id"]
+        if not remote_id:
+            raise ValueError("生图任务尚未创建成功")
+        result = self.client.review(remote_id)
+        if (result["task_id"], result["generation_revision"]) != (remote_id, revision):
             raise ValueError("审核任务关联不一致")
+        images = {
+            attempt["image"]["image_id"]: RemoteImage.model_validate(attempt["image"])
+            for slot in result["images"] for attempt in slot.get("history", []) if attempt["image"]
+        }
+        now = monotonic()
+        with self.lock("_candidate_index"):
+            self._candidates = {k: v for k, v in self._candidates.items() if v[0] > now}
+            self._candidates[task_id, revision, remote_id, scope["run_no"]] = (now + 300, images)
         return result
 
     def replace_image(self, task_id, revision, image_key, expected_revision, content):
@@ -296,28 +325,35 @@ class ImageGenerationService:
                 self.adopt(task_id, revision, expected_revision=review.revision)
             return self.reviews.get(task_id)
 
-    def preview(self, task_id, revision, image_id):
-        """只下载本任务审核列表或交付中的公开候选。"""
-        value = self.repository.get(task_id, revision)
-        if value is None or value.remote is None:
-            raise KeyError("生图任务不存在")
-        review = self.review(task_id, revision)
-        info = next(
-            (
-                RemoteImage.model_validate(attempt["image"])
-                for slot in review["images"]
-                for attempt in slot["history"]
-                if attempt["image"] and attempt["image"]["image_id"] == image_id
-            ),
-            None,
-        )
+    def preview(self, task_id, revision, image_id, *, scope=None, thumbnail=False):
+        """按当前任务和轮次核对候选，原图与缩略图共用一次核验下载。"""
+        scope = scope or self._image_scope(task_id, revision)
+        remote_id = scope["remote_task_id"]
+        key = task_id, revision, remote_id, scope["run_no"]
+        expires, images = self._candidates.get(key, (0, {}))
+        if expires <= monotonic():
+            self.review(task_id, revision, scope=scope)
+            _, images = self._candidates[key]
+        info = images.get(image_id)
         if info is None:
             raise KeyError("图片不属于此任务的交付候选")
         relative = f"image-api/g{revision}/previews/{info.sha256}"
-        if not self.artifacts.exists(task_id, relative):
-            content = self.client.download(value.remote.task_id, info)
-            self.artifacts.write_bytes(task_id, relative, content)
-        return self.artifacts._resolve_path(task_id, relative), info.mime
+        original = self.artifacts._resolve_path(task_id, relative)
+        with self.lock((task_id, revision, info.sha256)):
+            if not original.is_file():
+                content = self.client.download(remote_id, info)
+                self.artifacts.write_bytes(task_id, relative, content)
+            if not thumbnail:
+                return original, info.mime
+            relative += ".240.webp"
+            small = self.artifacts._resolve_path(task_id, relative)
+            if not small.is_file():
+                buffer = BytesIO()
+                with Image.open(original) as image:
+                    image.thumbnail((240, 240), Image.Resampling.LANCZOS)
+                    image.save(buffer, format="WEBP", quality=80)
+                self.artifacts.write_bytes(task_id, relative, buffer.getvalue())
+            return small, "image/webp"
 
     def tick(self, task_id, revision):
         """推进一个原有生成意图、命令或成品导入。"""
@@ -327,6 +363,9 @@ class ImageGenerationService:
                 return
             task = self.tasks.load(task_id)
             if task.state in PROTECTED and task.state is not TaskState.WORKFLOW_STOPPED:
+                return
+            if self.shops is not None and not self.shops.get_shop(task.shop_id).is_active:
+                # 暂停整个同步周期，重新启用后继续原任务和待发送命令。
                 return
             if task.state is TaskState.WORKFLOW_STOPPED and not value.stop_requested:
                 self.stop_all(task_id)
@@ -443,7 +482,10 @@ class ImageGenerationService:
         for image in value.delivery.images:
             if image.image_id in value.imported_files:
                 continue
-            content = self.client.download(value.remote.task_id, image)
+            preview = self.artifacts._resolve_path(
+                value.task_id, f"image-api/g{value.generation_revision}/previews/{image.sha256}"
+            )
+            content = self.client.download(value.remote.task_id, image, cached_path=preview)
             suffix = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}[image.mime]
             relative = f"image-api/g{value.generation_revision}/originals/{image.sha256}.{suffix}"
             original = self.artifacts.write_bytes(value.task_id, relative, content)
@@ -497,20 +539,19 @@ class ImageGenerationService:
     def poll_once(self):
         """逐个同步持久任务，单任务故障不阻断其他商品。"""
         for value in self.repository.list():
-            pending = any(
-                c["status"] == "pending"
-                for c in self.repository.commands(value.task_id, value.generation_revision)
-            )
-            if not pending and (
-                value.phase in {"stopped", "create_failed"}
-                or value.remote
-                and value.remote.status in {"stopped", "failed", "blocked"}
-                or value.remote
-                and value.remote.status == "done"
-                and value.import_status in {"adopted", "manual_required"}
-            ):
-                continue
             try:
+                if (
+                    value.phase in {"stopped", "create_failed"}
+                    or value.remote
+                    and value.remote.status in {"stopped", "failed", "blocked"}
+                    or value.remote
+                    and value.remote.status == "done"
+                    and value.import_status in {"adopted", "manual_required"}
+                ) and not any(
+                    c["status"] == "pending"
+                    for c in self.repository.commands(value.task_id, value.generation_revision)
+                ):
+                    continue
                 self.tick(value.task_id, value.generation_revision)
             except Exception:
                 # 单个任务存储故障记录日志，不中断其他商品的后台查询。
@@ -522,7 +563,10 @@ class ImageGenerationService:
         """独立于页面和 Agent Run 持续查询未结束图片任务。"""
         self._stopping.clear()
         while not self._stopping.is_set():
-            await asyncio.to_thread(self.poll_once)
+            try:
+                await asyncio.to_thread(self.poll_once)
+            except Exception:
+                logger.exception("生图任务列表读取失败，%.1f 秒后重新检查", self.poll_seconds)
             try:
                 await asyncio.wait_for(self._stopping.wait(), timeout=self.poll_seconds)
             except TimeoutError:

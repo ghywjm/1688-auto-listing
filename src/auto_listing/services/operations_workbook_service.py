@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from openpyxl import load_workbook
-from pydantic import ValidationError
+from pydantic import AfterValidator, Field, TypeAdapter, ValidationError
 
 from auto_listing.domain.errors import WorkflowInputError
 from auto_listing.domain.operations import (
@@ -19,16 +20,101 @@ from auto_listing.domain.operations import (
     QuantityPricingRule,
 )
 
-LOGISTICS_COLUMNS = ("款式编码", "运费模板名称")
+LOGISTICS_COLUMNS = ("款式编码", "运费模板名称", "运费模板ID")
 PRICING_COLUMNS = ("款式编码", "起订量", "单价")
+SETTINGS_COLUMNS = ("默认起订量",) + tuple(
+    f"{minimum}件起订第{tier}档利润率(%)" for minimum in (1, 2) for tier in (1, 2, 3)
+)
 SHEET_COLUMNS = {
     "logistics_profiles": LOGISTICS_COLUMNS,
     "pricing_rules": PRICING_COLUMNS,
 }
+AUTO_TIERS = {
+    1: ((1, Decimal("0.25")), (500, Decimal("0.125")), (2000, Decimal("0.10"))),
+    2: ((2, Decimal("0.225")), (500, Decimal("0.125")), (5000, Decimal("0.10"))),
+}
+
+
+Margin = Annotated[float, Field(ge=0, lt=97.5, strict=True)]
+
+
+def _descending(values: tuple[float, float, float]) -> tuple[float, float, float]:
+    """校验三档利润率不随起订量增加而上升。"""
+    if not values[0] >= values[1] >= values[2]:
+        raise ValueError("起订量增加时利润率不能上升")
+    return values
+
+
+ProfitMargins = dict[Literal["1", "2"], Annotated[
+    tuple[Margin, Margin, Margin], AfterValidator(_descending)
+]]
+
+
+def calculate_quantity_ranges(
+    cost: Decimal, minimum_order: int, profit_margins: ProfitMargins | None = None
+) -> list[QuantityPriceRange]:
+    """按销售额利润率反推单价，运费由模板独立处理，最终四舍五入到分。"""
+    ranges = []
+    custom = (profit_margins or {}).get(str(minimum_order))
+    for index, (amount, default) in enumerate(AUTO_TIERS[minimum_order]):
+        margin = Decimal(str(custom[index])) / 100 if custom else default
+        price = (cost / (1 - Decimal("0.025") - margin)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        if price <= 0:
+            raise WorkflowInputError("成本过低，自动报价不足一分钱，请核对成本或手动报价")
+        ranges.append(QuantityPriceRange(begin_amount=amount, unit_price=price))
+    return ranges
+
+
+def operations_workbook_for_shop(default_path: Path, shop_id: str) -> Path:
+    """巨妙沿用原运营表，其他店铺使用以固定店铺编号命名的独立目录。"""
+    if shop_id == "jumiao":
+        return default_path
+    return default_path.parent / "shops" / shop_id / default_path.name
+
+
+def match_freight_template(
+    templates: list[dict[str, object]], *, style_code: str, name: str, template_id: object
+) -> LogisticsProfile:
+    """只在调用方提供的本店候选中匹配。旧表没有 ID 时要求名称唯一。"""
+    if template_id not in (None, ""):
+        matches = [t for t in templates if str(t["id"]) == str(template_id)]
+        if not matches:
+            raise WorkflowInputError(
+                f'款式“{style_code}”的运费模板“{name}”（ID {template_id}）在本店不可用，请重新选择'
+            )
+    else:
+        if not name:
+            raise WorkflowInputError(f"款式“{style_code}”的运费模板名称不能为空")
+        matches = [t for t in templates if str(t.get("name", "")).strip() == name]
+        if not matches:
+            raise WorkflowInputError(f'款式“{style_code}”的运费模板"{name}"未在账号中找到')
+        if len(matches) > 1:
+            raise WorkflowInputError(f'款式“{style_code}”的运费模板“{name}”有重名，请指定模板 ID')
+    selected = matches[0]
+    try:
+        return LogisticsProfile(
+            style_code=style_code,
+            freight_template_name=str(selected.get("name") or "").strip(),
+            freight_template_id=int(str(selected["id"])),
+        )
+    except ValueError as exc:
+        raise WorkflowInputError(f"款式“{style_code}”的运费模板信息不合法") from exc
+
+
+def check_price_steps(steps: list[tuple[int, Decimal]]) -> None:
+    """同款报价按起订量升序检查，保存和任务组装共用规则。"""
+    ordered = sorted(steps)
+    for (amount, price), (next_amount, next_price) in zip(ordered, ordered[1:], strict=False):
+        if amount == next_amount:
+            raise WorkflowInputError("数量报价 起订量 不能重复")
+        if next_price > price:
+            raise WorkflowInputError("数量增加时单价不能上升")
 
 
 class OperationsProfileResolver:
-    """从两表工作簿中解析并选择唯一有效 profile。"""
+    """按店铺工作簿匹配物流、手动报价和默认自动报价方案。"""
 
     def resolve_logistics(
         self,
@@ -38,7 +124,7 @@ class OperationsProfileResolver:
         freight_templates: list[dict[str, object]],
     ) -> LogisticsProfile:
         """独立读取真实款式的物流映射，保留已人工设置的报价。"""
-        rows = self._read_rows(workbook_path.resolve())
+        rows = self.read_rows(workbook_path.resolve())
         return self._select_logistics(
             rows["logistics_profiles"],
             style_code=style_code.strip(),
@@ -51,11 +137,17 @@ class OperationsProfileResolver:
         *,
         category_id: int,
         style_code: str,
+        quantity_cost: Decimal | None = None,
     ) -> QuantityPricingRule | None:
         """独立读取真实款式的数量阶梯，供资料回收使用。"""
-        rows = self._read_rows(workbook_path.resolve())
+        # 未保存过运营配置时与运营页的空配置一致，物流仍需单独匹配。
+        rows = (
+            self.read_rows(workbook_path.resolve())
+            if workbook_path.is_file()
+            else {"pricing_rules": [], "minimum_order": 1}
+        )
         return self._select_pricing(
-            rows["pricing_rules"], style_code=style_code.strip(), category_id=category_id
+            rows, style_code=style_code.strip(), category_id=category_id, quantity_cost=quantity_cost
         )
 
     def resolve(
@@ -66,6 +158,7 @@ class OperationsProfileResolver:
         style_codes: set[str],
         explicit_profile_id: str | None = None,
         freight_templates: list[dict[str, object]],
+        quantity_cost: Decimal | None = None,
     ) -> EffectiveOperationsProfile:
         """按款式编码匹配物流和数量报价配置。"""
         path = workbook_path.resolve()
@@ -75,16 +168,17 @@ class OperationsProfileResolver:
         if len(cleaned) != 1:
             raise WorkflowInputError("SKU 存在多个或缺少 style_code，无法自动匹配运营配置")
         style_code = next(iter(cleaned))
-        rows = self._read_rows(path)
+        rows = self.read_rows(path)
         logistics = self._select_logistics(
             rows["logistics_profiles"],
             style_code=style_code,
             freight_templates=freight_templates,
         )
         pricing = self._select_pricing(
-            rows["pricing_rules"],
+            rows,
             style_code=style_code,
             category_id=category_id,
+            quantity_cost=quantity_cost,
         )
         return EffectiveOperationsProfile(
             pricing=pricing,
@@ -92,18 +186,35 @@ class OperationsProfileResolver:
             source_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
         )
 
-    def _read_rows(self, path: Path) -> dict[str, list[dict[str, Any]]]:
-        """读取两张固定工作表并拒绝未知表、列不符或公式。"""
+    @staticmethod
+    def read_rows(source: Path | BytesIO) -> dict[str, Any]:
+        """统一校验已保存和上传中的工作簿，拒绝未知表、列不符或公式。"""
         try:
-            workbook = load_workbook(path, read_only=True, data_only=False)
+            workbook = load_workbook(source, read_only=True, data_only=False)
         except Exception as exc:
             raise WorkflowInputError("运营工作簿不是可读取的 xlsx 文件") from exc
         try:
-            if set(workbook.sheetnames) != set(SHEET_COLUMNS):
+            if set(workbook.sheetnames) - {"pricing_settings"} != set(SHEET_COLUMNS):
                 raise WorkflowInputError(
-                    "运营工作簿必须且只能包含 pricing_rules、logistics_profiles"
+                    "运营工作簿必须包含 pricing_rules、logistics_profiles，可选 pricing_settings"
                 )
-            result: dict[str, list[dict[str, Any]]] = {}
+            result: dict[str, Any] = {"minimum_order": 1}
+            if "pricing_settings" in workbook.sheetnames:
+                settings = list(workbook["pricing_settings"].values)
+                if (len(settings) != 2 or settings[0] not in (SETTINGS_COLUMNS[:1], SETTINGS_COLUMNS)
+                        or type(settings[1][0]) is not int or settings[1][0] not in AUTO_TIERS):
+                    raise WorkflowInputError("pricing_settings 只允许一行默认起订量，填写数字 1 或 2")
+                result["minimum_order"] = settings[1][0]
+                margins = {}
+                for minimum, start in (("1", 1), ("2", 4)):
+                    values = settings[1][start:start + 3]
+                    if any(value is not None for value in values):
+                        margins[minimum] = values
+                if margins:
+                    try:
+                        result["profit_margins"] = TypeAdapter(ProfitMargins).validate_python(margins)
+                    except ValidationError as exc:
+                        raise WorkflowInputError("每组利润率须填完整，范围为 0 到 97.5%（不含），且不能递增") from exc
             for sheet_name, expected_columns in SHEET_COLUMNS.items():
                 worksheet = workbook[sheet_name]
                 iterator = worksheet.iter_rows(values_only=True)
@@ -111,7 +222,9 @@ class OperationsProfileResolver:
                     header = tuple(next(iterator))
                 except StopIteration as exc:
                     raise WorkflowInputError(f"运营工作表 {sheet_name} 缺少表头") from exc
-                if header != expected_columns:
+                if sheet_name == "logistics_profiles" and header == LOGISTICS_COLUMNS[:2]:
+                    expected_columns = header
+                elif header != expected_columns:
                     raise WorkflowInputError(f"运营工作表 {sheet_name} 列名或顺序不符合契约")
                 records: list[dict[str, Any]] = []
                 for row_number, values in enumerate(iterator, start=2):
@@ -144,67 +257,47 @@ class OperationsProfileResolver:
             raise WorkflowInputError(f"运营物流配置无款式“{style_code}”的匹配行")
         if len(matches) > 1:
             raise WorkflowInputError(f"运营物流配置存在多个款式“{style_code}”的匹配行")
-        template_name = self._text(matches[0], "运费模板名称")
-        if not template_name:
-            raise WorkflowInputError("运营物流配置的运费模板名称不能为空")
-        template_id = next(
-            (
-                int(str(t["id"]))
-                for t in freight_templates
-                if str(t.get("name", "")).strip() == template_name
-            ),
-            None,
+        return match_freight_template(
+            freight_templates,
+            style_code=style_code,
+            name=self._text(matches[0], "运费模板名称"),
+            template_id=matches[0].get("运费模板ID"),
         )
-        if template_id is None:
-            available = [str(t.get("name", "")) for t in freight_templates]
-            raise WorkflowInputError(
-                f'运费模板"{template_name}"未在账号中找到，'
-                f"可用模板：{', '.join(available) or '（无）'}"
-            )
-        try:
-            return LogisticsProfile(
-                style_code=style_code,
-                freight_template_name=template_name,
-                freight_template_id=template_id,
-            )
-        except ValidationError as exc:
-            raise WorkflowInputError(f"运营物流配置不合法：{exc}") from exc
 
     def _select_pricing(
         self,
-        rows: list[dict[str, Any]],
+        config: dict[str, Any],
         *,
         style_code: str,
         category_id: int,
+        quantity_cost: Decimal | None,
     ) -> QuantityPricingRule | None:
-        """按款式编码匹配数量报价阶梯，无匹配行时返回 None。"""
-        candidates = [row for row in rows if self._text(row, "款式编码") == style_code]
-        if not candidates:
+        """手动报价按款式整组优先，其余同成本商品享用本店默认三档价。"""
+        candidates = [
+            row for row in config["pricing_rules"] if self._text(row, "款式编码") == style_code
+        ]
+        if not candidates and quantity_cost is None:
             return None
         try:
-            ranges = sorted(
-                (
-                    QuantityPriceRange(
-                        begin_amount=int(row["起订量"]),
-                        unit_price=Decimal(str(row["单价"])),
-                    )
-                    for row in candidates
-                ),
-                key=lambda r: r.begin_amount,
-            )
+            if candidates:
+                ranges = sorted(
+                    (QuantityPriceRange(begin_amount=row["起订量"], unit_price=row["单价"])
+                     for row in candidates),
+                    key=lambda r: r.begin_amount,
+                )
+                rule_id = "AUTO-" + hashlib.sha256(style_code.encode()).hexdigest()[:8].upper()
+            else:
+                assert quantity_cost is not None
+                ranges = calculate_quantity_ranges(
+                    quantity_cost, config["minimum_order"], config.get("profit_margins")
+                )
+                rule_id = f"AUTO-COST-{config['minimum_order']}"
         except (ValidationError, TypeError, InvalidOperation, ValueError) as exc:
             raise WorkflowInputError(f"数量报价区间不合法：{exc}") from exc
-        begin_amounts = [r.begin_amount for r in ranges]
-        if len(set(begin_amounts)) != len(begin_amounts):
-            raise WorkflowInputError("数量报价 起订量 不能重复")
-        if any(
-            cur.unit_price > prev.unit_price for prev, cur in zip(ranges, ranges[1:], strict=False)
-        ):
-            raise WorkflowInputError("数量增加时单价不能上升")
+        check_price_steps([(r.begin_amount, r.unit_price) for r in ranges])
         canonical = json.dumps(
             [(r.begin_amount, str(r.unit_price)) for r in ranges], sort_keys=True
         )
-        rule_id = "AUTO-" + hashlib.sha256(style_code.encode()).hexdigest()[:8].upper()
         rule_version = hashlib.sha256(canonical.encode()).hexdigest()[:8]
         try:
             return QuantityPricingRule(

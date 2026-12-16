@@ -33,7 +33,7 @@ class QuantityPricingRule(StrictOperationsModel):
 
 
 class LogisticsProfile(StrictOperationsModel):
-    """表示运费模板选择，freight_template_id 由解析器通过 API 匹配名称得到。"""
+    """表示已在当前店铺确认的运费模板，名称用于展示，ID 用于发布。"""
 
     style_code: str = Field(min_length=1)
     freight_template_name: str = Field(min_length=1)

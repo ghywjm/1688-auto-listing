@@ -264,6 +264,19 @@ def _validate_album_image_urls(
                     for item in values
                     if isinstance(item, Mapping) and item.get("imgUrl")
                 )
+    logistics = form_values.get("officialLogistics")
+    if isinstance(logistics, Mapping) and logistics.get("measuredImageVerify"):
+        pairs = [
+            (row.get("weightMeasureImageUrl"), row.get("dimensionMeasureImageUrl"))
+            for row in logistics.get("skuInfo") or [] if isinstance(row, Mapping)
+        ]
+        if not any(weight and dimensions for weight, dimensions in pairs):
+            return [PayloadValidationIssue(
+                code="MEASUREMENT_IMAGES_REQUIRED",
+                field="data_body.formValues.officialLogistics.skuInfo",
+                message="请为同一规格上传重量实测图和长宽高实测图",
+            )]
+        urls.extend(url for pair in pairs for url in pair if url)
     description = form_values.get("description")
     details = description.get("detailList") if isinstance(description, Mapping) else None
     if isinstance(details, list):

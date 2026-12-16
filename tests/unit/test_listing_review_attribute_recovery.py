@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 from openpyxl import Workbook, load_workbook
 
-from auto_listing.domain.draft import DraftCategory, DraftImages, DraftPricing, DraftSku
+from auto_listing.domain.draft import DraftAttribute, DraftCategory, DraftImages, DraftPricing, DraftSku
 from auto_listing.domain.marketplace import CategorySelection
 from auto_listing.services.attribute_form_resolver import AttributeFormResolver
 from auto_listing.services.jushuitan_fact_service import JushuitanFactService
@@ -15,6 +15,86 @@ from tests.unit import test_listing_review_service as review_fixtures
 from tests.unit.test_phase3_form_and_graph import schema
 
 service = review_fixtures.service
+
+
+async def test_review_captures_required_property_added_by_dynamic_schema(service):
+    """审核页的字段、候选值和表单指纹必须来自同一轮联动。"""
+    from auto_listing.agent.attribute_capability_graph import create_attribute_capability_graph
+    from tests.unit.test_attribute_capability_graph import initial
+    from tests.unit.test_attribute_capability_graph_real_workflow import dependencies
+
+    deps = dependencies()
+    expanded = schema()["data"]["catProp"]
+    expanded["fields"]["dataSource"].append({
+        "name": "p-10-20", "propertyId": 20, "label": "主面料成分",
+        "uiType": "select", "required": True, "dataSource": [{"value": 1, "text": "棉"}],
+    })
+    deps.peer_collector.poll.return_value["result"]["products"][0]["attributes"]["主面料成分"] = "棉"
+    deps.category_service.get_sub_schema.side_effect = [{"data": {"catProp": expanded}}, {"data": {}}]
+    state = await create_attribute_capability_graph(deps).compile().ainvoke(initial())
+    result = state["attribute_result"]
+    assert result.publishable, result.failure_reason
+    assert result.output.cat_prop["p-10-20"].text == "棉"
+
+    service.capture({"task_id": "recover", **state}, force=True)
+    review = service.get("recover")
+    assert review.product.attributes["p-10-20"].text == "棉"
+    assert review.product.category.schema_hash == result.schema_hash
+    assert result.partial_artifacts["normalized_schema"]["schema_hash"] == result.schema_hash
+    assert result.partial_artifacts["attributes_form"]["schema_hash"] == result.schema_hash
+    initial_schema = result.partial_artifacts["schema_bundle"]["raw_schema"]
+    assert initial_schema == schema()
+
+
+@pytest.mark.parametrize("child_returned", [True, False])
+def test_assembly_preserves_saved_child_values_only_when_returned_by_schema(service, child_returned):
+    """基础表单暂不含联动子属性时，不丢失已保存的人工填写。"""
+    from copy import deepcopy
+
+    base = {
+        "hierarchy": {"root": "catProp", "structure": {"catProp": []}},
+        "data": {"catProp": {"fields": {"dataSource": [
+            {"name": "p-10", "propertyId": 10, "label": "面料名称", "uiType": "select",
+             "dataSource": [{"value": 1, "text": "毛绒"}]},
+        ]}}},
+    }
+    expanded = deepcopy(base)
+    children = [
+        {"name": "p-10-11", "propertyId": 11, "label": "主面料成分", "uiType": "select",
+         "required": True, "dataSource": [{"value": 2, "text": "腈纶"}]},
+        {"name": "p-12-13", "propertyId": 13, "label": "风格", "uiType": "checkbox",
+         "required": True, "dataSource": [{"value": 3, "text": "复古风"}]},
+    ]
+    expanded["data"]["catProp"]["fields"]["dataSource"].extend(children)
+    category = Mock()
+    category.get_schema_for_category.return_value = (
+        CategorySelection(category_id=3, name="帽子", scene="popular"), base,
+    )
+    category.get_sub_schema.return_value = expanded if child_returned else {"data": {}}
+    service.category_service = category
+    review = service._load("recover")
+    review.collection_complete = True
+    review.product.category = DraftCategory(category_id=3, name="帽子", scene="popular", schema_hash="old")
+    for prop, value, text in [
+        (base["data"]["catProp"]["fields"]["dataSource"][0], 1, "毛绒"),
+        (children[0], 2, "腈纶"), (children[1], [3], "复古风"),
+    ]:
+        review.product.attributes[prop["name"]] = DraftAttribute(
+            name=prop["name"], property_id=prop["propertyId"], label=prop["label"],
+            ui_type=prop["uiType"], field_type="", required=prop.get("required", False),
+            value=value, text=text,
+        )
+    review.manual_fields = ["attributes"]
+    service._write(review)
+
+    result = service.assemble("recover", review.revision)
+
+    if child_returned:
+        assert result.product.attributes["p-10-11"].value == 2
+        assert result.product.attributes["p-12-13"].value == [3]
+        assert not any(issue.code == "ATTRIBUTE_REQUIRED" for issue in result.issues)
+    else:
+        assert set(result.product.attributes) == {"p-10"}
 
 
 def attribute_candidate():
@@ -66,6 +146,33 @@ def operations_workbook(path, style_code, freight_template=None):
     return path
 
 
+@pytest.mark.parametrize("cost", [None, Decimal("2")])
+async def test_manual_tiers_take_priority_before_sku_price_validation(service, tmp_path, cost):
+    """本款手填三档价允许缺成本或不同成本，其他款式的定价不可借用。"""
+    from auto_listing.agent.attribute_capability_graph import create_attribute_capability_graph
+    from tests.unit.test_attribute_capability_graph import initial
+    from tests.unit.test_attribute_capability_graph_real_workflow import dependencies
+
+    deps = dependencies()
+    real = deps.jushuitan_gateway.query_product_facts.return_value
+    real.skus[0].cost_price = cost
+    for sku in real.skus:
+        sku.sale_price = None
+    deps.operations_workbook = operations_workbook(tmp_path / "other.xlsx", "其他款式")
+    other = await create_attribute_capability_graph(deps).compile().ainvoke(initial())
+    assert not other["attribute_result"].publishable
+    service.operations_workbook = operations_workbook(tmp_path / "operations.xlsx", real.product_code)
+    deps.operations_workbook = service.operations_workbook
+    state = await create_attribute_capability_graph(deps).compile().ainvoke(initial())
+    result = state["attribute_result"]
+    assert result.publishable, result.failure_reason
+    assert result.output.pricing_values.decision_source == "operations"
+    assert result.output.quantity_cost is None
+    service.capture({"task_id": "recover", **state}, force=True)
+    pricing = service.get("recover").product.pricing
+    assert [str(step.unit_price) for step in pricing.quantity_ranges] == ["4.03", "3.94", "3.86"]
+
+
 @pytest.mark.parametrize("keep_schema,keep_quotation", [(True, True), (False, True), (True, False)])
 def test_collect_quantity_prices_by_real_style_without_using_purchase_price(
     service, tmp_path, keep_schema, keep_quotation
@@ -99,17 +206,97 @@ def test_collect_quantity_prices_by_real_style_without_using_purchase_price(
     assert not [issue for issue in review.issues if issue.field == "pricing"]
 
 
-def test_missing_real_style_keeps_quantity_mode_and_reports_missing_operations(service, tmp_path):
-    """缺少真实款式配置时保留数量报价并报告阻塞原因。"""
+def test_unpriced_style_uses_cost_without_borrowing_another_styles_prices(service, tmp_path):
+    """相似款式的手动报价不影响自动三档价。"""
     service.operations_workbook = operations_workbook(tmp_path / "operations.xlsx", "捏捏乐-香蕉")
 
     service.capture({"task_id": "recover", "attribute_result": attribute_candidate()}, force=True)
     review = service.get("recover")
 
+    assert review.product.pricing.quantity_cost == Decimal("3.5")
+    assert review.product.pricing.matched_rule_id == "AUTO-COST-1"
+    assert [(r.begin_amount, str(r.unit_price)) for r in review.product.pricing.quantity_ranges] == [
+        (1, "4.83"), (500, "4.12"), (2000, "4.00"),
+    ]
+    assert review.product.skus[0].price is None
+    assert "operations" not in review.failures
+
+
+@pytest.mark.parametrize("manual", [True, False])
+def test_unfinished_peer_collection_still_recovers_pricing(service, tmp_path, manual):
+    """验证同行采集未结束时仍能恢复报价。"""
+    service.operations_workbook = tmp_path / "operations.xlsx"
+    sku = {"sku_id": "NNL-001", "i_id": "捏捏乐", "qty": 12, "sale_price": "9.90"}
+    if manual:
+        operations_workbook(service.operations_workbook, "捏捏乐")
+    else:
+        sku["purchase_price"] = "3.5"
+    facts = JushuitanFactService().parse_product_facts("捏捏乐-香蕉", {"datas": [sku]})
+    partial = attribute_candidate()["partial_artifacts"]
+    partial["jushuitan_facts"] = facts.model_dump(mode="json")
+    candidate = {"partial_artifacts": partial, "failure_reason": "同行采集失败"}
+    service.capture({"task_id": "recover", "attribute_result": candidate}, force=True)
+    review = service.get("recover")
+    assert review.failures["attributes"] == "同行采集失败"
+    assert review.product.pricing.total_sales == 12
+    assert review.product.skus[0].price is None
+    assert [str(s.unit_price) for s in review.product.pricing.quantity_ranges] == (
+        ["4.03", "3.94", "3.86"] if manual else ["4.83", "4.12", "4.00"]
+    )
+
+
+@pytest.mark.parametrize("manual_sku_price", [None, "8.88"])
+@pytest.mark.parametrize("has_output", [False, True])
+def test_assemble_old_draft_after_adding_manual_tiers(
+    service, tmp_path, manual_sku_price, has_output
+):
+    """验证补齐手动阶梯价后可组装旧草稿。"""
+    service.operations_workbook = operations_workbook(tmp_path / "operations.xlsx", "捏捏乐")
+    service.category_service = Mock()
+    service.category_service.get_schema_for_category.return_value = (
+        CategorySelection(category_id=3, name="测试类目", scene="popular"), schema()
+    )
+    service.category_service.get_sub_schema.return_value = {"data": {}}
+    review = service._load("recover")
+    review.collection_complete = True
+    review.product.category = DraftCategory(
+        category_id=3, name="测试类目", scene="popular", schema_hash="old"
+    )
+    review.manual_fields = ["skus", "logistics"]
+    review.product.skus = [
+        DraftSku(
+            combination_key="香蕉", sale_values={}, sku_code="NNL-001", stock=12,
+            price=manual_sku_price,
+        )
+    ]
+    review.candidates["attributes"] = {"partial_artifacts": {"jushuitan_facts": {
+        "product_name": "捏捏乐-香蕉", "product_code": "捏捏乐",
+        "skus": [{"sku_id": "NNL-001", "sku_code": "NNL-001"}],
+    }}}
+    if has_output:
+        review.candidates["attributes"]["output"] = attribute_candidate()["output"]
+    service._write(review)
+    result = service.assemble("recover", review.revision)
+    assert result.product.skus[0].price == manual_sku_price
+    if manual_sku_price:
+        assert result.product.pricing.mode == "specification"
+    else:
+        assert result.product.skus[0].style_code == "捏捏乐"
+        assert result.product.pricing.quantity_ranges[0].unit_price == Decimal("4.03")
+
+
+def test_missing_cost_and_no_manual_price_keeps_quantity_mode_and_blocks(service, tmp_path):
+    """验证缺成本和手动报价时保留按量报价并阻止提交。"""
+    service.operations_workbook = operations_workbook(tmp_path / "operations.xlsx", "捏捏乐-香蕉")
+    candidate = attribute_candidate()
+    candidate["output"]["sku_table"][0]["cost_price"] = None
+    service.capture({"task_id": "recover", "attribute_result": candidate}, force=True)
+    review = service.get("recover")
+
     assert review.product.pricing.mode == "quantity"
     assert review.product.pricing.quantity_ranges == []
     assert review.product.skus[0].price is None
-    assert review.failures["operations"] == "数量报价缺少款式“捏捏乐”的运营阶梯配置"
+    assert "没有可用的统一成本或手动报价" in review.failures["operations"]
     assert any("数量报价必须包含至少一档价格" in issue.message for issue in review.issues)
     assert not any("规格报价" in issue.message for issue in review.issues)
 
@@ -118,7 +305,9 @@ def test_missing_real_style_keeps_quantity_mode_and_reports_missing_operations(s
 def test_manual_valid_pricing_clears_only_obsolete_operations_failure(service, tmp_path, mode):
     """有效的人工报价只清除过期运营错误，不影响其他失败项。"""
     service.operations_workbook = operations_workbook(tmp_path / "operations.xlsx", "不匹配款式")
-    service.capture({"task_id": "recover", "attribute_result": attribute_candidate()}, force=True)
+    candidate = attribute_candidate()
+    candidate["output"]["sku_table"][0]["cost_price"] = None
+    service.capture({"task_id": "recover", "attribute_result": candidate}, force=True)
     review = service.get("recover")
     review.product.skus[0].price = "8.8"
     review.failures["images"] = "图片待处理"
@@ -241,7 +430,7 @@ def test_assemble_reads_operations_and_preserves_manual_blocks(
 @pytest.mark.parametrize(
     "configured_style,template,error",
     [
-        ("捏捏乐-香蕉", "3.8运费模板", "数量报价缺少款式“捏捏乐”的运营阶梯配置"),
+        ("捏捏乐-香蕉", "3.8运费模板", "运营物流配置无款式“捏捏乐”的匹配行"),
         ("捏捏乐", "不存在的模板", '运费模板"不存在的模板"未在账号中找到'),
     ],
 )

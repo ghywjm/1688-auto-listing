@@ -10,6 +10,7 @@ services:
       AUTO_LISTING_PROJECT_ROOT: /app
       AUTO_LISTING_HOST: 0.0.0.0
       AUTO_LISTING_PORT: "4060"
+      AUTO_LISTING_FEISHU_POLL_SECONDS: "600"
     expose:
       - "4060"
     volumes:
@@ -42,7 +43,8 @@ services:
         condition: service_healthy
     environment:
       AUTO_LISTING_API_KEY: ${AUTO_LISTING_API_KEY:?AUTO_LISTING_API_KEY must be set}
-      NGINX_ENVSUBST_FILTER: AUTO_LISTING_API_KEY
+      OAUTH_UPSTREAM: backend:4060
+      NGINX_ENVSUBST_FILTER: '^(AUTO_LISTING_API_KEY|OAUTH_UPSTREAM)$'
     ports:
       - "${WEB_PORT:-80}:80"
     healthcheck:

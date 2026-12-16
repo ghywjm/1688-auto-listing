@@ -2,8 +2,10 @@ import { useState, type ReactNode } from 'react'
 import { Button, Card, Chip } from '@heroui/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
-import { api, ApiError, taskPath, type Branch, type Capability, type Review, type Task, type TaskPage } from '../api'
+import { api, ApiError, reviewUnit, taskPath, type Branch, type Capability, type Review, type Task, type TaskPage } from '../api'
+import { useShopScope } from '../shops'
 import type { Generation } from '../images/model'
+import ResumeImages from '../images/ResumeImages'
 import { categoryAuthorizationError, cleanError, labelState, labelStatus, productName, sourceLabel, tagClass } from '../labels'
 import { Page, usePageRoute, type TaskProps } from '../ui'
 import { imageStatusLabel, workflowFor } from './model'
@@ -17,20 +19,23 @@ type Shop = {
 }
 
 function ShopAuthorization() {
+  const { shopId, shopQueryKey, legacy, shop } = useShopScope()
   const { data, error } = useQuery({
-    queryKey: ['shops'], queryFn: () => api<{ shops: Shop[] }>('/api/v2/shops?active_only=false'),
+    queryKey: shopQueryKey('shop-authorization'),
+    queryFn: async () => legacy ? (await api<{ shops: Shop[] }>('/api/v2/shops?active_only=false')).shops
+      : [await api<Shop>(`/api/v2/shops/${encodeURIComponent(shopId)}`)],
   })
   const date = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' })
   return <section id="shop-authorization" aria-label="店铺授权详情"
     className="mt-3 border-0 border-t border-solid border-line pt-3 text-[13px] leading-[1.6] break-normal wrap-anywhere">
-    <p className="m-0 mb-2 text-muted">类目查询使用上架服务配置的 1688 凭证。以下是店铺管理中的授权记录。</p>
     <div role="status">
-      {error ? `店铺授权读取失败：${error.message}` : !data ? '正在读取店铺授权…'
-        : !data.shops.length ? '店铺管理中暂无授权记录。' : data.shops.map(shop =>
-          <dl key={shop.shop_id} className="m-0 mt-1.5">
-            <dt className="font-semibold">{shop.shop_name} · {shop.is_active ? '已启用' : '已停用'}</dt>
-            <dd className="m-0 my-0.5">访问凭证到期时间 {date.format(new Date(shop.access_token_expires_at))}</dd>
-            <dd className="m-0 my-0.5">刷新凭证到期时间 {date.format(new Date(shop.refresh_token_expires_at))}</dd>
+      {error instanceof ApiError && error.status === 404 && shop?.account_bound ? `${shop.shop_name} 已关联 1688 账号，暂无授权到期记录。`
+        : error ? `店铺授权读取失败：${error.message}` : !data ? '正在读取店铺授权…'
+        : !data.length ? '店铺管理中暂无授权记录。' : data.map(item =>
+          <dl key={item.shop_id} className="m-0 mt-1.5">
+            <dt className="font-semibold">{item.shop_name} · {item.is_active ? '已启用' : '已停用'}</dt>
+            <dd className="m-0 my-0.5">访问凭证到期时间 {date.format(new Date(item.access_token_expires_at))}</dd>
+            <dd className="m-0 my-0.5">刷新凭证到期时间 {date.format(new Date(item.refresh_token_expires_at))}</dd>
           </dl>)}
     </div>
   </section>
@@ -55,6 +60,7 @@ type CapabilityLaneProps = {
 
 function CapabilityLane({ branch, task, review, capability, error }: CapabilityLaneProps) {
   const { href } = usePageRoute()
+  const { api, shopQueryKey } = useShopScope()
   const [showAuth, setShowAuth] = useState(false)
   const client = useQueryClient()
   const name = branch === 'title' ? '标题' : '属性'
@@ -71,6 +77,11 @@ function CapabilityLane({ branch, task, review, capability, error }: CapabilityL
     result?.selected_title || result?.review_candidates?.length ||
     (business === 'SUCCESS' && capability?.available_actions.includes('view')))
   let line = cleanError(reason)
+  const unit = branch === 'attributes' && review && !review.pending_candidates?.includes('attributes') && reviewUnit(review)
+  const needsUnit = !!unit && unit.required && !unit.value.trim()
+  if (unit && result?.unresolved_fields?.join() === 'cbuUnit' && reason.includes('动态 Schema')) {
+    line = needsUnit ? '缺少必填的计量单位。' : '已补填计量单位，确认资料时将重新校验。'
+  }
   if (needsAuth) line = /HTTP\s*401/i.test(reason) ? '本次 1688 类目查询返回 401，需要用户授权。' : '本次 1688 类目查询需要用户授权。'
   else if (branch === 'title' && total && business !== 'PENDING') {
     line = result.valid_count != null ? `${total} 条候选中有 ${result.valid_count} 条通过质检。` : `已生成 ${total} 条候选标题。`
@@ -81,7 +92,7 @@ function CapabilityLane({ branch, task, review, capability, error }: CapabilityL
     onSettled: async (_, err) => {
       if (!err || (err instanceof ApiError && err.status === 409)) {
         await Promise.all(['task', 'review', 'capabilities'].map(key =>
-          client.invalidateQueries({ queryKey: [key, task?.task_id] })))
+          client.invalidateQueries({ queryKey: shopQueryKey(key, task?.task_id) })))
       }
     },
   })
@@ -96,6 +107,7 @@ function CapabilityLane({ branch, task, review, capability, error }: CapabilityL
   return <Lane name={name} status={!task ? '读取中' : needsAuth ? '类目未授权' : labelStatus(status)} line={line}>
     <div className="actions mt-3.5 empty:hidden">
       {!!showTitles && <Link className="btn ghost" to={href('review')}>查看候选标题</Link>}
+      {needsUnit && <Link className="btn" to={href('review')}>补填计量单位</Link>}
       {task?.session_id && capability?.available_actions.includes('resume') && business !== 'SUCCESS' &&
         <Button className="btn ghost" isDisabled={resume.isPending} onPress={() => resume.mutate(task.session_id!)}>恢复{name}</Button>}
       {needsAuth && <Button className="btn ghost" aria-controls="shop-authorization" aria-expanded={showAuth}
@@ -109,20 +121,21 @@ function CapabilityLane({ branch, task, review, capability, error }: CapabilityL
 const refresh = { refetchInterval: 5000, refetchOnWindowFocus: true }
 
 export default function Detail({ taskId, taskError }: TaskProps) {
+  const { api, shopQueryKey } = useShopScope()
   const { href } = usePageRoute()
   const path = taskPath(taskId)
   const options = { ...refresh, enabled: !!taskId }
-  const taskQuery = useQuery({ ...options, queryKey: ['task', taskId], queryFn: () => api<Task>(path) })
+  const taskQuery = useQuery({ ...options, queryKey: shopQueryKey('task', taskId), queryFn: () => api<Task>(path) })
   const task = taskQuery.data
-  const review = useQuery({ ...options, queryKey: ['review', taskId], queryFn: () => api<Review>(`${path}/review`) })
+  const review = useQuery({ ...options, queryKey: shopQueryKey('review', taskId), queryFn: () => api<Review>(`${path}/review`) })
   const capabilities = useQuery({
-    ...refresh, enabled: !!task?.session_id, queryKey: ['capabilities', taskId],
+    ...refresh, enabled: !!task?.session_id, queryKey: shopQueryKey('capabilities', taskId),
     queryFn: () => api<{ capabilities: Capability[] }>(`/api/v2/agent/sessions/${encodeURIComponent(task!.session_id!)}/capabilities`),
   })
-  const generations = useQuery({ ...options, queryKey: ['image-generations', taskId],
+  const generations = useQuery({ ...options, queryKey: shopQueryKey('image-generations', taskId),
     queryFn: () => api<Generation[]>(`${path}/image-generations`) })
   const related = useQuery({
-    ...refresh, enabled: !!task?.source_record_id, queryKey: ['related-tasks', taskId],
+    ...refresh, enabled: !!task?.source_record_id, queryKey: shopQueryKey('related-tasks', taskId),
     queryFn: () => api<TaskPage>('/api/v2/tasks?page=1&page_size=100'),
   })
   const latest = task && related.data?.items.filter(item => item.source_record_id === task.source_record_id && item.created_at > task.created_at)
@@ -136,19 +149,12 @@ export default function Detail({ taskId, taskError }: TaskProps) {
   const imageLine = generations.error?.message || cleanError(generation?.last_error || remote?.reason?.message)
     || (progress?.total_images ? `已生成 ${progress.generated_images}/${progress.total_images} 张`
       : remote?.status === 'running' ? '正在分析商品与规划图片，图片数量待方案确定。' : '')
-  let next = '正在读取任务进度…'
-  if (task?.state === 'WORKFLOW_STOPPED') next = '此任务已停止。'
-  else if (remote?.status === 'failed') next = '生图执行失败，请查看上方生图状态和错误提示。'
-  else if (review.error) next = `商品资料读取失败：${review.error.message}`
-  else if (running) next = '生图正在处理中，可先查看标题与属性结果。'
-  else if (review.data) next = review.data.confirmed_revision === review.data.revision ? '商品资料当前版本已确认。' : '请核对商品资料，确认后继续组装。'
-
   return <Page error={error} pending={taskQuery.isPending}>
-    <p className="kicker">{task && `来源：${sourceLabel(task.source)} · ${running ? '生图' + imageLabel : labelState(task.state)}`}</p>
+    {task && <p className="kicker">{sourceLabel(task.source)} · {running ? '生图' + imageLabel : labelState(task.state)}</p>}
     <div className="hero">
       <div>
-        <h1>{task ? productName(task) : '任务详情'}</h1>
-        <p className="lead">{error && `没有读到任务：${error.message}`}</p>
+        <h1 className="m-0">{task ? productName(task) : '任务详情'}</h1>
+        {error && <p className="lead">没有读到任务：{error.message}</p>}
         {latest && <p className="hint" role="status">此为历史任务，该商品已有新一轮任务。
           <Link to={href('detail', latest.task_id)}>查看最新任务</Link></p>}
       </div>
@@ -161,9 +167,12 @@ export default function Detail({ taskId, taskError }: TaskProps) {
       {(['title', 'attributes'] as const).map(branch => <CapabilityLane key={branch} branch={branch} task={task}
         review={review.data} error={capabilities.error} capability={capabilities.data?.capabilities.find(item => item.name === branch)} />)}
       <Lane name="生图" status={imageLabel} line={imageLine}>
-        <div className="actions mt-3.5"><Link className="btn" to={href('images')}>去审核图片</Link></div>
+        <div className="actions mt-3.5">
+          {generation && <ResumeImages taskId={taskId} generation={generation} state={task?.state} />}
+          <Link className="btn" to={href('images')}>去审核图片</Link>
+        </div>
       </Lane>
     </div>
-    <Card className="panel mt-4 p-[22px]"><h2>当前下一步</h2><Card.Description className="hint mb-0">{next}</Card.Description></Card>
+    {review.error && <p className="note text-fail" role="alert">商品资料读取失败：{review.error.message}</p>}
   </Page>
 }

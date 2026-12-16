@@ -42,7 +42,12 @@ it('按图位编号恢复草稿，无法读取时仍能进入审核', () => {
 })
 
 it('先补齐审核决定，再按图位顺序定位未填写的返工说明', () => {
-  expect(prepareSubmission([main, sku], { main_1: { decision: 'reject' } }).message).toContain('还有 1 个图位')
+  expect(prepareSubmission([main, sku], { main_1: { decision: 'reject' } })).toEqual({
+    message: '还有 1 个图位没有决定：规格图 3。请逐一选择后提交本轮审核。', focus: sku,
+  })
+  expect(prepareSubmission([main, sku], {})).toEqual({
+    message: '还有 2 个图位没有决定：主图 1、规格图 3。请逐一选择后提交本轮审核。', focus: main,
+  })
   expect(prepareSubmission([main, sku], { main_1: { decision: 'reject', reason: ' ' }, sku_3: { decision: 'reject' } }))
     .toEqual({ message: '请填写返工说明：主图 1、规格图 3。', focus: main })
 })

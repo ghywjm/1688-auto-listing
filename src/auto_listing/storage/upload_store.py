@@ -1,6 +1,5 @@
 """原子保存任务上传产物和跨任务可复用的视频引用。"""
 
-import sqlite3
 from contextlib import closing
 from pathlib import Path
 
@@ -13,31 +12,34 @@ from auto_listing.domain.payload import (
 )
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.domain.video import UploadedVideoReference
+from auto_listing.storage.database import Database, connect_repository, is_postgres
 
 
 class UploadStore:
     """封装图片与 Payload 产物的固定文件名和 Pydantic 序列化。"""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, database: Database | None = None) -> None:
         """初始化复用 ArtifactStore 的安全路径和原子写入能力。"""
         self.artifacts = ArtifactStore(root)
         self.video_cache_path = self.artifacts.root / ".state" / "video_upload_cache.sqlite3"
         self.video_cache_path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(self.video_cache_path)) as connection:
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS uploaded_video_references (
-                    cache_scope TEXT NOT NULL,
-                    source_sha256 TEXT NOT NULL,
-                    video_id INTEGER NOT NULL,
-                    source_task_id TEXT NOT NULL,
-                    video_name TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY (cache_scope, source_sha256)
+        self.database = database if database is not None else self.video_cache_path
+        if not is_postgres(self.database):
+            with closing(connect_repository(self.database)) as connection:
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS uploaded_video_references (
+                        cache_scope TEXT NOT NULL,
+                        source_sha256 TEXT NOT NULL,
+                        video_id INTEGER NOT NULL,
+                        source_task_id TEXT NOT NULL,
+                        video_name TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (cache_scope, source_sha256)
+                    )
+                    """
                 )
-                """
-            )
-            connection.commit()
+                connection.commit()
 
     def save_plan(self, plan: UploadPlan) -> None:
         """将图片上传计划写入对应任务的固定 JSON 文件。"""
@@ -121,7 +123,7 @@ class UploadStore:
         """持久化已通过 1688 查询验证的视频 ID，供相同内容跨任务复用。"""
         if not cache_scope.strip():
             raise ValueError("视频缓存范围不能为空")
-        with closing(sqlite3.connect(self.video_cache_path)) as connection:
+        with closing(connect_repository(self.database)) as connection:
             connection.execute(
                 """
                 INSERT INTO uploaded_video_references (
@@ -151,7 +153,7 @@ class UploadStore:
         source_sha256: str,
     ) -> UploadedVideoReference | None:
         """按缓存范围和内容哈希读取一个已就绪视频引用。"""
-        with closing(sqlite3.connect(self.video_cache_path)) as connection:
+        with closing(connect_repository(self.database)) as connection:
             row = connection.execute(
                 """
                 SELECT source_sha256, video_id, source_task_id, video_name, updated_at
@@ -162,10 +164,4 @@ class UploadStore:
             ).fetchone()
         if row is None:
             return None
-        return UploadedVideoReference(
-            source_sha256=row[0],
-            video_id=row[1],
-            source_task_id=row[2],
-            video_name=row[3],
-            updated_at=row[4],
-        )
+        return UploadedVideoReference.model_validate(dict(row))

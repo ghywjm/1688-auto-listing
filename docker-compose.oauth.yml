@@ -1,0 +1,10 @@
+services:
+  api-gateway:
+    networks: [default, oauth]
+    environment:
+      OAUTH_UPSTREAM: 1688-oauth:3389
+
+networks:
+  oauth:
+    external: true
+    name: oauth_default

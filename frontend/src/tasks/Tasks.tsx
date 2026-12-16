@@ -4,6 +4,7 @@ import { Link, useSearchParams } from 'react-router'
 import { labelState, productName, sourceLabel, tagClass } from '../labels'
 import { Page, tableControlProps, taskFilters, usePageRoute } from '../ui'
 import { imageStatusLabel, loadTasks, workflowFor, workflowText } from './model'
+import { useShopScope } from '../shops'
 
 const filters = {
   manual: ['待人工', '暂无待人工处理的任务'],
@@ -15,7 +16,8 @@ const filters = {
 export default function Tasks() {
   const [params, setParams] = useSearchParams()
   const { href, filter = 'manual' } = usePageRoute()
-  const { data, error, isPending } = useQuery({ queryKey: ['tasks'], queryFn: loadTasks })
+  const { api, shopQueryKey } = useShopScope()
+  const { data, error, isPending } = useQuery({ queryKey: shopQueryKey('tasks'), queryFn: () => loadTasks(api) })
   const rows = data?.filter(row => filter === 'all' || row.group === filter)
 
   return <Page pending={isPending} error={error}>
@@ -46,10 +48,7 @@ export default function Tasks() {
             {(error ? [] : rows ?? []).map(({ task, draftDone }) => {
               const state = draftDone ? '草稿已完成' : labelState(task.state)
               return <Table.Row key={task.task_id} id={task.task_id} textValue={productName(task)}>
-                <Table.Cell><div className="flex items-center gap-3">
-                  <div className="grid size-11 shrink-0 place-items-center rounded-xl bg-[#ececee] text-[11px] text-[#a1a1aa]">任务</div>
-                  <div><div className="font-[650]">{productName(task)}</div><div className="sub">{task.task_id}</div></div>
-                </div></Table.Cell>
+                <Table.Cell><div className="font-[650]">{productName(task)}</div><div className="sub">{task.task_id}</div></Table.Cell>
                 <Table.Cell><Chip className="tag mute">{sourceLabel(task.source)}</Chip></Table.Cell>
                 {(['title', 'attributes', 'images'] as const).map(branch => {
                   const text = branch === 'images' ? imageStatusLabel(task) : workflowText(workflowFor(task, branch))

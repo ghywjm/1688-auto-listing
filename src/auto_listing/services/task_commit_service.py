@@ -79,8 +79,10 @@ class TaskCommitService:
             execution_input_json.encode("utf-8")
         ).hexdigest()
         resolved_task_id = task_id or self._generate_task_id(
-            execution_input, input_sha256
+            execution_input, input_sha256, session.shop_id
         )
+        if task_id is not None:
+            self._load_shop_task(task_id, session.shop_id)
         asset_fingerprint = ",".join(
             asset.asset_id for asset in self.asset_store.list(session.session_id)
         )
@@ -140,8 +142,14 @@ class TaskCommitService:
             raise TaskCommitError(
                 f"提交意图绑定任务 {intent.task_id}，不能改为 {task_id}"
             )
+        persisted_session = self.session_repo.load(intent.session_id)
+        if session.shop_id != persisted_session.shop_id:
+            raise TaskCommitError(f"提交意图 {intent_id} 与会话的所属店铺不一致")
+        task = self._load_shop_task(intent.task_id, persisted_session.shop_id)
         if intent.status == "COMPLETED":
-            return self.task_repo.load(intent.task_id)
+            if task is None:
+                raise TaskNotFoundError(f"任务 {intent.task_id} 不存在")
+            return task
         execution_input = ListingExecutionInput.model_validate_json(
             intent.execution_input_json
         )
@@ -149,9 +157,11 @@ class TaskCommitService:
         try:
             materialized = self._materialize_inputs(intent, execution_input)
             self._write_v2_snapshot(intent, execution_input, materialized.snapshot.files)
-            task = self._create_or_resume_task(intent, execution_input.publish_policy)
+            task = self._create_or_resume_task(
+                intent, execution_input.publish_policy, persisted_session.shop_id, task
+            )
             self.session_repo.link_session_task(intent.session_id, intent.task_id)
-            self._complete_session(intent.session_id, intent.task_id)
+            self._complete_session(persisted_session, intent.task_id)
             completed = intent.model_copy(
                 update={
                     "status": "COMPLETED",
@@ -256,17 +266,31 @@ class TaskCommitService:
             return
         _atomic_write(path, snapshot.model_dump_json(indent=2).encode("utf-8"))
 
+    def _load_shop_task(self, task_id: str, shop_id: str) -> ListingTask | None:
+        """在写入文件前确认目标编号未被其他店铺使用。"""
+        try:
+            task = self.task_repo.load(task_id)
+        except TaskNotFoundError:
+            return None
+        if task.shop_id != shop_id:
+            raise TaskCommitError(f"任务 {task_id} 已属于其他店铺")
+        return task
+
     def _create_or_resume_task(
         self,
         intent: TaskCommitIntent,
         publish_policy: PublishPolicy,
+        shop_id: str,
+        task: ListingTask | None,
     ) -> ListingTask:
         """执行 _create_or_resume_task 对应的处理逻辑。"""
         auto_publish = publish_policy is PublishPolicy.AUTO
-        try:
-            task = self.task_repo.load(intent.task_id)
-        except TaskNotFoundError:
-            task = self.task_repo.create(intent.task_id, auto_publish=auto_publish)
+        if task is None:
+            task = self.task_repo.create(
+                intent.task_id,
+                auto_publish=auto_publish,
+                shop_id=shop_id,
+            )
         if task.auto_publish != auto_publish:
             raise TaskCommitError(f"任务 {intent.task_id} 的发布策略与提交意图不一致")
         if task.state is TaskState.CREATED:
@@ -281,9 +305,8 @@ class TaskCommitService:
             )
         return task
 
-    def _complete_session(self, session_id: str, task_id: str) -> None:
+    def _complete_session(self, session: AgentSession, task_id: str) -> None:
         """执行 _complete_session 对应的处理逻辑。"""
-        session = self.session_repo.load(session_id)
         if (
             session.status is AgentSessionStatus.COMPLETED
             and session.active_task_id == task_id
@@ -303,11 +326,14 @@ class TaskCommitService:
     def _generate_task_id(
         execution_input: ListingExecutionInput,
         input_sha256: str | None = None,
+        shop_id: str = "jumiao",
     ) -> str:
-        """从商品编码和规范输入摘要生成可重放的稳定任务 ID。"""
+        """默认店保留原编号，其他店铺用所属店铺与输入共同生成稳定摘要。"""
         digest = input_sha256 or hashlib.sha256(
             _canonical_json(execution_input.model_dump(mode="json")).encode("utf-8")
         ).hexdigest()
+        if shop_id != "jumiao":
+            digest = hashlib.sha256(f"{shop_id}:{digest}".encode()).hexdigest()
         raw_code = execution_input.product_code.strip().upper() or "TASK"
         code = _TASK_ID_PART.sub("-", raw_code).strip("-_") or "TASK"
         return f"{code}-{digest[:12]}"

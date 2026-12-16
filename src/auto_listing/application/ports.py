@@ -106,11 +106,27 @@ class AgentSessionRepository(Protocol):
         """判断 Session 是否存在。"""
         ...
 
-    def list_active_sessions(self, limit: int = 100) -> list[AgentSession]:
+    def list_sessions(
+        self, limit: int = 100, *, shop_id: str | None = None, active_only: bool = False
+    ) -> list[AgentSession]:
+        """按店铺和更新时间列出会话。"""
+        ...
+
+    def list_active_sessions(
+        self, limit: int = 100, *, shop_id: str | None = None
+    ) -> list[AgentSession]:
         """列出活跃 Session。"""
         ...
 
-    def list_unstarted_source_sessions(self, source: str) -> list[AgentSession]:
+    def find_session_by_task_id(
+        self, task_id: str, *, shop_id: str | None = None
+    ) -> AgentSession | None:
+        """查找指定任务最近的关联会话。"""
+        ...
+
+    def list_unstarted_source_sessions(
+        self, source: str, *, shop_id: str | None = None
+    ) -> list[AgentSession]:
         """列出该来源中已保存但尚未启动 Run 的 Session。"""
         ...
 
@@ -138,7 +154,7 @@ class AgentSessionRepository(Protocol):
         """读取提交意图。"""
         ...
 
-    def list_pending_commit_intents(self) -> list[TaskCommitIntent]:
+    def list_pending_commit_intents(self, *, shop_id: str | None = None) -> list[TaskCommitIntent]:
         """列出需要恢复的提交意图。"""
         ...
 
@@ -177,7 +193,7 @@ class AgentSessionRepository(Protocol):
         """读取 Agent run。"""
         ...
 
-    def list_runnable_agent_runs(self) -> list[AgentRun]:
+    def list_runnable_agent_runs(self, *, shop_id: str | None = None) -> list[AgentRun]:
         """列出可恢复运行记录。"""
         ...
 
@@ -448,7 +464,13 @@ class SchemaAlbumGateway(Protocol):
 
 
 class PublisherGateway(Protocol):
-    """声明正式发布商品所需的唯一远程写能力。"""
+    """声明正式发布前的运费核对和发布能力。"""
+
+    def get_freight_templates(
+        self, category_id: int, address_id: int | None = None
+    ) -> list[dict[str, object]]:
+        """查询本店在最终类目及发货地址下的可用模板。"""
+        ...
 
     def publish_product(self, payload: PublishPayload) -> dict[str, object]:
         """提交商品发布参数。"""
@@ -529,11 +551,13 @@ class BailianGateway(Protocol):
 class ExpiredTaskRepository(Protocol):
     """声明过期任务枚举与条件删除的最小维护能力。"""
 
-    def list_expired(self, now: datetime, *, limit: int = 100) -> list[ListingTask]:
+    def list_expired(
+        self, now: datetime, *, limit: int = 100, shop_id: str | None = None
+    ) -> list[ListingTask]:
         """读取截止指定时刻可安全清理的任务。"""
         ...
 
-    def delete_expired(self, task_id: str, now: datetime) -> bool:
+    def delete_expired(self, task_id: str, now: datetime, *, shop_id: str | None = None) -> bool:
         """仅在任务仍已过期且非发布保护状态时删除。"""
         ...
 
@@ -541,7 +565,7 @@ class ExpiredTaskRepository(Protocol):
 class TaskRepository(ExpiredTaskRepository, Protocol):
     """声明新流水线任务的创建、CAS 保存和状态事件读取能力。"""
 
-    def create(self, task_id: str, *, auto_publish: bool = True) -> ListingTask:
+    def create(self, task_id: str, *, auto_publish: bool = True, shop_id: str = "jumiao") -> ListingTask:
         """创建任务。"""
         ...
 
@@ -561,6 +585,7 @@ class TaskRepository(ExpiredTaskRepository, Protocol):
         self,
         *,
         task_id_query: str | None = None,
+        shop_id: str | None = None,
         state: TaskState | None = None,
         limit: int = 20,
         offset: int = 0,

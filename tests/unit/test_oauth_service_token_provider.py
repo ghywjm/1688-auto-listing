@@ -1,5 +1,6 @@
 """验证业务后端从云端 OAuth 服务读取当前 1688 access token。"""
 
+import json
 from urllib.parse import parse_qs
 
 import httpx
@@ -7,10 +8,13 @@ import pytest
 from pydantic import SecretStr
 
 from auto_listing.adapters.alibaba1688_client import Alibaba1688Client
+from auto_listing.adapters.alibaba1688_client_factory import Alibaba1688ClientFactory
 from auto_listing.adapters.oauth_service_token_provider import OAuthServiceTokenProvider
-from auto_listing.app import build_alibaba_client
+from auto_listing.app import build_alibaba_client, build_managed_shop_clients
 from auto_listing.config import Settings
 from auto_listing.domain.errors import ExternalConfigurationError
+from auto_listing.services.shop_credential_manager import ShopCredentialManager
+from auto_listing.storage.shop_credential_repository import ShopCredentialRepository
 
 
 def test_provider_reads_access_token_from_protected_cloud_endpoint() -> None:
@@ -178,3 +182,86 @@ def test_cloud_refresh_setting_rejects_missing_oauth_configuration(tmp_path) -> 
 
     with pytest.raises(ExternalConfigurationError, match="云端 token 自动刷新"):
         build_alibaba_client(settings, http_client)
+
+
+def test_shop_switch_uses_registered_member_on_each_1688_request(tmp_path, monkeypatch):
+    """从真实配置入口到签名表单验证切店、切回、停用和未绑定店铺。"""
+    monkeypatch.setenv("ALIBABA_SHOP_MEMBER_IDS", '{"wumai":"m2","babao":"m3"}')
+    settings = Settings(
+        _env_file=None,
+        database_url=SecretStr("postgresql://localhost/test"),
+        token_auto_refresh_enabled=True,
+        oauth_service_url="http://oauth.internal:3389",
+        oauth_service_api_token=SecretStr("service"),
+        alibaba_member_id="m1",
+        alibaba_app_key=SecretStr("app"),
+        alibaba_app_secret=SecretStr("secret"),
+    )
+    requests = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        """模拟按会员获取授权并核对店铺请求。"""
+        if request.url.path == "/internal/access-token":
+            member = json.loads(request.content)["member_id"]
+            requests.append(member)
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "member_id": member,
+                    "access_token": f"{member}-{len(requests)}",
+                },
+            )
+        token = parse_qs(request.content.decode())["access_token"][0]
+        assert token == f"{requests[-1]}-{len(requests)}"
+        return httpx.Response(200, json={"result": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as http:
+        manager = ShopCredentialManager(ShopCredentialRepository(tmp_path / "shops.db"), http)
+        clients = Alibaba1688ClientFactory(
+            manager, http, managed_clients=build_managed_shop_clients(settings, http)
+        )
+        assert clients.accounts() == {"jumiao": "m1", "wumai": "m2", "babao": "m3"}
+        assert clients.create_client("unknown") is None
+        assert requests == []
+        for shop_id in ("jumiao", "wumai", "babao", "jumiao", "wumai"):
+            assert clients.create_client(shop_id).list_my_freight_templates() == []
+        assert requests == ["m1", "m2", "m3", "m1", "m2"]
+        manager.add_shop(
+            "wumai",
+            "物脉",
+            "app",
+            "secret",
+            {
+                "memberId": "m2",
+                "access_token": "access",
+                "refresh_token": "refresh",
+                "expires_in": 36000,
+            },
+        )
+        manager.set_shop_active("wumai", False)
+        assert "wumai" not in clients.accounts()
+        assert clients.create_client("wumai") is None
+
+
+@pytest.mark.parametrize(
+    "mapping", [{"wumai": "m1"}, {"other": "m2", "wumai": "m2"}, {"jumiao": "m2"}]
+)
+def test_managed_accounts_reject_cross_shop_bindings(mapping):
+    """验证托管账号拒绝跨店绑定。"""
+    settings = Settings(
+        _env_file=None,
+        database_url=SecretStr("postgresql://localhost/test"),
+        token_auto_refresh_enabled=True,
+        oauth_service_url="http://oauth.internal:3389",
+        oauth_service_api_token=SecretStr("service"),
+        alibaba_member_id="m1",
+        alibaba_app_key=SecretStr("app"),
+        alibaba_app_secret=SecretStr("secret"),
+        alibaba_shop_member_ids=mapping,
+    )
+    with (
+        httpx.Client(trust_env=False) as http,
+        pytest.raises(ExternalConfigurationError, match="重复绑定"),
+    ):
+        build_managed_shop_clients(settings, http)

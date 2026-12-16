@@ -12,12 +12,13 @@ import re
 import time
 from functools import wraps
 from pathlib import Path
-from typing import Annotated, Any, TypedDict
-from urllib.parse import quote, urlparse
+from typing import Annotated, Any, NotRequired, TypedDict
+from urllib.parse import quote, urlencode, urlparse
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
+from auto_listing.application.ports import ArtifactRepository
 from auto_listing.domain.keyword_planning import NormalizedKeywordPlan
 from auto_listing.domain.title_capability import (
     TitleCapabilityResult,
@@ -61,6 +62,7 @@ class TitleGraphInput(TypedDict):
     """标题子图从父图接收的固定商品输入和重试轮次。"""
 
     session_id: str
+    shop_id: NotRequired[str]
     task_id: str | None
     product_name: str | None
     image_urls: list[str]
@@ -170,7 +172,7 @@ def _checkpointable_node(name, handler):
     return run
 
 
-def create_title_capability_graph() -> StateGraph:
+def create_title_capability_graph(*, artifact_store: ArtifactRepository | None = None) -> StateGraph:
     """创建 Title Capability Graph (LangGraph 1.x)。
 
     完整的 Phase 2 流程（对照开发文档和实际工作流）：
@@ -214,7 +216,11 @@ def create_title_capability_graph() -> StateGraph:
     add_node("semantic_review", semantic_review_node)
     add_node("identify_issues", identify_issues_node)
     add_node("repair_slots", repair_slots_node)
-    graph.add_node("finalize", finalize_node, metadata={"listing_scope": "title"})
+    graph.add_node(
+        "finalize",
+        lambda state: finalize_node(state, artifact_store=artifact_store),
+        metadata={"listing_scope": "title"},
+    )
 
     # 定义边
     stages = [
@@ -359,6 +365,9 @@ def collect_image_search_node(state):
                 + quote(asset_id, safe="")
                 + "/content"
             )
+            shop_id = state.get("shop_id")
+            if shop_id and shop_id != "jumiao":
+                value += "?" + urlencode({"shop_id": shop_id})
         with ImageSearchCollectorHttpAdapter(
             base_url=settings.image_search_base_url,
             api_token=settings.image_search_api_token.get_secret_value(),
@@ -1135,7 +1144,9 @@ def decide_continue_repair(state: TitleGraphState) -> str:
     return "continue"
 
 
-def finalize_node(state: TitleGraphState) -> dict:
+def finalize_node(
+    state: TitleGraphState, *, artifact_store: ArtifactRepository | None = None
+) -> dict:
     """最终评估结果并持久化。"""
     candidates = state.get("seen_titles") or state.get("candidates", [])
     ranked_locked = _rank_locked_candidates(
@@ -1162,17 +1173,34 @@ def finalize_node(state: TitleGraphState) -> dict:
         TitleReviewCandidate.model_validate(item) for item in state.get("review_candidates", [])
     ]
 
+    plan = state.get("normalized_keyword_plan") or {}
+    blocked = set(plan.get("blocked_terms") or [])
+    blocked.update(item["term_text"] for item in plan.get("blocked_keywords") or [])
+    points = [
+        item["term_text"] for item in plan.get("usable_keywords") or []
+        if item.get("category") in {"selling_point", "selling_point_words"}
+        and item["term_text"] not in blocked
+    ]
+    if not points:
+        parsed = state.get("competitor_parse_result") or {}
+        titles = (state.get("competitor_cleaning_result") or {}).get("clean_titles") or []
+        points = [
+            word for word in (parsed.get("keyword_groups") or {}).get("selling_point_words") or []
+            if word not in blocked and any(word in title for title in titles)
+        ]
+    result.selling_points = list(dict.fromkeys(point.strip() for point in points if point.strip()))
+
     # 持久化结果到 Artifact Store
     if session_id:
         try:
-            store = TitleResultStore(ArtifactStore(Settings().resolved_output_dir))
+            if artifact_store is None:
+                artifact_store = ArtifactStore(Settings().resolved_output_dir)
+            store = TitleResultStore(artifact_store)
             store.save_result(
                 task_id=state.get("task_id") or session_id,
                 result=result,
                 version="v1",
             )
-            # artifact_ref 已保存，不需要设置到 result 对象上
-            # 因为 TitleCapabilityResult 模型中没有 artifact_ref 字段
         except Exception as e:
             # 持久化失败不影响主流程
             print(f"Warning: Failed to save title result: {e}")

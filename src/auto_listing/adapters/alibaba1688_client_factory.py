@@ -6,6 +6,7 @@ import httpx
 
 from auto_listing.adapters.alibaba1688_client import Alibaba1688Client
 from auto_listing.services.shop_credential_manager import ShopCredentialManager
+from auto_listing.storage.shop_credential_repository import ShopCredentialNotFoundError
 
 
 class Alibaba1688ClientFactory:
@@ -21,6 +22,8 @@ class Alibaba1688ClientFactory:
         self,
         credential_manager: ShopCredentialManager,
         http_client: httpx.Client,
+        *,
+        managed_clients: dict[str, tuple[str, Alibaba1688Client]] | None = None,
     ) -> None:
         """初始化工厂。
 
@@ -30,43 +33,32 @@ class Alibaba1688ClientFactory:
         """
         self.credential_manager = credential_manager
         self.http_client = http_client
+        self.managed_clients = managed_clients or {}
 
-    def create_client(self, shop_id: str) -> Alibaba1688Client:
-        """根据shop_id创建1688客户端。
+    def accounts(self) -> dict[str, str]:
+        """目录和接收服务使用同一套绑定，独立凭证的停用状态优先。"""
+        accounts = {shop_id: binding[0] for shop_id, binding in self.managed_clients.items()}
+        for item in self.credential_manager.list_shops(active_only=False):
+            if item.is_active:
+                accounts[item.shop_id] = item.member_id
+            else:
+                accounts.pop(item.shop_id, None)
+        return accounts
 
-        Args:
-            shop_id: 店铺ID
-
-        Returns:
-            Alibaba1688Client实例，token已刷新
-
-        Raises:
-            ShopCredentialNotFoundError: 店铺不存在
-            TokenRefreshError: Token刷新失败
-        """
-        credential = self.credential_manager.get_credential(shop_id)
-
-        # 获取有效token（自动刷新）
-        access_token = self.credential_manager.get_valid_token(shop_id)
+    def create_client(self, shop_id: str) -> Alibaba1688Client | None:
+        """按登记店铺绑定客户端，实际调用平台时才读取并刷新令牌。"""
+        try:
+            credential = self.credential_manager.get_credential(shop_id)
+        except ShopCredentialNotFoundError:
+            binding = self.managed_clients.get(shop_id)
+            return binding[1] if binding else None
+        if not credential.is_active:
+            return None
 
         return Alibaba1688Client(
             app_key=credential.app_key,
             app_secret=credential.app_secret.get_secret_value(),
-            access_token=access_token,
+            access_token="",
             http_client=self.http_client,
+            access_token_provider=lambda: self.credential_manager.get_valid_token(shop_id),
         )
-
-    def create_default_client(self) -> Alibaba1688Client | None:
-        """创建默认店铺的客户端（第一个启用的店铺）。
-
-        Returns:
-            Alibaba1688Client实例，如果没有配置店铺则返回None
-        """
-        shops = self.credential_manager.list_shops(active_only=True)
-        if not shops:
-            return None
-        return self.create_client(shops[0].shop_id)
-
-    def has_any_shop(self) -> bool:
-        """检查是否配置了任何店铺。"""
-        return bool(self.credential_manager.list_shops(active_only=True))

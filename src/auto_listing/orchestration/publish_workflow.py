@@ -15,6 +15,7 @@ from auto_listing.application.ports import (
 )
 from auto_listing.domain.errors import (
     AlibabaApiError,
+    AutoListingError,
     PublishPreconditionError,
     PublishRejectedError,
     PublishUnknownError,
@@ -54,6 +55,7 @@ class PublishWorkflow:
             return self._publish_manual(job_id, confirmation)
 
     def _publish_manual(self, job_id, confirmation):
+        """按人工确认信息提交未开启自动发布的任务。"""
         task = self.task_repository.load(job_id)
         if task.auto_publish:
             raise PublishPreconditionError("任务已开启自动发布，禁止人工发布入口并发提交")
@@ -71,10 +73,12 @@ class PublishWorkflow:
             return self._publish_once(job_id)
 
     def _task_lock(self, job_id):
+        """获取当前任务的发布互斥锁。"""
         lock = getattr(self.artifacts, "task_lock", None)
         return lock(job_id) if lock else nullcontext()
 
     def _assert_legacy_entry_allowed(self, job_id):
+        """防止旧入口绕过商品资料审核。"""
         from auto_listing.services.listing_review_service import REVIEW_PATH
 
         if self.artifacts.exists(job_id, REVIEW_PATH):
@@ -120,6 +124,7 @@ class PublishWorkflow:
                 "UNKNOWN",
             }:
                 raise PublishUnknownError("该任务已有未确认发布意图，已拒绝自动重发")
+        self._check_freight(payload)
         digest = manifest.payload_sha256
         self.artifacts.write_json(
             job_id,
@@ -252,6 +257,30 @@ class PublishWorkflow:
         if not isinstance(result, dict) or result.get("item_id") in (None, ""):
             raise PublishPreconditionError("已发布任务的本地发布回执不合法")
         return result
+
+    def _check_freight(self, payload: PublishPayload) -> None:
+        """已审核的参数可能隔天才发布，提交意图落盘前再核对最终运费选择。"""
+        values = payload.data_body.get("formValues")
+        if not isinstance(values, Mapping) or not isinstance(values.get("freight"), Mapping):
+            return
+        freight = values["freight"]
+        selected = freight.get("freightId")
+        if selected in (None, ""):
+            if freight.get("freightType") == "T":
+                raise PublishPreconditionError("请先选择本店运费模板，再重新准备发布参数")
+            return
+        address = values.get("cbuSendAddress")
+        address_id = address.get("value") if isinstance(address, Mapping) else None
+        if not str(address_id).isdigit() or int(address_id) <= 0:
+            raise PublishPreconditionError("请先选择发货地址，再重新准备发布参数")
+        try:
+            templates = self.publisher.get_freight_templates(payload.cat_id, int(address_id))
+        except AutoListingError as exc:
+            raise PublishPreconditionError("本店运费模板查询失败，尚未提交发布，请稍后重试") from exc
+        if not any(str(item.get("id")) == str(selected) for item in templates):
+            raise PublishPreconditionError(
+                f"运费模板 ID {selected} 不适用于本店当前类目和发货地址，请重新选择并准备发布参数"
+            )
 
     def _record_unknown(
         self,

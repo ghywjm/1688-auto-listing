@@ -32,8 +32,10 @@ def build_title_chain(
     *,
     include_raw: bool = False,
 ) -> Runnable:
-    """星池 Astra 的 Responses 接口不接受标题节点的嵌套 JSON Schema。"""
-    if getattr(model, "use_responses_api", False) and model.model_name == "gpt-6.3-astra":
+    """星池 Responses 通道通过 JSON 模式承载标题节点的嵌套结构。"""
+    if getattr(model, "use_responses_api", False) and model.model_name in {
+        "gpt-6.3-astra", "gpt-6.1-sol",
+    }:
         prompt = prompt + HumanMessage(
             content=(
                 "请按以下 JSON Schema 只输出一个完整的 JSON 对象，须包含全部必填字段，"

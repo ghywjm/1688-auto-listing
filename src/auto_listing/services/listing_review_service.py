@@ -6,6 +6,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
+from auto_listing.domain.attribute_facts import JushuitanProductFacts
 from auto_listing.domain.draft import (
     DraftAttribute,
     DraftCategory,
@@ -29,6 +30,7 @@ from auto_listing.domain.errors import (
 from auto_listing.domain.listing_review import ListingReview, WorkingProduct
 from auto_listing.domain.task import TaskState
 from auto_listing.services.attribute_result_v2_assembler import build_preflight_data_body
+from auto_listing.services.attribute_form_resolver import AttributeFormResolver
 from auto_listing.services.draft_validation_service import validate_attribute_values
 from auto_listing.services.pricing_sku_compatibility import PricingSkuCompatibilityProtocol
 from auto_listing.services.operations_workbook_service import OperationsProfileResolver
@@ -37,6 +39,7 @@ from auto_listing.services.schema_service import (
     merge_sub_schema,
     parse_schema,
 )
+from auto_listing.services.core_selling_point_service import with_core_selling_point
 from auto_listing.services.title_validator import calculate_char_units
 
 REVIEW_PATH = "listing_review.json"
@@ -44,10 +47,12 @@ EDITABLE = frozenset(
     {
         "selected_title",
         "attributes",
+        "custom_attributes",
         "sale_properties",
         "skus",
         "images",
         "videos",
+        "measurement",
         "intelligent_detail",
         "logistics",
         "trade",
@@ -64,6 +69,7 @@ PROTECTED_STATES = {
 
 
 class ListingReviewService:
+    """汇总各分支资料并管理人工修订和发布前校验。"""
     def __init__(
         self,
         tasks,
@@ -75,6 +81,7 @@ class ListingReviewService:
         input_dir=None,
         operations_workbook=None,
     ):
+        """接入任务、草稿、产物和资料预检依赖。"""
         self.tasks, self.drafts, self.artifacts = tasks, drafts, artifacts
         self.category_service = category_service
         self.payload_workflow, self.publish_workflow = payload_workflow, publish_workflow
@@ -83,6 +90,7 @@ class ListingReviewService:
         self.image_generation_repository = None
 
     def _load(self, task_id):
+        """读取或初始化任务的审核资料。"""
         if self.artifacts.exists(task_id, REVIEW_PATH):
             review = ListingReview.model_validate(self.artifacts.read_json(task_id, REVIEW_PATH))
             if (
@@ -99,12 +107,14 @@ class ListingReviewService:
         )
 
     def _write(self, review):
+        """递增资料版本并持久化。"""
         review.revision += 1
         review.updated_at = datetime.now(UTC)
         self.artifacts.write_json(review.task_id, REVIEW_PATH, review.model_dump(mode="json"))
         return review
 
     def _check(self, review, revision):
+        """检查修改所依据的版本和任务状态。"""
         if review.revision != revision:
             raise RevisionConflictError("商品资料已变化，请刷新后合并修改")
         task = self.tasks.load(review.task_id)
@@ -113,6 +123,7 @@ class ListingReviewService:
         return task
 
     def _invalidate(self, review):
+        """使旧版确认和发布准备结果失效。"""
         review.confirmed_revision = None
         review.assembled_revision = None
         review.prepared_revision = None
@@ -224,6 +235,10 @@ class ListingReviewService:
                             )
                         )
                     )
+                    if "custom_attributes" not in review.manual_fields and raw.get("selling_points"):
+                        incoming["custom_attributes"] = with_core_selling_point(
+                            review.product.custom_attributes, raw["selling_points"]
+                        )
                     if raw.get("selected_title"):
                         incoming["selected_title"] = raw["selected_title"]
                 else:
@@ -340,6 +355,7 @@ class ListingReviewService:
             return self._write(review)
 
     def _collect_attributes(self, task_id, review, raw, incoming):
+        """合并属性结果和可用的中间资料。"""
         output = raw.get("output")
         result = None
         if output:
@@ -396,13 +412,14 @@ class ListingReviewService:
                             self.operations_workbook,
                             category_id=result.category_id,
                             style_code=style_code,
+                            quantity_cost=pricing.quantity_cost,
                         )
                     except WorkflowInputError as exc:
                         review.failures["operations"] = str(exc)
                     else:
                         if rule is None:
                             review.failures["operations"] = (
-                                f"数量报价缺少款式“{style_code}”的运营阶梯配置"
+                                f"款式“{style_code}”没有可用的统一成本或手动报价，请核对聚水潭成本"
                             )
                         else:
                             review.failures.pop("operations", None)
@@ -497,6 +514,7 @@ class ListingReviewService:
                                 combination_key=sku.sku_code,
                                 sale_values=sale_values,
                                 sku_code=sku.sku_code,
+                                barcode=sku.barcode,
                                 sku_id=sku.sku_id,
                                 style_code=sku.style_code,
                                 image_binding_key=sku.image_binding_key,
@@ -521,7 +539,9 @@ class ListingReviewService:
                 DraftSku(
                     combination_key=s["sku_code"],
                     sale_values={},
+                    style_code=facts.get("product_code") or facts["product_name"],
                     sku_code=s["sku_code"],
+                    barcode=s.get("barcode", ""),
                     sku_id=s["sku_id"],
                     stock=s.get("stock"),
                     price=str(s["sale_price"]) if s.get("sale_price") else None,
@@ -533,6 +553,20 @@ class ListingReviewService:
                 )
                 for s in facts.get("skus", [])
             ]
+            selected = incoming.get("category") or review.product.category
+            if selected and self.operations_workbook and "pricing" not in review.manual_fields:
+                category_id = (
+                    selected["category_id"] if isinstance(selected, dict) else selected.category_id
+                )
+                skus = review.product.skus if "skus" in review.manual_fields else incoming["skus"]
+                try:
+                    pricing = self._recover_pricing(facts, skus, category_id, review.manual_fields)
+                except WorkflowInputError as exc:
+                    review.failures["operations"] = str(exc)
+                else:
+                    if pricing:
+                        incoming["pricing"] = pricing
+                        review.failures.pop("operations", None)
         attrs = deepcopy(incoming.get("attributes", review.product.attributes))
         for name, value in (raw.get("selected_attributes") or {}).items():
             if name in attrs:
@@ -548,7 +582,21 @@ class ListingReviewService:
                 )
         incoming["attributes"] = attrs
 
+    def image_context(self, task_id):
+        """只读原子写入的资料快照，不触发商品重新校验或重建。"""
+        if not self.artifacts.exists(task_id, REVIEW_PATH):
+            raise DraftNotFoundError("自动流程尚未交付工作资料")
+        review = self.artifacts.read_json(task_id, REVIEW_PATH)
+        return {
+            "revision": review["revision"],
+            "image_replacements": {
+                key: {"preview_url": item["preview_url"]}
+                for key, item in review.get("image_replacements", {}).items()
+            },
+        }
+
     def get(self, task_id):
+        """读取指定任务的商品资料。"""
         self.tasks.load(task_id)
         with self.artifacts.task_lock(task_id):
             if not self.artifacts.exists(task_id, REVIEW_PATH):
@@ -559,6 +607,7 @@ class ListingReviewService:
             return review
 
     def save(self, task_id, revision, changes):
+        """按预期版本保存人工修改。"""
         if set(changes) - EDITABLE:
             raise ValueError("包含不可编辑的资料字段")
         with self.artifacts.task_lock(task_id):
@@ -567,6 +616,10 @@ class ListingReviewService:
             data = review.product.model_dump(mode="json")
             changed = {key: value for key, value in changes.items() if value != data.get(key)}
             review.product = WorkingProduct.model_validate({**data, **changed})
+            if "measurement" in changed and review.product.measurement:
+                for path in review.product.measurement.paths:
+                    if not self.artifacts._resolve_path(task_id, path).is_file():
+                        raise ValueError("实测图片不在本任务中，请重新上传")
             if not changed:
                 return review
             for key in changed:
@@ -626,6 +679,10 @@ class ListingReviewService:
                 if not raw.get("selected_title"):
                     raise PublishPreconditionError("候选没有可采用的最终标题")
                 incoming["selected_title"] = raw["selected_title"]
+                if "custom_attributes" not in review.manual_fields and raw.get("selling_points"):
+                    incoming["custom_attributes"] = with_core_selling_point(
+                        review.product.custom_attributes, raw["selling_points"]
+                    )
                 incoming["title_candidates"] = (
                     [item["title"] for item in raw["review_candidates"]]
                     if raw.get("review_candidates")
@@ -730,14 +787,14 @@ class ListingReviewService:
             if review.image_generation.get("generation_revision", 0) > generation_revision:
                 return
             value = {"generation_revision": generation_revision, "status": status}
-            if review.image_generation == value and (
-                not failure or review.failures.get("images") == failure
-            ):
+            if review.image_generation == value and review.failures.get("images") == failure:
                 return
             review.image_generation = value
             if failure:
                 review.manual_required = True
                 review.failures["images"] = failure
+            else:
+                review.failures.pop("images", None)
             self._invalidate(review)
             self._write(review)
 
@@ -831,6 +888,7 @@ class ListingReviewService:
             return True
 
     def select_category(self, task_id, revision, category_id):
+        """更新类目并清除不再适用的选择。"""
         if self.category_service is None:
             raise PublishPreconditionError("类目服务未配置")
         category, raw = self.category_service.get_schema_for_category(category_id)
@@ -850,7 +908,14 @@ class ListingReviewService:
                 review.product.sale_properties = {}
                 for sku in review.product.skus:
                     sku.sale_values = {}
+                fixed = AttributeFormResolver().component_values(raw)
+                for key in ("supplyType", "lightCustom"):
+                    review.product.trade.pop(key, None)
+                    if key in fixed:
+                        review.product.trade[key] = fixed[key]
                 review.product.customization = None
+                review.manual_fields = [k for k in review.manual_fields if k != "customization"]
+                review.sources.pop("customization", None)
             self._sync_fields(review.product, schema)
             review.manual_fields = list(
                 dict.fromkeys(
@@ -865,6 +930,7 @@ class ListingReviewService:
 
     @staticmethod
     def _sync_fields(draft, schema, source_attributes=None):
+        """根据当前类目同步字段和已有属性值。"""
         attrs = {}
         sources = source_attributes or {}
         texts = {name: value.text for name, value in draft.attributes.items()}
@@ -894,9 +960,11 @@ class ListingReviewService:
         draft.category.schema_hash = schema.schema_hash
 
     def _validate(self, draft):
+        """收集商品资料中的错误与提示。"""
         issues = []
 
         def issue(field, message, severity="error"):
+            """记录字段问题及严重程度。"""
             issues.append(
                 DraftValidationIssue(
                     code="MATERIALS_INVALID", field=field, message=message, severity=severity
@@ -909,6 +977,12 @@ class ListingReviewService:
             issue("selected_title", "请填写商品标题")
         elif sum(2 if ord(c) > 127 else 1 for c in draft.selected_title) != 60:
             issue("selected_title", "标题未达到内部自动生成的 60 字单位建议", "warning")
+        logistics = draft.trade.get("officialLogistics") or {}
+        if draft.measurement:
+            if draft.measurement.sku_key not in {sku.combination_key for sku in draft.skus}:
+                issue("measurement", "实测图对应规格已变更，请重新选择规格并上传两张实测图")
+        elif logistics.get("measuredImageVerify"):
+            issue("measurement", "实测图验真需要同一规格的重量实测图和长宽高实测图")
         if not draft.images.main_images:
             issue("images.main_images", "请添加商品主图")
         if not draft.skus:
@@ -939,6 +1013,11 @@ class ListingReviewService:
                 issue(f"attributes.{name}", f"{attribute.label}超过平台允许的选项数量")
             if isinstance(max_length, int) and isinstance(value, str) and len(value) > max_length:
                 issue(f"attributes.{name}", f"{attribute.label}超过平台允许的长度")
+        names = [item.propName for item in draft.custom_attributes]
+        if len(set(names)) != len(names):
+            issue("custom_attributes", "自定义属性名称不能重复")
+        if set(names) & {item.label for item in draft.attributes.values()}:
+            issue("custom_attributes", "自定义属性名称不能与已有属性重复")
         required = {name for name, prop in draft.sale_properties.items() if prop.required}
         seen, codes = set(), set()
         for index, sku in enumerate(draft.skus):
@@ -1003,13 +1082,45 @@ class ListingReviewService:
                         issue("pricing", str(item))
         return issues
 
+    def _recover_pricing(self, raw_facts, skus, category_id, manual_fields):
+        """从同款真实 SKU 恢复阶梯报价，保留运营在任务中填写的规格价。"""
+        if "skus" in manual_fields and any(s.price for s in skus):
+            return None
+        facts = JushuitanProductFacts.model_validate(raw_facts)
+        if {s.sku_code for s in skus} != {s.sku_code for s in facts.skus}:
+            return None
+        style = facts.product_code or facts.product_name
+        if any(s.style_code and s.style_code != style for s in skus):
+            return None
+        for sku in skus:
+            sku.style_code = style
+        cost = facts.uniform_cost
+        rule = OperationsProfileResolver().resolve_pricing(
+            self.operations_workbook, category_id=category_id, style_code=style, quantity_cost=cost
+        )
+        if rule is None:
+            return None
+        for sku in skus:
+            sku.price = None
+        return DraftPricing(
+            mode=DraftPricingMode.QUANTITY,
+            quantity_ranges=rule.ranges,
+            quantity_cost=cost,
+            total_sales=sum(s.stock for s in skus if s.stock is not None),
+            matched_rule_id=rule.rule_id,
+            rule_version=rule.rule_version,
+        )
+
     def assemble(self, task_id, revision):
+        """组装草稿供运营复核。"""
         return self._prepare(task_id, revision, assemble_only=True)
 
     def prepare(self, task_id, revision):
+        """为当前资料准备可核对的发布参数。"""
         return self._prepare(task_id, revision, assemble_only=False)
 
     def _prepare(self, task_id, revision, *, assemble_only, require_confirmation=False):
+        """按指定版本组装草稿并按需执行发布预检。"""
         if self.category_service is None or (not assemble_only and self.payload_workflow is None):
             raise PublishPreconditionError("发布准备服务未配置")
         with self.artifacts.task_lock(task_id):
@@ -1063,11 +1174,35 @@ class ListingReviewService:
                     category, raw = self.category_service.get_schema_for_category(
                         draft.category.category_id
                     )
+                    if draft.custom_attributes:
+                        fields = raw.get("data", {}).get("catProp", {}).get("fields", {})
+                        if not fields.get("customizable") or len(draft.custom_attributes) > fields.get("maxCustomItems", 0):
+                            raise ValueError("当前类目不支持这些自定义属性，请按实时类目规则调整")
+                    # 已生成的工作资料也按当前类目的固定项重新预检。
+                    fixed = AttributeFormResolver().component_values(raw)
+                    for key in ("supplyType", "lightCustom", "operateChannel", "officialLogistics", "crossBorderInfo"):
+                        if key in fixed:
+                            draft.trade[key] = fixed[key]
                     automatic_pricing = (
                         "pricing" not in review.manual_fields
                         and draft.pricing.mode is DraftPricingMode.QUANTITY
                     )
                     automatic_logistics = "logistics" not in review.manual_fields
+                    candidate = review.candidates.get("attributes") or {}
+                    facts = (candidate.get("partial_artifacts") or {}).get("jushuitan_facts")
+                    if (
+                        self.operations_workbook
+                        and facts
+                        and "pricing" not in review.manual_fields
+                        and not automatic_pricing
+                    ):
+                        pricing = self._recover_pricing(
+                            facts, draft.skus, category.category_id, review.manual_fields
+                        )
+                        if pricing:
+                            draft.pricing = pricing
+                            review.sources["pricing"] = "operations"
+                            review.failures.pop("operations", None)
                     if self.operations_workbook and (automatic_pricing or automatic_logistics):
                         style_codes = {sku.style_code.strip() for sku in draft.skus}
                         if len(style_codes) != 1 or not all(style_codes):
@@ -1079,14 +1214,16 @@ class ListingReviewService:
                                 self.operations_workbook,
                                 category_id=category.category_id,
                                 style_code=style_code,
+                                quantity_cost=draft.pricing.quantity_cost,
                             )
                             if rule is None:
                                 raise WorkflowInputError(
-                                    f"数量报价缺少款式“{style_code}”的运营阶梯配置"
+                                    f"款式“{style_code}”没有可用的统一成本或手动报价，请核对聚水潭成本"
                                 )
                             draft.pricing = DraftPricing(
                                 mode=DraftPricingMode.QUANTITY,
                                 quantity_ranges=rule.ranges,
+                                quantity_cost=draft.pricing.quantity_cost,
                                 total_sales=draft.pricing.total_sales,
                                 matched_rule_id=rule.rule_id,
                                 rule_version=rule.rule_version,
@@ -1121,11 +1258,12 @@ class ListingReviewService:
                             draft.logistics.update(cbuSendAddress=address, freight=freight)
                             review.sources["logistics"] = "operations"
                         review.failures.pop("operations", None)
+                    saved_attributes = deepcopy(draft.attributes)
                     for _ in range(5):
                         schema = parse_schema(
                             raw, category_id=category.category_id, scene=category.scene
                         )
-                        self._sync_fields(draft, schema)
+                        self._sync_fields(draft, schema, saved_attributes)
                         body = build_preflight_data_body(
                             ProductDraft.model_validate(draft.model_dump()), schema=schema
                         )
@@ -1146,7 +1284,7 @@ class ListingReviewService:
                             break
                     else:
                         raise ValueError("动态属性尚未收敛，请保存并补全新增属性后再次校验")
-                    self._sync_fields(draft, next_schema)
+                    self._sync_fields(draft, next_schema, saved_attributes)
                     for path, value in (
                         ("schema.raw.json", raw),
                         ("schema.normalized.json", next_schema.model_dump(mode="json")),
@@ -1164,8 +1302,15 @@ class ListingReviewService:
                     return self._write(review)
                 formal = ProductDraft.model_validate(draft.model_dump())
                 formal.confirmed = True
-                if formal.customization and formal.customization.enabled:
+                selected = formal.customization and formal.customization.enabled
+                auto_select = (
+                    "customization" not in review.manual_fields
+                    and isinstance(draft.trade.get("supplyType"), list)
+                    and 2 in draft.trade["supplyType"]
+                )
+                if selected or auto_select:
                     from auto_listing.services.customization_service import (
+                        choose_customization,
                         extract_category_path,
                         normalize_custom_query,
                     )
@@ -1177,13 +1322,20 @@ class ListingReviewService:
                         category_id=draft.category.category_id,
                         category_path=path,
                     )
-                    allowed = {p.prop_id: {v.value_id for v in p.values} for p in query.services}
-                    if not formal.customization.selections or any(
-                        not set(s.value_ids) <= allowed.get(s.prop_id, set())
-                        for s in formal.customization.selections
-                    ):
-                        raise ValueError("定制服务选择已失效，请重新查询并选择")
-                    formal.customization.snapshot_id = query.snapshot_id
+                    if not query.services or (auto_select and not selected):
+                        # 无可绑定项仍按现货 + 定制提交，手动清空时不重新推荐。
+                        formal.customization = choose_customization(query, gateway)
+                    else:
+                        allowed = {p.prop_id: {v.value_id for v in p.values} for p in query.services}
+                        single = {p.prop_id for p in query.services if p.type == "radio"}
+                        if any(
+                            (s.prop_id in single and len(s.value_ids) > 1)
+                            or not set(s.value_ids) <= allowed.get(s.prop_id, set())
+                            for s in formal.customization.selections
+                        ):
+                            raise ValueError("定制服务选择已失效，请重新查询并选择")
+                        formal.customization.snapshot_id = query.snapshot_id
+                    draft.customization = formal.customization
                 self._check(review, revision)
                 try:
                     old = self.drafts.load(task_id)
@@ -1275,6 +1427,7 @@ class ListingReviewService:
             return self._write(review)
 
     def upload_image(self, task_id, content):
+        """校验图片并保存为任务内的素材。"""
         from io import BytesIO
         from PIL import Image
 

@@ -59,6 +59,7 @@ class SycmQueryResult(BaseModel):
 
 
 class SycmSkippedQuery(BaseModel):
+    """记录生意参谋跳过的查询及原因。"""
     source: str = "unknown"
     product_name: str
     reason: str
@@ -174,6 +175,7 @@ class SycmCollectorHttpAdapter:
 
     @staticmethod
     def _remaining(deadline: float, job_id: str | None = None) -> float:
+        """计算轮询可用的剩余秒数。"""
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError(
@@ -183,6 +185,7 @@ class SycmCollectorHttpAdapter:
 
     @staticmethod
     def _json(response: httpx.Response) -> dict:
+        """校验采集响应并解析 JSON。"""
         response.raise_for_status()
         try:
             data = response.json()

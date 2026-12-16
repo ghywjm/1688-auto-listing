@@ -9,6 +9,7 @@ __pycache__/
 .coverage
 coverage.xml
 .env
+/.db/
 .DS_Store
 .superpowers/
 server.log
@@ -29,6 +30,7 @@ inputs/*
 !inputs/.gitkeep
 output/*
 !output/.gitkeep
+/config/shops/
 /frontend/node_modules/
 /frontend/dist/
 /frontend/test-results/

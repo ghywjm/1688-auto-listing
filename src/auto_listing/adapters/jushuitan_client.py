@@ -85,7 +85,7 @@ class JushuitanClient:
             raise JushuitanResponseError("聚水潭 SKU 查询响应缺少 datas 数组")
         # flds 会替换默认返回字段，采购价单独按本页 SKU 补查。
         sku_ids = list(dict.fromkeys(str(row["sku_id"]) for row in datas))
-        purchase_prices = {}
+        supplemental = {}
         for start in range(0, len(sku_ids), 20):
             prices = self._call(
                 "/open/sku/query",
@@ -93,16 +93,16 @@ class JushuitanClient:
                     "sku_ids": ",".join(sku_ids[start : start + 20]),
                     "page_index": 1,
                     "page_size": 100,
-                    "flds": "sku_id,purchase_price",
+                    "flds": "sku_id,purchase_price,sku_codes",
                 },
             ).get("data")
             if not isinstance(prices, Mapping) or not isinstance(prices.get("datas"), list):
                 raise JushuitanResponseError("聚水潭采购价查询响应缺少 datas 数组")
-            purchase_prices.update(
-                {str(row["sku_id"]): row.get("purchase_price") for row in prices["datas"]}
-            )
+            supplemental.update({str(row["sku_id"]): row for row in prices["datas"]})
         for row in datas:
-            row["purchase_price"] = purchase_prices.get(str(row["sku_id"]))
+            extra = supplemental.get(str(row["sku_id"]), {})
+            row["purchase_price"] = extra.get("purchase_price")
+            row["sku_codes"] = extra.get("sku_codes", row.get("sku_codes", ""))
         return dict(data)
 
     def _call(

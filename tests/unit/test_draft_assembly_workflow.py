@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,9 @@ from auto_listing.orchestration.draft_assembly_workflow import (
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.draft_store import DraftStore
 from auto_listing.storage.sqlite_task_repository import SQLiteTaskRepository
+from auto_listing.services.operations_workbook_service import OperationsProfileResolver
+from auto_listing.services.payload_service import _build_pricing_values, _resolve_sale_values
+from auto_listing.web.operations_config_routes import OperationsConfig, _workbook_bytes
 from tests.unit.test_attribute_result_v2_assembler import (
     _images,
     _profile,
@@ -217,6 +221,39 @@ def _workflow(
     attribute = AttributeCapabilityResult(execution_status="COMPLETED", business_status="SUCCESS", publishable=True, output=attr.load_result("TASK-1"), final_schema_stable=True)
     workflow.assemble = partial(workflow.assemble, title_capability=title, attribute_capability=attribute, image_groups=_images() if ai.images_complete else None)
     return workflow, repository, artifacts, schema, resolver
+
+
+@pytest.mark.parametrize("minimum,cost,expected", [
+    (1, "2.10", [(1, "2.9000"), (500, "2.4700"), (2000, "2.4000")]),
+    (2, "2.30", [(2, "3.0700"), (500, "2.7100"), (5000, "2.6300")]),
+])
+def test_automatic_prices_flow_from_skus_to_locked_profile_and_payload(tmp_path, minimum, cost, expected):
+    """只有物流映射时，两种自动报价均进入预检、任务快照及最终发布参数。"""
+    workflow, _, artifacts, schema, _ = _workflow(tmp_path)
+    workflow.operations_resolver = OperationsProfileResolver()
+    schema.get_freight_templates = lambda *args: [{"id": 10, "name": "快递模板"}]
+    config = OperationsConfig(
+        minimum_order=minimum,
+        logistics_profiles=[{"style_code": "按动橡皮擦", "freight_template_name": "快递模板"}],
+        pricing_rules=[],
+    )
+    workflow.operations_workbook.write_bytes(_workbook_bytes(config))
+    result = _result()
+    for sku in result.sku_table:
+        sku.cost_price = Decimal(cost)
+    attribute = AttributeCapabilityResult(
+        execution_status="COMPLETED", business_status="SUCCESS", publishable=True,
+        output=result, final_schema_stable=True,
+    )
+    draft = workflow.assemble("TASK-1", attribute_capability=attribute)
+    prices = [{"pricerange_beginAmount": n, "pricerange_price": p} for n, p in expected]
+    assert schema.sub_schema_calls[-1]["data"]["priceRange"] == prices
+    assert _build_pricing_values(draft, _resolve_sale_values(draft))["priceRange"] == prices
+    assert all(sku.price is None for sku in draft.skus)
+    assert artifacts.read_json("TASK-1", OPERATIONS_PROFILE_PATH)["pricing"]["rule_id"] == f"AUTO-COST-{minimum}"
+    config.minimum_order = 3 - minimum
+    workflow.operations_workbook.write_bytes(_workbook_bytes(config))
+    assert workflow.assemble("TASK-1").pricing == draft.pricing
 
 
 def test_assemble_advances_state_and_saves_snapshots(tmp_path: Path) -> None:

@@ -1,16 +1,17 @@
-"""SQLite存储层，管理多个1688店铺的授权凭证。"""
+"""持久化各店铺的 1688 授权凭证。"""
 
 from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import SecretStr
 
 from auto_listing.domain.errors import AutoListingError
 from auto_listing.domain.shop_credential import ShopCredential
+from auto_listing.storage.database import Database, connect_repository, is_postgres
 
 SHOP_CREDENTIAL_SCHEMA_VERSION = 1
 
@@ -20,16 +21,22 @@ class ShopCredentialNotFoundError(AutoListingError):
 
 
 class ShopCredentialRepository:
-    """管理多店铺1688授权凭证的SQLite仓储。"""
+    """按店铺保存和读取 1688 授权。"""
 
-    def __init__(self, database_path: Path) -> None:
+    def __init__(self, database_path: Database) -> None:
         """初始化数据库并创建表结构。"""
-        self.database_path = Path(database_path).resolve()
-        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        self.database = (
+            database_path if is_postgres(database_path) else Path(database_path).resolve()
+        )
+        self.database_path = self.database
+        if not is_postgres(self.database):
+            Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
     def _initialize(self) -> None:
         """创建shop_credentials表和索引。"""
+        if is_postgres(self.database):
+            return
         with closing(self._connect()) as connection:
             # 检查版本
             current_version = connection.execute("PRAGMA user_version").fetchone()[0]
@@ -65,27 +72,18 @@ class ShopCredentialRepository:
                     ON shop_credentials(is_active)
                 """)
 
-                connection.execute(
-                    f"PRAGMA user_version = {SHOP_CREDENTIAL_SCHEMA_VERSION}"
-                )
+                connection.execute(f"PRAGMA user_version = {SHOP_CREDENTIAL_SCHEMA_VERSION}")
                 connection.commit()
 
-    def _connect(self) -> sqlite3.Connection:
-        """创建SQLite连接。"""
-        connection = sqlite3.connect(
-            self.database_path,
-            isolation_level=None,  # autocommit模式
-            timeout=10.0,
-        )
-        connection.row_factory = sqlite3.Row
-        return connection
+    def _connect(self):
+        """使用应用的统一连接，写入操作由事务上下文提交。"""
+        return connect_repository(self.database)
 
     def save(self, credential: ShopCredential) -> None:
         """保存或更新店铺凭证。"""
-        with closing(self._connect()) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
-                connection.execute("""
+        with self._connect() as connection:
+            connection.execute(
+                """
                     INSERT INTO shop_credentials (
                         shop_id, shop_name, member_id, app_key, app_secret,
                         access_token, refresh_token,
@@ -104,18 +102,15 @@ class ShopCredentialRepository:
                         is_active = excluded.is_active,
                         updated_at = excluded.updated_at,
                         last_refresh_at = excluded.last_refresh_at
-                """, self._to_row(credential))
-                connection.execute("COMMIT")
-            except Exception:
-                connection.execute("ROLLBACK")
-                raise
+                """,
+                self._to_row(credential),
+            )
 
     def load(self, shop_id: str) -> ShopCredential:
         """加载指定店铺的凭证。"""
         with closing(self._connect()) as connection:
             row = connection.execute(
-                "SELECT * FROM shop_credentials WHERE shop_id = ?",
-                (shop_id,)
+                "SELECT * FROM shop_credentials WHERE shop_id = ?", (shop_id,)
             ).fetchone()
 
         if row is None:
@@ -127,8 +122,8 @@ class ShopCredentialRepository:
         """根据会员ID加载凭证。"""
         with closing(self._connect()) as connection:
             row = connection.execute(
-                "SELECT * FROM shop_credentials WHERE member_id = ? AND is_active = 1 LIMIT 1",
-                (member_id,)
+                "SELECT * FROM shop_credentials WHERE member_id = ? AND is_active LIMIT 1",
+                (member_id,),
             ).fetchone()
 
         if row is None:
@@ -141,7 +136,7 @@ class ShopCredentialRepository:
         with closing(self._connect()) as connection:
             if active_only:
                 rows = connection.execute(
-                    "SELECT * FROM shop_credentials WHERE is_active = 1 ORDER BY shop_name"
+                    "SELECT * FROM shop_credentials WHERE is_active ORDER BY shop_name"
                 ).fetchall()
             else:
                 rows = connection.execute(
@@ -154,25 +149,21 @@ class ShopCredentialRepository:
         """检查店铺凭证是否存在。"""
         with closing(self._connect()) as connection:
             row = connection.execute(
-                "SELECT 1 FROM shop_credentials WHERE shop_id = ?",
-                (shop_id,)
+                "SELECT 1 FROM shop_credentials WHERE shop_id = ?", (shop_id,)
             ).fetchone()
         return row is not None
 
     def delete(self, shop_id: str) -> None:
         """删除指定店铺的凭证。"""
-        with closing(self._connect()) as connection:
-            connection.execute(
-                "DELETE FROM shop_credentials WHERE shop_id = ?",
-                (shop_id,)
-            )
+        with self._connect() as connection:
+            connection.execute("DELETE FROM shop_credentials WHERE shop_id = ?", (shop_id,))
 
     def set_active(self, shop_id: str, is_active: bool) -> None:
         """设置店铺的启用状态。"""
-        with closing(self._connect()) as connection:
+        with self._connect() as connection:
             result = connection.execute(
                 "UPDATE shop_credentials SET is_active = ?, updated_at = ? WHERE shop_id = ?",
-                (1 if is_active else 0, datetime.utcnow().isoformat(), shop_id)
+                (is_active, datetime.now(UTC).isoformat(), shop_id),
             )
             if result.rowcount == 0:
                 raise ShopCredentialNotFoundError(f"店铺凭证不存在: {shop_id}")
@@ -189,7 +180,7 @@ class ShopCredentialRepository:
             credential.refresh_token.get_secret_value(),
             credential.access_token_expires_at.isoformat(),
             credential.refresh_token_expires_at.isoformat(),
-            1 if credential.is_active else 0,
+            credential.is_active,
             credential.created_at.isoformat(),
             credential.updated_at.isoformat(),
             credential.last_refresh_at.isoformat() if credential.last_refresh_at else None,
@@ -205,14 +196,10 @@ class ShopCredentialRepository:
             app_secret=SecretStr(row["app_secret"]),
             access_token=SecretStr(row["access_token"]),
             refresh_token=SecretStr(row["refresh_token"]),
-            access_token_expires_at=datetime.fromisoformat(row["access_token_expires_at"]),
-            refresh_token_expires_at=datetime.fromisoformat(row["refresh_token_expires_at"]),
-            is_active=bool(row["is_active"]),
-            created_at=datetime.fromisoformat(row["created_at"]),
-            updated_at=datetime.fromisoformat(row["updated_at"]),
-            last_refresh_at=(
-                datetime.fromisoformat(row["last_refresh_at"])
-                if row["last_refresh_at"]
-                else None
-            ),
+            access_token_expires_at=row["access_token_expires_at"],
+            refresh_token_expires_at=row["refresh_token_expires_at"],
+            is_active=row["is_active"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+            last_refresh_at=row["last_refresh_at"],
         )

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+
 import httpx
 from pydantic import SecretStr
 
@@ -17,6 +18,47 @@ logger = logging.getLogger(__name__)
 
 class TokenRefreshError(AutoListingError):
     """Token刷新失败。"""
+
+
+class ShopAccountConflictError(TokenRefreshError):
+    """拒绝使用另一 1688 会员的凭证覆盖既有店铺授权。"""
+
+
+def _check_member(response: dict, bound_member_id: str | None) -> str:
+    """核对授权归属，错误信息不包含平台响应或账号标识。"""
+    member_id = response.get("memberId")
+    if not isinstance(member_id, str) or not member_id.strip():
+        raise ValueError("授权信息缺少有效的 1688 会员编号")
+    member_id = member_id.strip()
+    if bound_member_id and member_id != bound_member_id:
+        raise ShopAccountConflictError("1688 账号与该店铺已绑定的账号不一致，已保留原授权")
+    return member_id
+
+
+def _utc_credential(credential: ShopCredential) -> ShopCredential:
+    """统一仓储时间为 UTC，旧版 SQLite 的无时区时间按 UTC 解读。"""
+    times = {}
+    for field in (
+        "access_token_expires_at",
+        "refresh_token_expires_at",
+        "created_at",
+        "updated_at",
+        "last_refresh_at",
+    ):
+        value = getattr(credential, field)
+        if value is not None:
+            times[field] = value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+    return credential.model_copy(update=times)
+
+
+def _refresh_expiry(response: dict, default: datetime) -> datetime:
+    """按 1688 返回的时区换算有效期，旧式十四位时间沿用 UTC 语义。"""
+    value = response.get("refresh_token_timeout")
+    if not value:
+        return default
+    if len(value) == 14:
+        value += "+0000"
+    return datetime.strptime(value, "%Y%m%d%H%M%S%z").astimezone(UTC)
 
 
 class ShopCredentialManager:
@@ -44,13 +86,13 @@ class ShopCredentialManager:
 
     def get_valid_token(self, shop_id: str) -> str:
         """获取有效的access_token，如果即将过期则自动刷新。"""
-        credential = self.repository.load(shop_id)
+        credential = self.get_credential(shop_id)
 
         if not credential.is_active:
             raise TokenRefreshError(f"店铺 {shop_id} 已被禁用")
 
         # 检查是否需要刷新
-        now = datetime.utcnow()
+        now = datetime.now(UTC)
         if credential.access_token_expires_at - now < self._refresh_threshold:
             logger.info(f"Token即将过期，自动刷新: {shop_id}")
             credential = self._refresh_token(credential)
@@ -59,11 +101,11 @@ class ShopCredentialManager:
 
     def get_credential(self, shop_id: str) -> ShopCredential:
         """获取店铺凭证对象。"""
-        return self.repository.load(shop_id)
+        return _utc_credential(self.repository.load(shop_id))
 
     def list_shops(self, active_only: bool = True) -> list[ShopCredential]:
         """列出所有店铺凭证。"""
-        return self.repository.list_all(active_only=active_only)
+        return [_utc_credential(item) for item in self.repository.list_all(active_only=active_only)]
 
     def add_shop(
         self,
@@ -72,6 +114,8 @@ class ShopCredentialManager:
         app_key: str,
         app_secret: str,
         oauth_response: dict,
+        *,
+        bound_accounts: dict[str, str] | None = None,
     ) -> ShopCredential:
         """添加新店铺凭证。
 
@@ -81,42 +125,34 @@ class ShopCredentialManager:
             app_key: 应用Key
             app_secret: 应用密钥
             oauth_response: OAuth getToken接口返回的JSON
+            bound_accounts: 当前有效账号映射，包含尚未写入凭证库的环境授权
 
         Returns:
             保存后的店铺凭证
         """
-        # 解析OAuth响应
-        access_token = oauth_response["access_token"]
-        refresh_token = oauth_response["refresh_token"]
-        expires_in = int(oauth_response["expires_in"])  # 秒
-        member_id = oauth_response["memberId"]
-
-        # 解析refresh_token过期时间
-        refresh_token_timeout = oauth_response.get("refresh_token_timeout", "")
-        if refresh_token_timeout:
-            # 格式: "20260820120000+0800"
-            refresh_expires_at = datetime.strptime(
-                refresh_token_timeout[:14], "%Y%m%d%H%M%S"
-            )
-        else:
-            # 默认6个月
-            refresh_expires_at = datetime.utcnow() + timedelta(days=180)
-
-        now = datetime.utcnow()
+        # 已停用的授权仍占用原账号，以免重新启用后两个店铺共用一个身份。
+        registered = {item.shop_id: item for item in self.list_shops(active_only=False)}
+        existing = registered.get(shop_id)
+        accounts = dict(bound_accounts or {})
+        accounts.update((key, item.member_id) for key, item in registered.items())
+        member_id = _check_member(oauth_response, accounts.get(shop_id))
+        if any(key != shop_id and value == member_id for key, value in accounts.items()):
+            raise ShopAccountConflictError("该 1688 账号已绑定其他店铺，请检查授权信息")
+        now = datetime.now(UTC)
         credential = ShopCredential(
             shop_id=shop_id,
             shop_name=shop_name,
             member_id=member_id,
             app_key=app_key,
             app_secret=SecretStr(app_secret),
-            access_token=SecretStr(access_token),
-            refresh_token=SecretStr(refresh_token),
-            access_token_expires_at=now + timedelta(seconds=expires_in),
-            refresh_token_expires_at=refresh_expires_at,
-            is_active=True,
-            created_at=now,
+            access_token=SecretStr(oauth_response["access_token"]),
+            refresh_token=SecretStr(oauth_response["refresh_token"]),
+            access_token_expires_at=now + timedelta(seconds=int(oauth_response["expires_in"])),
+            refresh_token_expires_at=_refresh_expiry(oauth_response, now + timedelta(days=180)),
+            is_active=existing.is_active if existing else True,
+            created_at=existing.created_at if existing else now,
             updated_at=now,
-            last_refresh_at=None,
+            last_refresh_at=existing.last_refresh_at if existing else None,
         )
 
         self.repository.save(credential)
@@ -129,26 +165,17 @@ class ShopCredentialManager:
         oauth_response: dict,
     ) -> ShopCredential:
         """更新店铺凭证（用于手动更换refresh_token）。"""
-        credential = self.repository.load(shop_id)
-
-        # 更新token信息
-        access_token = oauth_response["access_token"]
-        refresh_token = oauth_response["refresh_token"]
-        expires_in = int(oauth_response["expires_in"])
-
-        refresh_token_timeout = oauth_response.get("refresh_token_timeout", "")
-        if refresh_token_timeout:
-            refresh_expires_at = datetime.strptime(
-                refresh_token_timeout[:14], "%Y%m%d%H%M%S"
-            )
-        else:
-            refresh_expires_at = datetime.utcnow() + timedelta(days=180)
-
-        now = datetime.utcnow()
-        credential.access_token = SecretStr(access_token)
-        credential.refresh_token = SecretStr(refresh_token)
-        credential.access_token_expires_at = now + timedelta(seconds=expires_in)
-        credential.refresh_token_expires_at = refresh_expires_at
+        credential = self.get_credential(shop_id)
+        _check_member(oauth_response, credential.member_id)
+        now = datetime.now(UTC)
+        credential.access_token = SecretStr(oauth_response["access_token"])
+        credential.refresh_token = SecretStr(oauth_response["refresh_token"])
+        credential.access_token_expires_at = now + timedelta(
+            seconds=int(oauth_response["expires_in"])
+        )
+        credential.refresh_token_expires_at = _refresh_expiry(
+            oauth_response, now + timedelta(days=180)
+        )
         credential.updated_at = now
 
         self.repository.save(credential)
@@ -168,7 +195,7 @@ class ShopCredentialManager:
 
     def refresh_shop_token(self, shop_id: str) -> ShopCredential:
         """手动刷新指定店铺的token。"""
-        credential = self.repository.load(shop_id)
+        credential = self.get_credential(shop_id)
         return self._refresh_token(credential)
 
     def refresh_all_shops(self) -> dict[str, str]:
@@ -178,9 +205,9 @@ class ShopCredentialManager:
             店铺刷新结果 {shop_id: "success" | "skipped" | "error: ..."}
         """
         results = {}
-        now = datetime.utcnow()
+        now = datetime.now(UTC)
 
-        for credential in self.repository.list_all(active_only=True):
+        for credential in self.list_shops(active_only=True):
             shop_id = credential.shop_id
 
             # 判断是否需要刷新
@@ -191,10 +218,9 @@ class ShopCredentialManager:
             try:
                 self._refresh_token(credential)
                 results[shop_id] = "success"
-            except Exception as e:
-                error_msg = f"error: {e}"
-                results[shop_id] = error_msg
-                logger.error(f"店铺 {shop_id} token刷新失败: {e}")
+            except TokenRefreshError as exc:
+                results[shop_id] = f"error: {exc}"
+                logger.error("店铺 %s 授权刷新失败，%s", shop_id, exc)
 
         return results
 
@@ -205,42 +231,36 @@ class ShopCredentialManager:
         socket 可能因中间设备空闲回收而出现 ECONNREFUSED。重试可以让这种
         瞬时错误自愈，避免任务被误标失败。
         """
-        last_error: TokenRefreshError | None = None
-        for attempt in range(self._MAX_REFRESH_RETRIES + 1):
+        attempt = 0
+        while True:
             try:
                 return self._call_token_api(credential)
             except httpx.HTTPError as exc:
-                wrapped = TokenRefreshError(f"网络请求失败: {exc}")
-                wrapped.__cause__ = exc
-                last_error = wrapped
-                if not isinstance(exc, self._RETRYABLE_HTTP_ERRORS):
-                    raise wrapped from exc
-                if attempt >= self._MAX_REFRESH_RETRIES:
-                    logger.warning(
-                        "店铺 %s token刷新连接错误已达上限 (%d) 次，仍失败: %s",
-                        credential.shop_id,
-                        self._MAX_REFRESH_RETRIES + 1,
-                        exc,
-                    )
-                    raise wrapped from exc
+                if (
+                    not isinstance(exc, self._RETRYABLE_HTTP_ERRORS)
+                    or attempt >= self._MAX_REFRESH_RETRIES
+                ):
+                    raise TokenRefreshError("网络请求失败，请稍后重试") from exc
+                attempt += 1
                 logger.info(
                     "店铺 %s token刷新遇到瞬时连接错误，%ss 后重试 (%d/%d): %s",
                     credential.shop_id,
                     self._RETRY_BACKOFF_SECONDS,
-                    attempt + 1,
+                    attempt,
                     self._MAX_REFRESH_RETRIES,
-                    exc,
+                    type(exc).__name__,
                 )
                 time.sleep(self._RETRY_BACKOFF_SECONDS)
+            except TokenRefreshError:
+                raise
             except Exception as exc:
-                raise TokenRefreshError(f"刷新token时发生错误: {exc}") from exc
-        if last_error is not None:
-            raise last_error
-        raise TokenRefreshError("刷新token时发生未知错误")
+                raise TokenRefreshError("授权刷新失败，请检查授权信息或重新授权") from exc
 
     def _call_token_api(self, credential: ShopCredential) -> ShopCredential:
         """单次调用1688 OAuth API，不做重试也不包装网络异常。"""
-        url = f"https://gw.open.1688.com/openapi/param2/1/system.oauth2/getToken/{credential.app_key}"
+        url = (
+            f"https://gw.open.1688.com/openapi/param2/1/system.oauth2/getToken/{credential.app_key}"
+        )
 
         data = {
             "grant_type": "refresh_token",
@@ -255,10 +275,9 @@ class ShopCredentialManager:
 
         # 检查返回结果
         if not result.get("access_token"):
-            raise TokenRefreshError(
-                f"刷新失败: {result.get('errorCode', 'unknown')} - "
-                f"{result.get('errorMessage', 'No error message')}"
-            )
+            raise TokenRefreshError("1688 未返回有效的访问令牌，请重新授权")
+        if "memberId" in result:
+            _check_member(result, credential.member_id)
 
         # 更新凭证
         new_access_token = result["access_token"]
@@ -269,14 +288,10 @@ class ShopCredentialManager:
         if new_refresh_token:
             credential.refresh_token = SecretStr(new_refresh_token)
 
-            # 更新refresh_token过期时间
-            refresh_token_timeout = result.get("refresh_token_timeout", "")
-            if refresh_token_timeout:
-                credential.refresh_token_expires_at = datetime.strptime(
-                    refresh_token_timeout[:14], "%Y%m%d%H%M%S"
-                )
-
-        now = datetime.utcnow()
+        credential.refresh_token_expires_at = _refresh_expiry(
+            result, credential.refresh_token_expires_at
+        )
+        now = datetime.now(UTC)
         credential.access_token = SecretStr(new_access_token)
         credential.access_token_expires_at = now + timedelta(seconds=expires_in)
         credential.updated_at = now

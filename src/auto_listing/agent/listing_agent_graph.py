@@ -36,10 +36,12 @@ class ListingGraphState(TypedDict, total=False):
     """父图保留输入、能力成果、操作次数和确认版本，子图内部状态独立。"""
 
     session_id: str
+    shop_id: str
     task_id: str | None
     product_name: str | None
     category_id: str | None
     category_intent: str | None
+    review_category: dict | None
     sku_colors: list[str]
     image_urls: list[str]
     product_info: str
@@ -108,7 +110,7 @@ def create_listing_agent_graph(
     title = (
         _executor_subgraph("title", title_executor)
         if title_executor
-        else create_title_capability_graph()
+        else create_title_capability_graph(artifact_store=getattr(review_service, "artifacts", None))
     )
     attributes = (
         _executor_subgraph("attributes", attribute_executor)
@@ -156,6 +158,7 @@ def create_listing_agent_graph(
                     key: 1,
                     "session_status": "EXECUTING",
                     "retry_target": name,
+                    "review_category": action.get("review_category"),
                     "handled_command_id": action.get("command_id"),
                 },
                 goto="execute_title" if name == "title" else "execute_attributes",
@@ -327,6 +330,14 @@ async def run_listing_agent(
                         "capability": resume_capability,
                         "command_id": command_id,
                     }
+                    if resume_capability == "attributes" and review_service is not None:
+                        review = review_service.get(snapshot.values["task_id"])
+                        category = review.product.category
+                        if "category" in review.manual_fields and category:
+                            action["review_category"] = {
+                                "category_id": category.category_id,
+                                "category_name": category.name,
+                            }
                 else:
                     if review_service is None:
                         raise ValueError("商品资料服务尚未配置")
@@ -387,6 +398,7 @@ async def run_listing_agent(
             initial = {
                 "graph_version": 2,
                 "session_id": session.session_id,
+                "shop_id": session.shop_id,
                 "task_id": session.active_task_id,
                 "product_name": context.product_name,
                 "category_id": context.category_id,

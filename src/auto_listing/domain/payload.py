@@ -16,6 +16,7 @@ class ImageRole(StrEnum):
     MAIN = "main"
     DETAIL = "detail"
     SKU = "sku"
+    MEASUREMENT = "measurement"
 
 
 class UploadPlanEntry(BaseModel):
@@ -35,6 +36,7 @@ class UploadPlan(BaseModel):
     """表示一个任务全部图片的稳定上传计划和版本化条目。"""
 
     job_id: str
+    detail_prefix_urls: tuple[str, ...] = ()
     entries: list[UploadPlanEntry] = Field(default_factory=list)
 
 

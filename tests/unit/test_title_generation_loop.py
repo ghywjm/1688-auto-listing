@@ -382,3 +382,54 @@ async def test_graph_runs_three_repairs_then_single_title_fallback(monkeypatch):
     assert result["title_result"].publishable is True
     assert result["title_result"].selected_title == exact_title()
     assert result["title_result"].iterations == 4
+
+
+def test_finalize_reuses_only_available_selling_points_and_excludes_blocked_terms():
+    """验证只复用可用卖点并排除禁用词。"""
+    result = graph.finalize_node({
+        "normalized_keyword_plan": {
+            "usable_keywords": [
+                {"category": "selling_point_words", "term_text": "柔软回弹"},
+                {"category": "selling_point_words", "term_text": "柔软回弹"},
+                {"category": "selling_point_words", "term_text": "错误卖点"},
+                {"category": "attribute_words", "term_text": "黄色"},
+            ],
+            "blocked_terms": ["错误卖点"],
+        },
+        "competitor_parse_result": {"keyword_groups": {"selling_point_words": ["同行其他卖点"]}},
+        "competitor_cleaning_result": {"clean_titles": ["同行其他卖点香蕉玩具"]},
+    })["title_result"]
+    assert result.selling_points == ["柔软回弹"]
+
+
+def test_finalize_falls_back_to_peer_selling_points_with_original_title_evidence():
+    """验证缺少卖点时从有原始标题证据的同行结果提取。"""
+    result = graph.finalize_node({
+        "normalized_keyword_plan": {"blocked_terms": ["不应使用"]},
+        "competitor_parse_result": {"keyword_groups": {
+            "selling_point_words": ["软弹解压", "凭空生成", "不应使用"],
+        }},
+        "competitor_cleaning_result": {"clean_titles": ["香蕉玩具软弹解压不应使用"]},
+    })["title_result"]
+    assert result.selling_points == ["软弹解压"]
+
+
+def test_selling_points_survive_result_storage_and_fill_assembled_draft(tmp_path, monkeypatch):
+    """验证卖点经结果存储后可进入草稿。"""
+    from auto_listing.storage.artifact_store import ArtifactStore
+    from auto_listing.services.title_result_store import TitleResultStore
+    from tests.unit import test_attribute_result_v2_assembler as fixtures
+
+    artifacts = ArtifactStore(tmp_path)
+    graph.finalize_node({
+        "session_id": "points-task", "task_id": "points-task",
+        "normalized_keyword_plan": {"usable_keywords": [
+            {"category": "selling_point_words", "term_text": "柔软回弹"},
+        ]},
+    }, artifact_store=artifacts)
+    assert TitleResultStore(artifacts).load_result("points-task").selling_points == ["柔软回弹"]
+    title = fixtures._title()
+    title.selling_points = ["柔软回弹"]
+    monkeypatch.setattr(fixtures, "_title", lambda: title)
+    draft = fixtures._assemble()
+    assert [(a.propName, a.text) for a in draft.custom_attributes] == [("核心卖点", "柔软回弹")]

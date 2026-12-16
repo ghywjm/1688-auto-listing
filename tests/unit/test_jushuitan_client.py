@@ -48,11 +48,11 @@ def test_query_skus_sends_signed_form_with_product_name() -> None:
                 "sku_ids": "SKU-001",
                 "page_index": 1,
                 "page_size": 100,
-                "flds": "sku_id,purchase_price",
+                "flds": "sku_id,purchase_price,sku_codes",
             }
             return httpx.Response(
                 200,
-                json={"code": 0, "data": {"datas": [{"sku_id": "SKU-001", "purchase_price": 3.5}]}},
+                json={"code": 0, "data": {"datas": [{"sku_id": "SKU-001", "purchase_price": 3.5, "sku_codes": "6901234567890"}]}},
             )
         assert json.loads(form["biz"][0]) == {
             "name": "厨房盐罐",
@@ -103,6 +103,7 @@ def test_query_skus_sends_signed_form_with_product_name() -> None:
             "pack_qty": 400,
             "pack_volume": 400.0,
             "purchase_price": 3.5,
+            "sku_codes": "6901234567890",
         }
     ]
 

@@ -29,6 +29,26 @@ async function mockApi(page: Page, routes: Record<string, Reply | (() => Reply)>
   return requests
 }
 
+test('任务详情可补计量单位并对原生图轮次普通续跑，排队后禁止重复提交', async ({ page }) => {
+  const generation = { selected: true, generation_revision: 2, phase: 'active',
+    remote: { run_no: 3, status: 'failed', available_actions: ['resume'], reason: { code: 'qc_incomplete' } } }
+  await mockApi(page, { ...detail,
+    'GET /api/v2/tasks/F%2B2/review': { json: { ...review, pending_candidates: [],
+      candidates: { attributes: { unresolved_fields: ['cbuUnit'] } } } },
+    'GET /api/v2/tasks/F%2B2/image-generations': { json: [generation] },
+    'POST /api/v2/tasks/F%2B2/image-generations/2/resume': { status: 202, json: { ...generation,
+      commands: [{ operation: 'resume', status: 'pending' }] } },
+  })
+  await page.goto('/03-detail.html?task_id=F%2B2')
+  await expect(page.getByRole('link', { name: '补填计量单位' })).toHaveAttribute('href', /04-product-review/)
+  const request = page.waitForRequest(req => req.url().endsWith('/resume'))
+  await page.getByRole('button', { name: '续跑质检' }).click()
+  expect((await request).postDataJSON()).toEqual({
+    command_id: expect.any(String), expected_run_no: 3, allow_uncertain_replay: false, confirmed_replay: false,
+  })
+  await expect(page.getByRole('button', { name: '续跑已排队' })).toBeDisabled()
+})
+
 test('跨页筛选任务，仅将已完成的手动发布草稿归入已完成，列表可进入详情', async ({ page }) => {
   await mockApi(page, {
     ...detail,

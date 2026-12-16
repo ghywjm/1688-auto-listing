@@ -1,6 +1,6 @@
 """Agent Session 数据库 Schema 和 Repository。
 
-提供 AgentSession 的持久化能力，使用独立的 SQLite 数据库。
+会话数据可保存在独立的 SQLite 文件或 PostgreSQL 的上架专用 schema。
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from pydantic_core import to_jsonable_python
+from auto_listing.storage.database import Database, connect_repository, is_postgres
 from auto_listing.domain.assistant import (
     AssistantAction,
     AssistantActionStatus,
@@ -31,6 +32,7 @@ AGENT_SESSION_SCHEMA = """
 -- Agent Sessions 表
 CREATE TABLE IF NOT EXISTS agent_sessions (
     session_id TEXT PRIMARY KEY,
+    shop_id TEXT NOT NULL DEFAULT 'jumiao',
     status TEXT NOT NULL,
     revision INTEGER NOT NULL DEFAULT 0,
     goal_json TEXT,  -- JSON serialized ListingGoal
@@ -161,18 +163,35 @@ ON agent_assistant_actions(status, expires_at);
 
 
 class SQLiteAgentSessionRepository:
-    """基于 SQLite 的 Agent Session Repository 实现。"""
+    """持久化会话、提交意图和运行事件，兼容原有 SQLite 调用方。"""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Database) -> None:
         """初始化 Repository 并创建表结构。"""
-        self.db_path = db_path
-        self._ensure_schema()
+        self.database = db_path if is_postgres(db_path) else Path(db_path).resolve()
+        self.db_path = None if is_postgres(self.database) else self.database
+        if not is_postgres(self.database):
+            self._ensure_schema()
+
+    def _connect(self):
+        """打开当前后端的短连接事务。"""
+        return connect_repository(self.database)
 
     def _ensure_schema(self) -> None:
         """确保数据库 Schema 存在。"""
+        assert self.db_path is not None
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(self.db_path) as conn:
             conn.executescript(AGENT_SESSION_SCHEMA)
+            if "shop_id" not in {
+                row[1] for row in conn.execute("PRAGMA table_info(agent_sessions)")
+            }:
+                conn.execute(
+                    "ALTER TABLE agent_sessions ADD COLUMN shop_id TEXT NOT NULL DEFAULT 'jumiao'"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_agent_sessions_shop_updated "
+                "ON agent_sessions(shop_id, updated_at)"
+            )
             columns = {
                 str(row[1])
                 for row in conn.execute("PRAGMA table_info(agent_task_commit_intents)").fetchall()
@@ -190,17 +209,19 @@ class SQLiteAgentSessionRepository:
 
         如果 Session 已存在且 revision 不匹配，抛出 InvalidStateTransitionError。
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             # 检查是否存在
             cursor = conn.execute(
-                "SELECT revision FROM agent_sessions WHERE session_id = ?",
+                "SELECT revision, shop_id FROM agent_sessions WHERE session_id = ?",
                 (session.session_id,),
             )
             row = cursor.fetchone()
 
             if row is not None:
+                if row["shop_id"] != session.shop_id:
+                    raise InvalidStateTransitionError(f"会话 {session.session_id} 不能变更所属店铺")
                 # 存在：检查 revision
-                existing_revision = row[0]
+                existing_revision = row["revision"]
                 if existing_revision != session.revision:
                     raise InvalidStateTransitionError(
                         f"Session {session.session_id} revision mismatch: "
@@ -208,7 +229,7 @@ class SQLiteAgentSessionRepository:
                     )
                 # CAS 成功，更新并增加 revision
                 new_revision = session.revision + 1
-                conn.execute(
+                cursor = conn.execute(
                     """
                     UPDATE agent_sessions
                     SET status = ?,
@@ -234,17 +255,22 @@ class SQLiteAgentSessionRepository:
                         session.revision,
                     ),
                 )
+                if cursor.rowcount != 1:
+                    raise InvalidStateTransitionError(
+                        f"Session {session.session_id} revision changed while saving"
+                    )
             else:
                 # 不存在：插入
                 conn.execute(
                     """
                     INSERT INTO agent_sessions (
-                        session_id, status, revision, goal_json, product_context_json,
+                        session_id, shop_id, status, revision, goal_json, product_context_json,
                         active_task_id, last_error, created_at, updated_at, metadata_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         session.session_id,
+                        session.shop_id,
                         session.status.value,
                         session.revision,
                         json.dumps(session.goal.model_dump(mode="json")) if session.goal else None,
@@ -260,13 +286,10 @@ class SQLiteAgentSessionRepository:
 
     def load(self, session_id: str) -> AgentSession:
         """加载 Session，不存在时抛出 KeyError。"""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._connect() as conn:
             cursor = conn.execute(
                 """
-                SELECT session_id, status, revision, goal_json, product_context_json,
-                       active_task_id, last_error, created_at, updated_at, metadata_json
-                FROM agent_sessions
+                SELECT * FROM agent_sessions
                 WHERE session_id = ?
                 """,
                 (session_id,),
@@ -280,63 +303,78 @@ class SQLiteAgentSessionRepository:
 
     def exists(self, session_id: str) -> bool:
         """检查 Session 是否存在。"""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cursor = conn.execute(
                 "SELECT 1 FROM agent_sessions WHERE session_id = ?",
                 (session_id,),
             )
             return cursor.fetchone() is not None
 
-    def list_active_sessions(self, limit: int = 100) -> list[AgentSession]:
-        """列出活跃的 Sessions（按 updated_at 降序）。"""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.execute(
-                """
-                SELECT session_id, status, revision, goal_json, product_context_json,
-                       active_task_id, last_error, created_at, updated_at, metadata_json
-                FROM agent_sessions
-                WHERE status IN ('ACTIVE', 'WAITING_FOR_USER', 'WAITING_EXTERNAL', 'EXECUTING', 'REVIEW_REQUIRED')
-                ORDER BY updated_at DESC
-                LIMIT ?
-                """,
-                (limit,),
+    def list_sessions(
+        self, limit: int = 100, *, shop_id: str | None = None, active_only: bool = False
+    ) -> list[AgentSession]:
+        """按店铺和活跃状态筛选，最近更新的会话优先。"""
+        conditions = []
+        parameters: list[object] = []
+        if shop_id is not None:
+            conditions.append("shop_id = ?")
+            parameters.append(shop_id)
+        if active_only:
+            conditions.append(
+                "status IN ('ACTIVE', 'WAITING_FOR_USER', 'WAITING_EXTERNAL', 'EXECUTING', 'REVIEW_REQUIRED')"
             )
-            rows = cursor.fetchall()
-
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM agent_sessions{where} ORDER BY updated_at DESC, session_id DESC LIMIT ?",
+                (*parameters, limit),
+            ).fetchall()
         return [self._row_to_session(row) for row in rows]
 
-    def find_session_by_task_id(self, task_id: str) -> AgentSession | None:
+    def list_active_sessions(
+        self, limit: int = 100, *, shop_id: str | None = None
+    ) -> list[AgentSession]:
+        """列出活跃会话，保留原有默认查询范围。"""
+        return self.list_sessions(limit, shop_id=shop_id, active_only=True)
+
+    def find_session_by_task_id(
+        self, task_id: str, *, shop_id: str | None = None
+    ) -> AgentSession | None:
         """按关联任务读取最近 Session，包含已完成、失败和停止的历史记录。"""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        owner = " AND shop_id = ?" if shop_id is not None else ""
+        with self._connect() as conn:
             row = conn.execute(
-                """
-                SELECT session_id, status, revision, goal_json, product_context_json,
-                       active_task_id, last_error, created_at, updated_at, metadata_json
-                FROM agent_sessions
-                WHERE active_task_id = ?
+                f"""
+                SELECT * FROM agent_sessions
+                WHERE active_task_id = ?{owner}
                 ORDER BY updated_at DESC, session_id DESC
                 LIMIT 1
                 """,
-                (task_id,),
+                (task_id, shop_id) if shop_id is not None else (task_id,),
             ).fetchone()
         return self._row_to_session(row) if row is not None else None
 
-    def list_unstarted_source_sessions(self, source: str) -> list[AgentSession]:
+    def list_unstarted_source_sessions(
+        self, source: str, *, shop_id: str | None = None
+    ) -> list[AgentSession]:
         """读取已保存输入、尚未产生 Run 的来源 Session。"""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        owner = " AND sessions.shop_id = ?" if shop_id is not None else ""
+        with self._connect() as conn:
+            source_expression = (
+                "sessions.metadata_json ->> 'source'"
+                if is_postgres(self.database)
+                else "json_extract(sessions.metadata_json, '$.source')"
+            )
             rows = conn.execute(
-                """
+                f"""
                 SELECT sessions.* FROM agent_sessions AS sessions
-                WHERE json_extract(sessions.metadata_json, '$.source') = ?
+                WHERE {source_expression} = ?{owner}
                   AND NOT EXISTS (
                     SELECT 1 FROM agent_runs WHERE session_id = sessions.session_id
                   )
                 ORDER BY sessions.created_at, sessions.session_id
                 """,
-                (source,),
+                (source, shop_id) if shop_id is not None else (source,),
             ).fetchall()
         return [self._row_to_session(row) for row in rows]
 
@@ -354,20 +392,21 @@ class SQLiteAgentSessionRepository:
 
         return AgentSession(
             session_id=row["session_id"],
+            shop_id=row["shop_id"],
             status=AgentSessionStatus(row["status"]),
             revision=row["revision"],
             goal=ListingGoal(**goal_data) if goal_data else None,
             product_context=ProductContext(**context_data),
             active_task_id=row["active_task_id"],
             last_error=row["last_error"],
-            created_at=datetime.fromisoformat(row["created_at"]),
-            updated_at=datetime.fromisoformat(row["updated_at"]),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
             metadata=metadata_data,
         )
 
     def save_message(self, message: AgentMessage) -> None:
         """保存消息到数据库。"""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO agent_messages (
@@ -387,8 +426,7 @@ class SQLiteAgentSessionRepository:
 
     def list_messages(self, session_id: str, limit: int = 100) -> list[AgentMessage]:
         """列出 Session 的消息（按时间升序）。"""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._connect() as conn:
             cursor = conn.execute(
                 """
                 SELECT message_id, session_id, role, content, created_at, metadata_json
@@ -407,7 +445,7 @@ class SQLiteAgentSessionRepository:
                 session_id=row["session_id"],
                 role=row["role"],
                 content=row["content"],
-                created_at=datetime.fromisoformat(row["created_at"]),
+                created_at=row["created_at"],
                 metadata=json.loads(row["metadata_json"]) if row["metadata_json"] else {},
             )
             for row in rows
@@ -415,13 +453,19 @@ class SQLiteAgentSessionRepository:
 
     def save_interaction(self, interaction: PendingInteraction) -> None:
         """保存 Interaction。"""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO agent_interactions (
+                INSERT INTO agent_interactions (
                     interaction_id, session_id, type, status, reason_code, message,
                     options_json, answer_json, created_at, resolved_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(interaction_id) DO UPDATE SET
+                    session_id=excluded.session_id, type=excluded.type,
+                    status=excluded.status, reason_code=excluded.reason_code,
+                    message=excluded.message, options_json=excluded.options_json,
+                    answer_json=excluded.answer_json, created_at=excluded.created_at,
+                    resolved_at=excluded.resolved_at
                 """,
                 (
                     interaction.interaction_id,
@@ -445,8 +489,7 @@ class SQLiteAgentSessionRepository:
             PendingInteractionType,
         )
 
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._connect() as conn:
             cursor = conn.execute(
                 """
                 SELECT interaction_id, session_id, type, status, reason_code, message,
@@ -469,24 +512,23 @@ class SQLiteAgentSessionRepository:
                 message=row["message"],
                 options=json.loads(row["options_json"]) if row["options_json"] else [],
                 answer=json.loads(row["answer_json"]) if row["answer_json"] else None,
-                created_at=datetime.fromisoformat(row["created_at"]),
-                resolved_at=datetime.fromisoformat(row["resolved_at"])
-                if row["resolved_at"]
-                else None,
+                created_at=row["created_at"],
+                resolved_at=row["resolved_at"],
             )
             for row in rows
         ]
 
     def save_commit_intent(self, intent: TaskCommitIntent) -> None:
         """保存 Task Commit Intent。"""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute(
                 """
-                INSERT OR IGNORE INTO agent_task_commit_intents (
+                INSERT INTO agent_task_commit_intents (
                     intent_id, session_id, task_id, execution_input_sha256,
                     execution_input_json, album_name, status, created_at,
                     completed_at, last_error
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(intent_id) DO NOTHING
                 """,
                 (
                     intent.intent_id,
@@ -505,8 +547,7 @@ class SQLiteAgentSessionRepository:
 
     def load_commit_intent(self, intent_id: str) -> TaskCommitIntent | None:
         """按 ID 读取 Task Commit Intent。"""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM agent_task_commit_intents WHERE intent_id = ?",
                 (intent_id,),
@@ -515,8 +556,7 @@ class SQLiteAgentSessionRepository:
 
     def list_commit_intents(self, session_id: str) -> list[TaskCommitIntent]:
         """按创建顺序列出 Session 的提交意图。"""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._connect() as conn:
             rows = conn.execute(
                 """
                 SELECT * FROM agent_task_commit_intents
@@ -527,22 +567,24 @@ class SQLiteAgentSessionRepository:
             ).fetchall()
         return [self._row_to_commit_intent(row) for row in rows]
 
-    def list_pending_commit_intents(self) -> list[TaskCommitIntent]:
+    def list_pending_commit_intents(self, *, shop_id: str | None = None) -> list[TaskCommitIntent]:
         """列出所有尚未完成、可在重启后续跑的提交意图。"""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        owner = " AND sessions.shop_id = ?" if shop_id is not None else ""
+        with self._connect() as conn:
             rows = conn.execute(
-                """
-                SELECT * FROM agent_task_commit_intents
-                WHERE status = 'PENDING'
-                ORDER BY created_at, intent_id
-                """
+                f"""
+                SELECT intents.* FROM agent_task_commit_intents AS intents
+                JOIN agent_sessions AS sessions ON sessions.session_id = intents.session_id
+                WHERE intents.status = 'PENDING'{owner}
+                ORDER BY intents.created_at, intents.intent_id
+                """,
+                (shop_id,) if shop_id is not None else (),
             ).fetchall()
         return [self._row_to_commit_intent(row) for row in rows]
 
     def update_commit_intent(self, intent: TaskCommitIntent) -> None:
         """更新提交意图，禁止通过更新改变其归属和输入。"""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cursor = conn.execute(
                 """
                 UPDATE agent_task_commit_intents
@@ -566,11 +608,12 @@ class SQLiteAgentSessionRepository:
 
     def link_session_task(self, session_id: str, task_id: str) -> None:
         """关联 Session 和 Task。"""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute(
                 """
-                INSERT OR IGNORE INTO agent_session_tasks (session_id, task_id, created_at)
+                INSERT INTO agent_session_tasks (session_id, task_id, created_at)
                 VALUES (?, ?, ?)
+                ON CONFLICT(session_id, task_id) DO NOTHING
                 """,
                 (session_id, task_id, datetime.now(UTC).isoformat()),
             )
@@ -578,7 +621,7 @@ class SQLiteAgentSessionRepository:
 
     def list_session_tasks(self, session_id: str) -> list[str]:
         """按关联时间稳定列出 Session 的 Task ID。"""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             rows = conn.execute(
                 """
                 SELECT task_id FROM agent_session_tasks
@@ -587,7 +630,7 @@ class SQLiteAgentSessionRepository:
                 """,
                 (session_id,),
             ).fetchall()
-        return [str(row[0]) for row in rows]
+        return [str(row["task_id"]) for row in rows]
 
     def append_event(
         self,
@@ -597,12 +640,12 @@ class SQLiteAgentSessionRepository:
     ) -> AgentEvent:
         """以数据库自增序号追加一条可恢复事件。"""
         created_at = datetime.now(UTC)
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO agent_events (
                     session_id, event_type, payload_json, created_at
-                ) VALUES (?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?) RETURNING event_id
                 """,
                 (
                     session_id,
@@ -611,7 +654,7 @@ class SQLiteAgentSessionRepository:
                     created_at.isoformat(),
                 ),
             )
-            event_id = int(cursor.lastrowid or 0)
+            event_id = int(cursor.fetchone()["event_id"])
             conn.commit()
         event_payload = json.loads(json.dumps(payload or {}, ensure_ascii=False))
         return AgentEvent(
@@ -630,8 +673,7 @@ class SQLiteAgentSessionRepository:
             raise ValueError("事件读取数量必须在 1 到 1000 之间")
         if after_event_id < 0:
             raise ValueError("事件游标不能为负数")
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._connect() as conn:
             rows = conn.execute(
                 """
                 SELECT event_id, session_id, event_type, payload_json, created_at
@@ -648,14 +690,14 @@ class SQLiteAgentSessionRepository:
                 session_id=row["session_id"],
                 event_type=row["event_type"],
                 payload=json.loads(row["payload_json"]),
-                created_at=datetime.fromisoformat(row["created_at"]),
+                created_at=row["created_at"],
             )
             for row in rows
         ]
 
     def save_agent_run(self, run: AgentRun) -> None:
         """持久化 run 的输入、状态与结果。"""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO agent_runs (
@@ -691,15 +733,13 @@ class SQLiteAgentSessionRepository:
 
     def load_agent_run(self, run_id: str) -> AgentRun | None:
         """按 ID 读取一条 Agent run。"""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._connect() as conn:
             row = conn.execute("SELECT * FROM agent_runs WHERE run_id = ?", (run_id,)).fetchone()
         return self._row_to_agent_run(row) if row is not None else None
 
     def latest_agent_run(self, session_id: str) -> AgentRun | None:
         """读取一个 Session 最近一次 Agent run，包含已完成和等待用户的结果。"""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._connect() as conn:
             row = conn.execute(
                 """
                 SELECT * FROM agent_runs
@@ -713,8 +753,7 @@ class SQLiteAgentSessionRepository:
 
     def list_agent_runs(self, session_id: str) -> list[AgentRun]:
         """按时间倒序读取一个 Session 的全部 Agent run。"""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._connect() as conn:
             rows = conn.execute(
                 """
                 SELECT * FROM agent_runs
@@ -725,36 +764,39 @@ class SQLiteAgentSessionRepository:
             ).fetchall()
         return [self._row_to_agent_run(row) for row in rows]
 
-    def list_runnable_agent_runs(self) -> list[AgentRun]:
+    def list_runnable_agent_runs(self, *, shop_id: str | None = None) -> list[AgentRun]:
         """读取进程中断后应续跑的 PENDING/RUNNING/外部等待 run。"""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        owner = " AND sessions.shop_id = ?" if shop_id is not None else ""
+        with self._connect() as conn:
             rows = conn.execute(
-                """
-                SELECT * FROM agent_runs
-                WHERE status IN ('PENDING', 'RUNNING', 'WAITING_EXTERNAL')
-                ORDER BY started_at, run_id
-                """
+                f"""
+                SELECT runs.* FROM agent_runs AS runs
+                JOIN agent_sessions AS sessions ON sessions.session_id = runs.session_id
+                WHERE runs.status IN ('PENDING', 'RUNNING', 'WAITING_EXTERNAL'){owner}
+                ORDER BY runs.started_at, runs.run_id
+                """,
+                (shop_id,) if shop_id is not None else (),
             ).fetchall()
         return [self._row_to_agent_run(row) for row in rows]
 
     def delete_agent_run(self, run_id: str) -> None:
         """删除 run 记录。"""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute("DELETE FROM agent_runs WHERE run_id = ?", (run_id,))
             conn.commit()
 
     def save_assistant_action(self, action: AssistantAction) -> None:
         """按动作 ID 和幂等键幂等保存助手动作。"""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute(
                 """
-                INSERT OR IGNORE INTO agent_assistant_actions (
+                INSERT INTO agent_assistant_actions (
                     action_id, session_id, task_id, intent, capability,
                     arguments_json, session_revision, task_revision,
                     idempotency_key, status, expires_at, created_at,
                     resolved_at, result_json
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
                 """,
                 (
                     action.action_id,
@@ -781,8 +823,7 @@ class SQLiteAgentSessionRepository:
 
     def load_assistant_action(self, action_id: str) -> AssistantAction:
         """按 ID 读取助手动作。"""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM agent_assistant_actions WHERE action_id = ?",
                 (action_id,),
@@ -795,8 +836,7 @@ class SQLiteAgentSessionRepository:
         self, idempotency_key: str
     ) -> AssistantAction | None:
         """按幂等键读取助手动作。"""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM agent_assistant_actions WHERE idempotency_key = ?",
                 (idempotency_key,),
@@ -805,8 +845,7 @@ class SQLiteAgentSessionRepository:
 
     def list_assistant_actions(self, session_id: str) -> list[AssistantAction]:
         """按创建顺序稳定列出 Session 的助手动作。"""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._connect() as conn:
             rows = conn.execute(
                 """
                 SELECT * FROM agent_assistant_actions
@@ -820,18 +859,18 @@ class SQLiteAgentSessionRepository:
     def claim_assistant_action(self, action_id: str) -> AssistantAction:
         """事务内把未过期 PENDING 动作原子转换为 EXECUTING。"""
         now = datetime.now(UTC)
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            lock_clause = " FOR UPDATE" if is_postgres(self.database) else ""
             row = conn.execute(
-                "SELECT * FROM agent_assistant_actions WHERE action_id = ?",
+                "SELECT * FROM agent_assistant_actions WHERE action_id = ?" + lock_clause,
                 (action_id,),
             ).fetchone()
             if row is None:
                 raise KeyError(f"AssistantAction {action_id} not found")
 
             if row["status"] == AssistantActionStatus.PENDING.value:
-                expires_at = datetime.fromisoformat(row["expires_at"])
+                expires_at = self._row_to_assistant_action(row).expires_at
                 if expires_at <= now:
                     conn.execute(
                         """
@@ -869,7 +908,7 @@ class SQLiteAgentSessionRepository:
 
     def update_assistant_action(self, action: AssistantAction) -> None:
         """只更新动作状态、完成时间和执行结果。"""
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cursor = conn.execute(
                 """
                 UPDATE agent_assistant_actions
@@ -902,10 +941,8 @@ class SQLiteAgentSessionRepository:
             status=AgentRunStatus(row["status"]),
             input_data=json.loads(row["input_json"]),
             result=json.loads(row["result_json"]) if row["result_json"] else None,
-            started_at=datetime.fromisoformat(row["started_at"]),
-            completed_at=(
-                datetime.fromisoformat(row["completed_at"]) if row["completed_at"] else None
-            ),
+            started_at=row["started_at"],
+            completed_at=row["completed_at"],
             error=row["error"],
         )
 
@@ -923,10 +960,8 @@ class SQLiteAgentSessionRepository:
             execution_input_json=execution_input_json,
             album_name=row["album_name"],
             status=row["status"],
-            created_at=datetime.fromisoformat(row["created_at"]),
-            completed_at=(
-                datetime.fromisoformat(row["completed_at"]) if row["completed_at"] else None
-            ),
+            created_at=row["created_at"],
+            completed_at=row["completed_at"],
             last_error=row["last_error"],
         )
 
@@ -944,10 +979,8 @@ class SQLiteAgentSessionRepository:
             task_revision=(int(row["task_revision"]) if row["task_revision"] is not None else None),
             idempotency_key=row["idempotency_key"],
             status=AssistantActionStatus(row["status"]),
-            expires_at=datetime.fromisoformat(row["expires_at"]),
-            created_at=datetime.fromisoformat(row["created_at"]),
-            resolved_at=(
-                datetime.fromisoformat(row["resolved_at"]) if row["resolved_at"] else None
-            ),
+            expires_at=row["expires_at"],
+            created_at=row["created_at"],
+            resolved_at=row["resolved_at"],
             result=json.loads(row["result_json"]) if row["result_json"] else None,
         )

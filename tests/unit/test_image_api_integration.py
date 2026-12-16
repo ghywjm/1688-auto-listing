@@ -1,12 +1,15 @@
 """通过真实上架服务和 HTTP MockTransport 验证协议，不调用外部模型。"""
 
+import asyncio
 from email.parser import BytesParser
 from email.policy import default
 from hashlib import sha256
 from io import BytesIO
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 from threading import Thread
+from unittest.mock import Mock
 
 import httpx
 from fastapi.testclient import TestClient
@@ -142,6 +145,7 @@ class RemoteService:
     def __init__(self):
         """初始化隔离服务事实及响应丢失开关。"""
         self.files = {}
+        self.upload_owners = []
         self.calls = []
         self.created = None
         self.status = "waiting_review"
@@ -203,6 +207,7 @@ class RemoteService:
                 for p in message.iter_parts()
             }
             content = fields["file"]
+            self.upload_owners.append(fields["client_task_id"].decode())
             image_id = "img_" + sha256(content).hexdigest()[:16]
             self.files[image_id] = content
             return httpx.Response(200, json=info(image_id, content))
@@ -289,12 +294,13 @@ class RemoteService:
 
 
 @pytest.fixture
-def setup(tmp_path):
+def setup(tmp_path, request):
     """装配真实上架存储与仅使用 MockTransport 的生图客户端。"""
+    shop_id = getattr(request, "param", "jumiao")
     sessions = SQLiteAgentSessionRepository(tmp_path / "session.db")
-    sessions.save(AgentSession(session_id="session"))
+    sessions.save(AgentSession(session_id="session", shop_id=shop_id))
     tasks = SQLiteTaskRepository(tmp_path / "tasks.db")
-    tasks.create("task")
+    tasks.create("task", shop_id=shop_id)
     sessions.link_session_task("session", "task")
     # link_session_task 保存关联表；真实 commit 也更新 Session 的 active_task_id。
     session = sessions.load("session")
@@ -320,6 +326,122 @@ def setup(tmp_path):
         ImageGenerationRepository(sessions.db_path), client, sessions, assets, tasks, reviews
     )
     return service, remote, spec
+
+
+async def test_poll_loop_continues_after_database_outage(setup, monkeypatch):
+    """首轮读列表失败，下轮继续发送已持久化的同一条审核。"""
+    service, remote, spec = setup
+    service.create("task", 1, spec)
+    service.tick("task", 1)
+    service.queue_command("task", 1, "review", {
+        "command_id": "existing", "review_token": "current-token",
+    })
+    service.poll_seconds = 0.01
+    loop = asyncio.get_running_loop()
+    original = service.repository.list
+    calls = 0
+
+    def read_tasks():
+        """模拟首轮断线，并在下一轮读取成功后结束测试。"""
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ConnectionError("临时断线")
+        loop.call_soon_threadsafe(service.shutdown)
+        return original()
+
+    monkeypatch.setattr(service.repository, "list", read_tasks)
+    await asyncio.wait_for(service.run(), timeout=3)
+    assert calls == 2
+    assert service.repository.commands("task", 1)[0]["status"] == "accepted"
+    assert list(remote.command_payloads) == ["existing"]
+    assert sum(method == "POST" and path.endswith("/review") for method, path, _ in remote.calls) == 1
+
+
+def test_poll_command_failure_does_not_block_other_tasks(setup, monkeypatch):
+    """一条任务的命令查询失败时，仍能继续处理下一条任务。"""
+    service, remote, spec = setup
+    service.create("task", 1, spec)
+    current = service.repository.get("task")
+    other = current.model_copy(update={"task_id": "other", "phase": "stopped"})
+    monkeypatch.setattr(service.repository, "list", lambda: [other, current])
+    commands = service.repository.commands
+
+    def read_commands(task_id, revision):
+        """只让第一条任务的命令查询失败。"""
+        if task_id == "other":
+            raise ConnectionError("临时断线")
+        return commands(task_id, revision)
+
+    monkeypatch.setattr(service.repository, "commands", read_commands)
+    service.poll_once()
+    assert remote.created["client_task_id"] == current.client_task_id
+
+
+def test_preview_uses_verified_candidates_and_private_thumbnails(setup, monkeypatch):
+    """验证缩略图复用已核验原图，并在候选撤销后拒绝访问。"""
+    service, remote, spec = setup
+    service.create("task", 1, spec)
+    service.tick("task", 1)
+    stream = BytesIO()
+    Image.new("RGB", (600, 900), "blue").save(stream, format="PNG")
+    remote.files["candidate"] = stream.getvalue()
+    candidate = {**info("candidate", stream.getvalue()), "width": 600, "height": 900}
+    review = Mock(return_value={"task_id": "it_fixture", "generation_revision": 1,
+                                "run_no": 1, "images": [{"history": [{"image": candidate}]}]})
+    monkeypatch.setattr(service.client, "review", review)
+    app = create_app(task_repository=service.tasks, image_generation_service=service, api_key="test")
+    client = TestClient(app)
+    base = "/api/v2/tasks/task/image-generations/1"
+    path = f"{base}/images/candidate"
+    assert client.get(path).status_code == 401
+    client.headers["X-API-Key"] = "test"
+    assert client.get(base + "/review").headers["cache-control"] == "no-store"
+    context = client.get(base + "/context").json()
+    assert set(context) == {"state", "revision", "image_replacements"}
+    small = client.get(path + "?thumbnail=true")
+    assert small.headers["content-type"] == "image/webp"
+    assert "private" in small.headers["cache-control"]
+    assert Image.open(BytesIO(small.content)).size == (160, 240)
+    assert client.get(path).content == stream.getvalue()
+    assert client.get(path + "?thumbnail=true").content == small.content
+    assert client.get(base + "/images/unknown").status_code == 404
+    assert review.call_count == 1
+    assert sum(p.endswith("/images/candidate") for _, p, _ in remote.calls) == 1
+    review.return_value["images"] = []
+    assert client.get(base + "/review").is_success
+    assert client.get(path).status_code == 404
+
+
+@pytest.mark.parametrize("setup", ["second"], indirect=True)
+def test_inactive_shop_pauses_creation_and_pending_commands_until_reenabled(setup):
+    """停店期间不上传、不轮询、不发送命令，启用后沿用原任务。"""
+    service, remote, spec = setup
+    service.create("task", 1, spec)
+    shops = Mock()
+    shops.get_shop.return_value.is_active = False
+    worker = ImageGenerationService(
+        service.repository, service.client, service.sessions, service.assets, service.tasks,
+        service.reviews, shops=shops,
+    )
+    worker.poll_once()
+    shops.get_shop.assert_called_once_with("second")
+    assert remote.calls == []
+
+    shops.get_shop.return_value.is_active = True
+    worker.poll_once()
+    assert remote.created["client_task_id"] == service.repository.get("task").client_task_id
+    worker.queue_command("task", 1, "stop", {"command_id": "stop"})
+    shops.get_shop.return_value.is_active = False
+    remote.calls.clear()
+    worker.poll_once()
+    assert remote.calls == []
+    assert worker.get("task")["commands"][0]["status"] == "pending"
+
+    shops.get_shop.return_value.is_active = True
+    worker.poll_once()
+    assert remote.status == "stopped"
+    assert all(path != "/v2/tasks" for _, path, _ in remote.calls)
 
 
 def test_full_input_excludes_obsolete_fields_and_requires_explicit_variants(setup):
@@ -534,6 +656,51 @@ def test_operator_replacement_for_dropped_slot_is_adopted(setup, monkeypatch):
     assert adopted.product.images.detail_images == [replacement_url]
 
 
+def test_resumed_review_clears_stale_image_failure_once(setup):
+    """补检恢复后只移除图片旧报错，保留人工审核和其他分支的错误。"""
+    service, remote, spec = setup
+    service.create("task", 1, spec)
+    service.tick("task", 1)
+    review = service.reviews.get("task")
+    review.failures.update(images="上次质检未完成", title="标题待处理")
+    review.manual_required = True
+    service.reviews._write(review)
+    service.tick("task", 1)
+    restored = service.reviews.get("task")
+    assert restored.failures == {"title": "标题待处理"}
+    assert restored.manual_required
+    assert restored.image_generation["status"] == "pending"
+    service.tick("task", 1)
+    assert service.reviews.get("task").revision == restored.revision
+
+
+def test_delivery_reuses_only_matching_preview_originals(setup, monkeypatch):
+    """命中原图直接归档，损坏或仅有缩略图时重新下载对应原图。"""
+    service, remote, spec = setup
+    service.create("task", 1, spec)
+    service.tick("task", 1)
+    remote.status = "done"
+    images = service.client.delivery("it_fixture").images
+    first, second, third = images
+    monkeypatch.setattr(service.client, "review", Mock(return_value={
+        "task_id": "it_fixture", "generation_revision": 1,
+        "images": [{"history": [{"image": first.model_dump()}]}],
+    }))
+    service.preview("task", 1, first.image_id, thumbnail=True)
+    service.artifacts.write_bytes("task", f"image-api/g1/previews/{second.sha256}", b"bad")
+    service.artifacts.write_bytes("task", f"image-api/g1/previews/{third.sha256}.240.webp", b"small")
+    remote.calls.clear()
+    service.tick("task", 1)
+    result = service.get("task")
+    assert result["import_status"] == "ready"
+    assert [path.rsplit("/", 1)[-1] for _, path, _ in remote.calls if "/images/" in path] == [
+        second.image_id, third.image_id,
+    ]
+    for image in images:
+        original = Path(result["files"][image.image_id]["original_path"])
+        assert original.read_bytes() == remote.files[image.image_id]
+
+
 def test_download_failure_retries_download_and_keeps_generation(setup):
     """验证文件导入失败只重下载，不重新生成。"""
     service, remote, spec = setup
@@ -583,6 +750,7 @@ def test_task_list_and_detail_read_selected_image_status_without_remote_calls(se
     client = TestClient(create_app(task_repository=service.tasks, image_generation_service=service))
 
     def check_status(status):
+        """核对生图任务的状态响应。"""
         remote.calls.clear()
         rows = client.get("/api/v2/tasks").json()["items"]
         workflows = {row["task_id"]: row["workflows"] for row in rows}
@@ -817,8 +985,39 @@ def test_cleanup_requires_remote_stop_confirmation(setup):
     with pytest.raises(TaskDeletionNotAllowedError, match="停止尚未确认"):
         cleanup.delete_manual("task", expected_revision=stopped.revision)
     service.tick("task", 1)
+    previous_request = service.repository.get("task").client_request_id
+    previous_owner = remote.created["client_task_id"]
     cleanup.delete_manual("task", expected_revision=stopped.revision)
     assert service.repository.list("task") == []
+    # 同一飞书行重新领取时，商品编号和首版版本号均会重复。
+    service.tasks.create("task", shop_id="jumiao")
+    service.create("task", 1, spec)
+    new_request = service.repository.get("task").client_request_id
+    assert new_request != previous_request
+    service.create("task", 1, spec)
+    assert service.repository.get("task").client_request_id == new_request
+    service.tick("task", 1)
+    new_owner = remote.created["client_task_id"]
+    assert new_owner != previous_owner
+    assert remote.upload_owners == [previous_owner, new_owner]
+    assert service.get("task")["phase"] == "active"
+    service.create("task", 2, spec)
+    assert service.repository.get("task", 2).client_task_id == new_owner
+
+
+def test_existing_image_record_keeps_original_remote_owner(setup):
+    """升级前已发出的请求必须按旧商品号找回，不能另发创建请求。"""
+    service, remote, spec = setup
+    service.create("task", 1, spec)
+    record = service.repository.get("task")
+    legacy = record.model_validate(record.model_dump(exclude={"client_task_id"}))
+    service.repository.save(legacy)
+    remote.lose_create = True
+    service.tick("task", 1)
+    service.tick("task", 1)
+    assert remote.created["client_task_id"] == "task"
+    assert service.get("task")["phase"] == "active"
+    assert sum(path == "/v2/tasks" for _, path, _ in remote.calls) == 1
 
 
 def test_persistent_manual_takeover_is_authoritative_for_assembly(setup):

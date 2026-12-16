@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>asia.binle.listing-collect</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/ssh</string>
+    <string>-F</string><string>/dev/null</string>
+    <string>-NT</string>
+    <string>-i</string><string>~/.ssh/listing-collect-mac</string>
+    <string>-o</string><string>BatchMode=yes</string>
+    <string>-o</string><string>IdentitiesOnly=yes</string>
+    <string>-o</string><string>StrictHostKeyChecking=yes</string>
+    <string>-o</string><string>ExitOnForwardFailure=yes</string>
+    <string>-o</string><string>ConnectTimeout=12</string>
+    <string>-o</string><string>ServerAliveInterval=20</string>
+    <string>-o</string><string>ServerAliveCountMax=3</string>
+    <string>-R</string><string>127.0.0.1:23000:127.0.0.1:3000</string>
+    <string>-R</string><string>127.0.0.1:25090:127.0.0.1:5090</string>
+    <string>-R</string><string>127.0.0.1:28000:127.0.0.1:8000</string>
+    <string>-R</string><string>127.0.0.1:28500:127.0.0.1:8500</string>
+    <string>-R</string><string>127.0.0.1:25432:127.0.0.1:25432</string>
+    <string>-R</string><string>127.0.0.1:28088:127.0.0.1:8088</string>
+    <string>listing-collect-mac@121.41.228.16</string>
+  </array>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+</dict>
+</plist>

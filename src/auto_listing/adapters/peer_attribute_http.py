@@ -24,7 +24,7 @@ class PeerAttributeHttpAdapter:
         response.raise_for_status()
         return response.json()
 
-    def submit(self, *, image_url, category_name, candidate_limit=20, target_product_count=10, minimum_comment_count=10):
+    def submit(self, *, image_url, category_name, candidate_limit=20, target_product_count=10, minimum_comment_count=0):
         from auto_listing.services.main_image_input import model_image_url
         image_url = model_image_url(image_url, self.max_upload_bytes)
         if not category_name.strip():

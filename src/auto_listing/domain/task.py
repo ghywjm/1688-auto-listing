@@ -107,6 +107,7 @@ class ListingTask(BaseModel):
     """保存新流水线唯一任务状态和持久化版本。"""
 
     task_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    shop_id: str = Field(default="jumiao", frozen=True)
     state: TaskState = TaskState.CREATED
     revision: int = Field(default=0, ge=0)
     created_at: datetime
@@ -137,11 +138,13 @@ def create_listing_task(
     now: datetime | None = None,
     *,
     auto_publish: bool = True,
+    shop_id: str = "jumiao",
 ) -> ListingTask:
     """创建 revision 为零的新流水线任务。"""
     current = now or datetime.now(UTC)
     return ListingTask(
         task_id=task_id,
+        shop_id=shop_id,
         created_at=current,
         updated_at=current,
         auto_publish=auto_publish,

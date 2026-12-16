@@ -80,4 +80,15 @@
   .title-save-row .action-feedback { @apply m-0; }
   .action-feedback[data-kind="error"] { @apply text-fail; }
   .action-feedback[data-kind="ok"] { @apply text-ok; }
+  .shop-message { @apply mx-auto mt-7 w-[calc(100%-56px)] max-w-[1180px]; }
+  .shop-select { @apply max-w-[156px] cursor-pointer rounded-full border border-solid border-line bg-white px-3 py-[7px] font-sans text-[13px] font-semibold text-ink hover:border-hovered max-[500px]:max-w-[110px]; }
+  .shop-dialog { @apply w-[min(520px,calc(100vw-32px))] max-w-none max-h-[calc(100dvh-40px)] overflow-y-auto p-6 text-ink max-[500px]:p-4; }
+  .shop-dialog::backdrop { @apply bg-black/25; }
+  .shop-form { @apply mt-4 grid gap-3.5 text-[13px] break-normal wrap-anywhere; }
+  .shop-fields { @apply grid grid-cols-2 gap-3 max-[500px]:grid-cols-1; }
+  .shop-field { @apply grid min-w-0 gap-1.5 font-semibold; }
+  .shop-field input { @apply min-w-0 rounded-[10px] border border-solid border-line bg-white px-3 py-2 font-sans text-[14px] font-normal text-ink enabled:hover:border-hovered disabled:bg-soft; }
+  .shop-help { @apply m-0 text-[12px] leading-[1.6] font-normal text-muted; }
+  .shop-toggle { @apply flex items-center gap-1.5 font-semibold; }
+  .shop-toggle input { @apply m-0 size-4 accent-ink; }
 }

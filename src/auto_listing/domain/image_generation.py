@@ -174,6 +174,8 @@ class ImageGenerationRecord(BaseModel):
     task_id: str
     session_id: str
     generation_revision: int
+    # 旧记录直接用上架任务号，必须沿用原绑定来查询、审核和交付。
+    client_task_id: str = Field(default_factory=lambda data: data["task_id"])
     client_request_id: str
     input: ImageGenerationInput
     materials: dict[str, dict]

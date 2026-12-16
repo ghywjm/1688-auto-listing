@@ -1,5 +1,5 @@
 import type { Review, Task } from '../api'
-import { cleanError, labelState, policyText } from '../labels'
+import { cleanError, labelState } from '../labels'
 
 export type Run = {
   status: string
@@ -12,8 +12,8 @@ type PublishReview = Pick<Review, 'revision' | 'prepared_revision' | 'assembled_
   | 'publish_policy' | 'issues' | 'failures'>
 
 const terminalMessages: Record<string, string> = {
-  PUBLISHED: '商品已成功发布到 1688，可打开商品链接查看。',
-  PUBLISH_REJECTED: '1688 未接受本次发布，请根据处理提示修改商品资料。',
+  PUBLISHED: '商品已发布到 1688。',
+  PUBLISH_REJECTED: '1688 拒绝发布，请修改商品资料。',
   PUBLISH_UNKNOWN: '发布结果暂时无法确认，请先到 1688 商家后台核对商品。',
   WORKFLOW_STOPPED: '任务已停止。',
 }
@@ -32,8 +32,8 @@ export function publication(task: Pick<Task, 'state' | 'last_error'>, review: Pu
   const ready = task.state === 'READY_FOR_PUBLISH' && confirmed && assembled && prepared
   const status = {
     confirmed, assembled, prepared, canPublish: false, label: labelState(task.state),
-    lead: '请先核对并确认商品资料，之后将组装草稿并进行发布校验。',
-    note: review ? `当前设置为${policyText(review.publish_policy)}。` : '', feedback: '', kind: '',
+    lead: '请先确认商品资料。',
+    note: '', feedback: '', kind: '',
   }
   if (finished(task.state)) {
     status.lead = terminalMessages[task.state]
@@ -57,7 +57,6 @@ export function publication(task: Pick<Task, 'state' | 'last_error'>, review: Pu
       status.feedback = waiting ? '正在等待素材或外部服务，流程恢复后会继续发布。'
         : !run || run.status === 'PENDING' ? '发布请求已提交，正在排队处理。' : '发布请求已提交，正在处理中。'
       status.kind = 'ok'
-      status.note = ''
     } else if (input?.confirm_revision != null || input?.resume_external) {
       const manual = review?.publish_policy === 'DRAFT_ONLY'
       status.label = manual ? '草稿准备中' : '发布准备中'
@@ -78,7 +77,6 @@ export function publication(task: Pick<Task, 'state' | 'last_error'>, review: Pu
   status.canPublish = ready
   if (ready) {
     status.lead = '组装和校验已完成，等待发布。'
-    status.note = '当前任务已准备完成，点击“发布到 1688”继续上架。'
   } else if (blocked) {
     status.label = '校验未通过'
     status.lead = '商品资料或发布校验有待处理问题，请返回商品资料补全。'
@@ -89,7 +87,6 @@ export function publication(task: Pick<Task, 'state' | 'last_error'>, review: Pu
   const problem = run?.error || blocked || run?.result?.error || task.last_error
   if (submission?.isPending) {
     status.feedback = '正在提交发布请求…'
-    status.note = ''
   } else if (submission?.error) {
     status.feedback = `发布提交失败，${submission.error.message}`
   } else if (run && (problem || ['FAILED', 'CANCELLED', 'WAITING_USER'].includes(run.status) || requested)) {
@@ -99,7 +96,6 @@ export function publication(task: Pick<Task, 'state' | 'last_error'>, review: Pu
   }
   if (status.feedback && !submission?.isPending) {
     status.kind = 'error'
-    status.note = ''
     status.lead = '本次处理尚未完成，请查看下方提示。'
   }
   return status

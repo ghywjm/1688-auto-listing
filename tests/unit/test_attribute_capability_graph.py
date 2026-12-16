@@ -58,6 +58,12 @@ def test_submit_journal_prevents_repeat_after_checkpoint_gap(tmp_path):
     assert submitted["peer_task_id"] == "real-task-id"
     assert submitted["peer_started_at"] > 0
     assert submit_peer_data_node(initial(), deps) == submitted
+    retry = {
+        **initial(),
+        "attribute_retry_count": 1,
+        "peer_started_at": submitted["peer_started_at"] + 120,
+    }
+    assert submit_peer_data_node(retry, deps)["peer_started_at"] == retry["peer_started_at"]
     peer.submit.assert_called_once()
 
 
@@ -167,6 +173,7 @@ def test_model_node_only_needs_cleaned_peers_and_main_image():
 
 @pytest.mark.asyncio
 async def test_failures_are_recorded_and_independent_sources_are_attempted():
+    """验证来源失败会被记录且独立来源仍会执行。"""
     result = await create_attribute_capability_graph().compile().ainvoke(initial())
     assert result["attribute_result"].stop_reason == "search_category"
     assert {"search_category", "query_jushuitan", "submit_peer_data"} <= result[

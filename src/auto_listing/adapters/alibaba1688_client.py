@@ -185,6 +185,26 @@ class Alibaba1688Client:
             "result": result,
         }
 
+    def recent_category_offer_ids(self, category_id: int) -> list[int]:
+        """从本账号的在售商品首页取最多三个同类目样本，不全店翻页。"""
+        payload = self._call(
+            "alibaba.product.list.get",
+            {
+                "pageNo": 1,
+                "pageSize": 20,
+                "webSite": "1688",
+                "status": "published",
+                "categoryID": category_id,
+            },
+        )
+        self._raise_top_level_error(payload)
+        rows = payload["result"]["pageResult"].get("resultList") or []
+        return [
+            int(row["productID"])
+            for row in rows
+            if row["status"] == "published" and int(row["categoryID"]) == category_id
+        ][:3]
+
     def query_custom_services(
         self,
         offer_id: int | None,
@@ -339,8 +359,8 @@ class Alibaba1688Client:
     ) -> list[dict[str, object]]:
         """按可选模板 ID 获取当前授权卖家的物流模板详情。"""
         params: dict[str, object] = {
-            "querySubTemplate": query_sub_template,
-            "queryRate": query_rate,
+            "querySubTemplate": str(query_sub_template).lower(),
+            "queryRate": str(query_rate).lower(),
         }
         if template_id is not None:
             params["templateId"] = template_id

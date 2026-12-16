@@ -26,7 +26,7 @@ def test_sqlite_task_repository_persists_task_across_instances(tmp_path: Path) -
     assert loaded == created
     assert loaded.state is TaskState.CREATED
     assert loaded.auto_publish is True
-    assert SQLiteTaskRepository(database).schema_version == 2
+    assert SQLiteTaskRepository(database).schema_version == 3
 
 
 def test_sqlite_task_repository_persists_manual_publish_policy(tmp_path: Path) -> None:
@@ -87,7 +87,7 @@ def test_sqlite_task_repository_migrates_v1_tasks_to_manual_publish(tmp_path: Pa
 
     repository = SQLiteTaskRepository(database)
 
-    assert repository.schema_version == 2
+    assert repository.schema_version == 3
     assert repository.load("OLD-TASK").auto_publish is False
 
 

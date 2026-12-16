@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from auto_listing.domain.draft import DraftImages
+from auto_listing.domain.draft import DraftImages, MeasurementPhotos
 from auto_listing.domain.errors import AssetValidationError
 from auto_listing.domain.payload import (
     ImageRole,
@@ -36,10 +36,12 @@ def build_upload_plan(
     http_client: httpx.Client,
     *,
     local_images: DraftImages | None = None,
+    measurement: MeasurementPhotos | None = None,
     local_root: Path | None = None,
 ) -> UploadPlan:
     """优先读取已本地化图片，缺失时才下载远程 URL 并生成上传计划。"""
     entries: list[UploadPlanEntry] = []
+    evidence = list(measurement.paths) if measurement else []
     for role, urls, local_paths in (
         (ImageRole.MAIN, images.main_images, local_images.main_images if local_images else []),
         (
@@ -48,6 +50,7 @@ def build_upload_plan(
             local_images.detail_images if local_images else [],
         ),
         (ImageRole.SKU, images.sku_images, local_images.sku_images if local_images else []),
+        (ImageRole.MEASUREMENT, evidence, evidence),
     ):
         for position, source_url in enumerate(urls):
             local_path = local_paths[position] if len(local_paths) == len(urls) else None

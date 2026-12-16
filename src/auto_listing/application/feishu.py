@@ -4,6 +4,17 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from pydantic import BaseModel, Field
+
+SHOP_DETAIL_FIELD = "店铺通用详情图"
+
+
+class FeishuAttachment(BaseModel):
+    """飞书附件的下载标识和文件名。"""
+
+    file_token: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    name: str = Field(min_length=1)
+
 
 class FeishuAPIError(RuntimeError):
     """保留可排查的错误信息，避免把请求凭证写入日志。"""

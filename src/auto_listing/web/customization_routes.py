@@ -1,6 +1,7 @@
 """提供给属性工作流调用的 1688 定制服务查询接口。"""
 from typing import Protocol
 from fastapi import APIRouter, HTTPException, Request, status
+from auto_listing.web.shop_scope import shop_runtime
 from pydantic import BaseModel, Field
 from auto_listing.domain.customization import CustomServiceQueryResult
 from auto_listing.services.customization_service import extract_category_path, normalize_custom_query
@@ -29,7 +30,7 @@ def create_customization_router() -> APIRouter:
     @router.post("/query", response_model=CustomServiceQueryResult)
     def query(request_body: CustomizationQueryRequest, request: Request) -> CustomServiceQueryResult:
         """查询并标准化当前类目可用的定制服务。"""
-        gateway = getattr(request.app.state, "workflow_customization_service", None)
+        gateway = shop_runtime(request).workflow_customization_service
         if gateway is None:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="1688定制服务尚未配置")
         try:

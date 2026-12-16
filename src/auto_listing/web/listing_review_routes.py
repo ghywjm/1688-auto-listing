@@ -5,6 +5,7 @@ import re
 from fastapi import APIRouter, HTTPException, Request, UploadFile, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, JsonValue
+from auto_listing.web.shop_scope import shop_runtime
 
 from auto_listing.domain.errors import (
     DraftNotFoundError,
@@ -18,15 +19,18 @@ from auto_listing.domain.errors import (
 
 
 class SaveReviewRequest(BaseModel):
+    """携带人工修改字段和预期版本。"""
     expected_revision: int = Field(ge=0)
     changes: dict[str, JsonValue]
 
 
 class ReviewVersionRequest(BaseModel):
+    """指定操作所依据的审核资料版本。"""
     expected_revision: int = Field(ge=0)
 
 
 class ReviewCategoryRequest(ReviewVersionRequest):
+    """指定要切换的类目和资料版本。"""
     category_id: int = Field(gt=0)
 
 
@@ -37,15 +41,18 @@ class PublishReviewRequest(ReviewVersionRequest):
 
 
 def create_listing_review_router():
+    """注册商品资料审核及素材路由。"""
     router = APIRouter(prefix="/api/v2/tasks/{task_id}/review")
 
     def service(request):
-        value = request.app.state.listing_review_service
+        """获取请求店铺对应的审核服务。"""
+        value = shop_runtime(request).listing_review_service
         if value is None:
             raise HTTPException(503, "商品资料服务尚未配置")
         return value
 
     def invoke(fn, *args):
+        """将业务异常转换为审核接口响应。"""
         try:
             return fn(*args)
         except (DraftNotFoundError, TaskNotFoundError) as exc:
@@ -61,9 +68,10 @@ def create_listing_review_router():
 
     @router.get("")
     def get_review(task_id: str, request: Request):
+        """读取资料及工作流执行状态。"""
         current = service(request)
         repo = request.app.state.agent_session_repository
-        session = repo.find_session_by_task_id(task_id) if repo else None
+        session = repo.find_session_by_task_id(task_id, shop_id=request.state.shop_id) if repo else None
         run = repo.latest_agent_run(session.session_id) if session else None
         if not current.artifacts.exists(task_id, "listing_review.json"):
             if run is not None and run.status.value in {
@@ -92,24 +100,29 @@ def create_listing_review_router():
 
     @router.patch("")
     def save_review(task_id: str, body: SaveReviewRequest, request: Request):
+        """持久化当前任务的人工修改。"""
         return invoke(service(request).save, task_id, body.expected_revision, body.changes)
 
     @router.post("/category")
     def set_category(task_id: str, body: ReviewCategoryRequest, request: Request):
+        """按指定版本切换类目。"""
         return invoke(
             service(request).select_category, task_id, body.expected_revision, body.category_id
         )
 
     @router.post("/input-category")
     def input_category(task_id: str, body: ReviewVersionRequest, request: Request):
+        """根据输入资料恢复类目。"""
         return invoke(service(request).resolve_input_category, task_id, body.expected_revision)
 
     @router.post("/assemble")
     def assemble(task_id: str, body: ReviewVersionRequest, request: Request):
+        """将当前审核资料组装为草稿。"""
         return invoke(service(request).assemble, task_id, body.expected_revision)
 
     @router.get("/schema")
     def get_schema(task_id: str, request: Request):
+        """读取当前商品的类目规则。"""
         current = service(request)
         invoke(current.get, task_id)
         for path in ("review/schema.raw.json", "schema/preflight.raw.json", "schema.raw.json"):
@@ -130,6 +143,7 @@ def create_listing_review_router():
 
     @router.get("/categories")
     def categories(task_id: str, request: Request, keyword: str = Query(min_length=1)):
+        """按关键词查找类目候选。"""
         current = service(request)
         current.tasks.load(task_id)
         if current.category_service is None:
@@ -138,9 +152,10 @@ def create_listing_review_router():
 
     @router.get("/customization")
     def customization(task_id: str, request: Request):
+        """查询本店当前类目可选的定制服务。"""
         current = service(request)
         review = invoke(current.get, task_id)
-        gateway = request.app.state.workflow_customization_service
+        gateway = shop_runtime(request).workflow_customization_service
         if gateway is None or review.product.category is None:
             raise HTTPException(409, "请选择类目并配置定制服务")
         from auto_listing.services.customization_service import (
@@ -159,9 +174,10 @@ def create_listing_review_router():
 
     @router.get("/logistics")
     def logistics(task_id: str, request: Request, address_id: int | None = None):
+        """查询当前店铺的地址和运费模板。"""
         current = service(request)
         review = invoke(current.get, task_id)
-        gateway = request.app.state.workflow_logistics_service
+        gateway = shop_runtime(request).workflow_logistics_service
         if gateway is None or review.product.category is None:
             raise HTTPException(409, "请选择类目并配置物流服务")
         from auto_listing.web.logistics_routes import _normalize_address, _normalize_template_option
@@ -181,6 +197,7 @@ def create_listing_review_router():
 
     @router.get("/asset")
     def asset(task_id: str, request: Request, source: str):
+        """读取当前任务引用的素材。"""
         from pathlib import Path
 
         current = service(request)
@@ -197,6 +214,7 @@ def create_listing_review_router():
 
     @router.post("/prepare")
     def prepare(task_id: str, body: ReviewVersionRequest, request: Request):
+        """生成当前版本的预检结果。"""
         return invoke(service(request).prepare, task_id, body.expected_revision)
 
     async def confirm_review(task_id, body, request, *, publish=False):
@@ -204,7 +222,7 @@ def create_listing_review_router():
         if not body.confirmed:
             raise HTTPException(422, "请明确确认当前版本")
         repo = request.app.state.agent_session_repository
-        session = repo.find_session_by_task_id(task_id) if repo else None
+        session = repo.find_session_by_task_id(task_id, shop_id=request.state.shop_id) if repo else None
         if session is None:
             raise HTTPException(409, "任务没有可恢复的父图 Session")
         from auto_listing.services.agent_run_scheduler import AgentRunAlreadyActiveError
@@ -243,6 +261,7 @@ def create_listing_review_router():
 
     @router.post("/media")
     async def upload(task_id: str, request: Request, file: UploadFile):
+        """接收审核页上传的图片。"""
         content = await file.read(20 * 1024 * 1024 + 1)
         if len(content) > 20 * 1024 * 1024:
             raise HTTPException(413, "图片不能超过 20 MB")
@@ -255,6 +274,7 @@ def create_listing_review_router():
 
     @router.get("/media/{name}")
     def media(task_id: str, name: str, request: Request):
+        """按受限文件名读取审核图片。"""
         if not re.fullmatch(r"[a-f0-9]{64}\.(jpg|png|webp)", name):
             raise HTTPException(404, "素材不存在")
         current = service(request)

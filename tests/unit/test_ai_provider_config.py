@@ -27,16 +27,16 @@ def test_settings_loads_shared_listing_model_configuration(tmp_path, monkeypatch
     assert settings.image_keyword_filter_temperature == 0.25
 
 
-def test_listing_model_default_targets_gpt_63_astra(monkeypatch) -> None:
+def test_listing_model_default_targets_gpt_61_sol(monkeypatch) -> None:
     """标题与属性节点的默认模型应切换到星池的新模型。"""
     monkeypatch.delenv("LISTING_MODEL", raising=False)
     get_model_config.cache_clear()
 
     settings = Settings(_env_file=None)
 
-    assert settings.listing_model == "gpt-6.3-astra"
-    assert get_service_model("title_generator") == "gpt-6.3-astra"
-    assert get_service_model("attribute_relevance") == "gpt-6.3-astra"
+    assert settings.listing_model == "gpt-6.1-sol"
+    assert get_service_model("title_generator") == "gpt-6.1-sol"
+    assert get_service_model("attribute_relevance") == "gpt-6.1-sol"
 
 
 def test_runtime_applies_settings_to_model_registry(monkeypatch) -> None:
@@ -102,6 +102,36 @@ def test_runtime_applies_six_minute_model_request_timeout(monkeypatch) -> None:
 
     assert settings.model_request_timeout_seconds == 360
     assert __import__("os").environ["MODEL_REQUEST_TIMEOUT_SECONDS"] == "360.0"
+
+
+def test_listing_fallback_has_independent_model_protocol_and_headers(monkeypatch) -> None:
+    """切换主模型后，星池备用独立使用 gpt-6.1-sol、Responses 和身份请求头。"""
+    for name in (
+        "LISTING_MODEL", "LISTING_MODEL_PROTOCOL", "LISTING_MODEL_HEADERS",
+        "LISTING_MODEL_FALLBACK_BASE_URL", "LISTING_MODEL_FALLBACK_API_KEY",
+        "LISTING_MODEL_FALLBACK_MODEL", "LISTING_MODEL_FALLBACK_PROTOCOL",
+        "LISTING_MODEL_FALLBACK_HEADERS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings(
+        _env_file=None,
+        listing_model="gpt-6-luna",
+        listing_model_protocol="chat_completions",
+        listing_model_headers={},
+        listing_model_fallback_base_url="https://fallback.example/v1",
+        listing_model_fallback_api_key="test-key",
+        listing_model_fallback_model="gpt-6.1-sol",
+        listing_model_fallback_protocol="responses",
+        listing_model_fallback_headers={"originator": "test-client"},
+    )
+    importlib.import_module("auto_listing.app").configure_model_runtime_environment(settings)
+    primary = get_listing_model_provider()
+    fallback = get_listing_model_provider(fallback=True)
+    assert primary.use_responses_api is False
+    assert primary.default_headers == {}
+    assert fallback.model == "gpt-6.1-sol"
+    assert fallback.use_responses_api is True
+    assert fallback.default_headers == {"originator": "test-client"}
 
 
 def test_settings_loads_and_applies_fallback_model_configuration(monkeypatch) -> None:

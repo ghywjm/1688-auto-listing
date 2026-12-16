@@ -2,7 +2,8 @@ import { Fragment } from 'react'
 import { Button, Card, Chip } from '@heroui/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
-import { api, json, taskPath, type Review, type Task } from '../api'
+import { json, taskPath, type Review, type Task } from '../api'
+import { useShopScope } from '../shops'
 import { cleanError, policyText, productName, tagClass } from '../labels'
 import { Page, usePageRoute, type TaskProps } from '../ui'
 import { finished, publication, type Run } from './model'
@@ -11,10 +12,11 @@ type Snapshot = { task: Task; review: Review | null; reviewError: Error | null; 
 
 export default function Progress({ taskId, taskError, page }: TaskProps & { page: 'assembly' | 'publish' }) {
   const { href } = usePageRoute()
+  const { api, shopQueryKey } = useShopScope()
   const assembly = page === 'assembly'
   const path = taskPath(taskId)
   const client = useQueryClient()
-  const queryKey = ['progress', taskId]
+  const queryKey = shopQueryKey('progress', taskId)
   const query = useQuery<Snapshot>({
     queryKey,
     enabled: !!taskId,
@@ -50,7 +52,7 @@ export default function Progress({ taskId, taskError, page }: TaskProps & { page
   const name = assembly ? '组装' : '发布结果'
 
   return <Page error={error} pending={query.isPending}>
-    <p className="kicker">{assembly ? '商品资料确认之后' : '发布结果'}{task && ` · ${productName(task)}`}</p>
+    {task && <p className="kicker">{productName(task)}</p>}
     <div className="hero">
       <div>
         <h1>{name}</h1>
@@ -77,7 +79,7 @@ export default function Progress({ taskId, taskError, page }: TaskProps & { page
     </div>
     {assembly ? <Assembly status={status} review={review} />
       : <Result task={task} review={review} status={status} />}
-    <p className="note">{!error && (status ? status.note : '正在读取发布设置…')}</p>
+    {!error && status?.note && <p className="note">{status.note}</p>}
   </Page>
 }
 
@@ -98,30 +100,22 @@ function Assembly({ status, review }: Details) {
   return <>
     <div className="lanes">
       <Card className="panel lane">
-        <Card.Header className="lane-top"><Card.Title>组装草稿</Card.Title><Chip className={`tag ${assembled ? 'ok' : 'wait'}`}>
+        <Card.Header className="lane-top mb-0"><Card.Title>组装草稿</Card.Title><Chip className={`tag ${assembled ? 'ok' : 'wait'}`}>
           {!review ? '未开始' : assembled ? '已组装' : '待组装'}
         </Chip></Card.Header>
-        <ul className="steps"><li><span className={`dot ${assembled ? 'ok' : 'wait'}`} />
-          <span>{!review ? '正在读取组装进度…' : assembled ? '商品资料和图片已组装为商品草稿。'
-            : confirmed ? '商品资料已确认，草稿尚未组装完成。' : '当前版本的商品资料尚未确认。'}</span>
-        </li></ul>
+        {review && !confirmed && <p className="hint mt-3 mb-0">当前版本的商品资料尚未确认。</p>}
       </Card>
       <Card className="panel lane">
-        <Card.Header className="lane-top"><Card.Title>准备发布</Card.Title><Chip className={`tag ${prepared ? 'ok' : 'wait'}`}>
+        <Card.Header className="lane-top mb-0"><Card.Title>准备发布</Card.Title><Chip className={`tag ${prepared ? 'ok' : 'wait'}`}>
           {!review ? '读取中' : prepared ? '校验完成' : '待校验'}
         </Chip></Card.Header>
-        <ul className="steps"><li><span className={`dot ${prepared ? 'ok' : 'wait'}`} />
-          <span>{!review ? '正在读取素材准备与校验结果…' : prepared ? '素材和发布资料已准备完成。'
-            : '当前版本的素材和发布资料尚未通过校验。'}</span>
-        </li></ul>
       </Card>
       <Card className="panel lane">
-        <Card.Header className="lane-top"><Card.Title>处理提示</Card.Title>
+        <Card.Header className="lane-top mb-0"><Card.Title>任务状态</Card.Title>
           <Chip className={`tag ${tagClass(label)}`}>{label}</Chip>
         </Card.Header>
-        <ul className="steps">{problems.size ? [...problems].map(message =>
-          <li key={message}><span className="dot warn" /><span>{message}</span></li>)
-          : <li><span className="dot" /><span>{review ? '当前没有商品资料校验问题。' : '正在读取处理提示…'}</span></li>}</ul>
+        {problems.size > 0 && <ul className="steps mt-3">{[...problems].map(message =>
+          <li key={message}><span className="dot warn" /><span>{message}</span></li>)}</ul>}
       </Card>
     </div>
   </>
@@ -131,16 +125,13 @@ function Result({ task, review, status }: Details & { task?: Task }) {
   const label = status?.label ?? '读取中'
   const rows = [
     ['发布设置', task ? policyText(review?.publish_policy) : '读取中'],
-    ['任务状态', label],
+    ['任务状态', <Chip className={`tag ${task ? tagClass(label) : 'mute'}`} data-policy="">{label}</Chip>],
     ['商品编号', task ? task.published_item_id || '还没有' : '读取中'],
     ['商品链接', !task ? '读取中' : task.product_url ? <a href={task.product_url}>{task.product_url}</a> : '还没有'],
   ] as const
   return <>
     <Card className="panel p-[22px]">
-      <Card.Header className="lane-top"><h2 id="result-heading">这条任务</h2>
-        <Chip className={`tag ${task ? tagClass(label) : 'mute'}`} data-policy="">{label}</Chip>
-      </Card.Header>
-      <dl data-result="" aria-labelledby="result-heading" className="m-0">
+      <dl data-result="" aria-label="发布详情" className="m-0">
         {rows.map(([key, value]) => <div key={key}
           className="grid grid-cols-[140px_minmax(0,1fr)] items-center border-b [border-bottom-style:solid] border-line last:border-b-0">
           <dt className="px-4 py-3.5 text-[12px] font-semibold text-muted">{key}</dt>

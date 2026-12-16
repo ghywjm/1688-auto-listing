@@ -128,6 +128,7 @@ async def test_full_graph_order_and_ranked_peer_candidates_reach_final_output():
     assert all(row.stock == 57897 for row in result.output.sku_table)
     assert result.output.customization.selections[0].value_ids == [2]
     deps.category_service.search.assert_called_once_with("类目")
+    assert deps.peer_collector.submit.call_args.kwargs["minimum_comment_count"] == 0
     deps.jushuitan_gateway.query_product_facts.assert_called_once_with("商品", exact_match=True)
     assert len(deps.peer_relevance_evaluator.calls) == 1
     assert deps.peer_relevance_evaluator.calls[0][0] == initial()["image_urls"][0]
@@ -137,6 +138,7 @@ async def test_full_graph_order_and_ranked_peer_candidates_reach_final_output():
 
 @pytest.mark.asyncio
 async def test_peer_failure_preserves_schema_and_jushuitan_and_continues_resolver():
+    """验证同行采集失败后仍可继续解析现有资料。"""
     deps = dependencies()
     deps.peer_collector.submit.side_effect = TimeoutError("同行服务不可用")
     final = await create_attribute_capability_graph(deps).compile().ainvoke(initial())
@@ -174,6 +176,7 @@ async def test_peer_failure_reports_verification_and_collection_counts():
 
 @pytest.mark.asyncio
 async def test_jushuitan_failure_keeps_schema_and_peer_candidates():
+    """验证聚水潭失败时保留类目及同行候选。"""
     deps = dependencies()
     deps.jushuitan_gateway.query_product_facts.side_effect = TimeoutError("库存服务不可用")
     final = await create_attribute_capability_graph(deps).compile().ainvoke(initial())
@@ -187,6 +190,7 @@ async def test_jushuitan_failure_keeps_schema_and_peer_candidates():
 
 @pytest.mark.asyncio
 async def test_external_peer_wait_has_persisted_deadline():
+    """验证等待同行结果的截止时间可恢复。"""
     import time
     from auto_listing.agent.attribute_capability_graph import poll_peer_data_node
 

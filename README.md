@@ -38,6 +38,23 @@ npm run dev
 打开 `http://127.0.0.1:8080/`。原有七个 `.html` 地址和 `?task_id=...` 链接仍可使用。
 正式工程独立构建，不需要运行原静态页面的代理。浏览器审核草稿按来源隔离，切换端口前请先处理原页面未提交的图片决定。
 
+### 本地 PostgreSQL 与多店铺
+
+`AUTO_LISTING_DATABASE_URL` 留空时继续使用 SQLite 和原有数据。使用本机已有的 PostgreSQL 账号时，在本地 `.env` 中设置 `AUTO_LISTING_DATABASE_URL=postgresql://已有用户:密码@127.0.0.1:15432/bi`。连接信息只保留在本地，用户名和密码中的特殊字符需做 URL 编码。
+
+首次启动会在 `bi` 的 `listing_agent` 中创建 16 张业务表和 4 张图检查点表。所有应用连接的 `search_path` 只包含该 Schema。初始化需要建 Schema 和表的权限，不创建角色，不修改数据库或角色的默认搜索路径。结构已就绪时，启动只检查版本并保留店铺设置。日常运行的已有账号需要能连接 `bi`、使用 `listing_agent`，并能读写该 Schema 中的表、使用其中的序列。
+
+结构版本 2 会为 `listing_agent`、全部业务表、检查点表及其字段写入中文注释。已有版本 1 的库首次升级时需要使用有权为这些对象添加注释的账号。升级完成后重启不会重复写入注释。
+
+历史 SQLite 数据不迁移、不删除。新任务的输入、输出文件分别保存在 `inputs/listing_agent/` 和 `output/listing_agent/` 下。备份时需同时保留数据库和文件，数据库内含店铺密钥。
+
+1. 首次启动登记「巨妙」(`jumiao`)，从环境读取原飞书来源，自动接收默认暂停。飞书按 Base Token 和数据表 ID 定位，表名变更不影响来源。
+2. 在顶部「店铺管理」添加店铺，填写固定编号、名称、飞书 Base Token、表 ID 和已接收复选框列名。新商品保持未勾选，成功建任务后由后台勾选。应用 ID 和密钥同时留空可共用环境中的飞书应用。更换独立应用时需要同时填写新密钥，清空应用 ID 可恢复共享。同一来源表不能重复绑定，新增店铺无需建表或重启。
+3. 店铺目录使用 `/api/v2/listing-shops`。使用独立 OAuth 服务时，巨妙沿用 `ALIBABA_MEMBER_ID`，其他已登记店铺在生产环境设置 `ALIBABA_SHOP_MEMBER_IDS='{"shop_two":"member-2"}'`，更新后重建后端容器。映射键为固定的 `shop_id`，值为授权服务中的 1688 会员编号。每次 1688 请求均按店铺向授权服务读取当前令牌。独立录入的 `POST /api/v2/shops` 凭证优先，停用后不会自动回退。巨妙沿用 `config/operations.xlsx`，其他店铺独立保存到 `config/shops/<shop_id>/operations.xlsx`，可下载空模板。
+4. B 模式下，切店只改变当前工作台查看和操作的范围。后台在 `AUTO_LISTING_FEISHU_ENABLED=true` 时轮询已启用接收、来源配置完整并已关联账号的店铺，共享并发额度。**同一张飞书表请只启用一个接收实例**，云端使用期间保持本地接收关闭。
+
+工作台为业务请求自动附加 `?shop_id=...`，未传时默认巨妙。跨店资源返回 404，停用店铺返回 409。店铺选择用于业务隔离，API Key 仍为整个工作台共用的管理权限。网页批量清理只作用于当前店，命令行 `cleanup` 覆盖所有店铺。
+
 ### 本机 Docker 图搜读取产品图
 
 上架后端和 `1688-worker` 在同一台 Mac 上运行时，标题图搜使用会话主图的绝对路径。在图搜项目 `1688_AItitle` 的 `.env` 中配置只读挂载，使这个路径在容器内也指向同一张图。
@@ -47,7 +64,7 @@ COMPOSE_FILE="docker-compose.yml:/absolute/path/to/1688上架/deploy/compose.ima
 LISTING_SESSION_ASSET_DIR="/absolute/path/to/1688上架/output/.state/session_assets"
 ```
 
-将两处 `/absolute/path/to/1688上架` 替换为项目的实际绝对路径。若上架服务自定义了输出目录，素材路径为该目录下的 `.state/session_assets`。启动上架后端后，在图搜项目目录执行 `docker compose up -d 1688-worker` 即可应用挂载。跨机器部署使用素材下载地址。[云端部署说明](docs/deployment-aliyun.md)
+将两处 `/absolute/path/to/1688上架` 替换为项目的实际绝对路径。PostgreSQL 模式将挂载路径改为 `output/listing_agent/.state/session_assets`。自定义输出目录时替换其中的 `output`。启动上架后端后，在图搜项目目录执行 `docker compose up -d 1688-worker` 即可应用挂载。跨机器部署使用素材下载地址。[云端部署说明](docs/deployment-aliyun.md)
 
 ## 必要配置
 
@@ -64,7 +81,7 @@ cp .env.example .env
 - 代码化属性使用同行属性异步服务、聚水潭、1688 类目与 Schema 凭证。
 - `LISTING_MODEL` 统一设置关键词解析、视觉审词、关键词规划、标题生成与质检、槽位修复及同行属性筛选的模型。主通道未启用时，调用 `LISTING_MODEL_FALLBACK_*` 配置的备用通道。
 - 图片：`AUTO_LISTING_IMAGE_SERVICE_BASE_URL` 与 `AUTO_LISTING_IMAGE_SERVICE_API_TOKEN` 成对配置独立生图服务；后台间隔由 `AUTO_LISTING_IMAGE_SERVICE_POLL_SECONDS` 配置。留空时手动管理图片。
-- 飞书自动入队默认关闭；将 `AUTO_LISTING_FEISHU_ENABLED` 设为 `true` 并配置来源表后，每 2 分钟检查一次。运营填齐名称、产品图、细节图、SKU、SKU 图片、类目、参数规格及主图和详情视频，并留空「复选框」，后台有名额时接收一条商品，成功创建任务后自动勾选该行。缺资料的行等待补齐，「文本」列可空。[飞书自动入队方案](docs/design/2026-12-10-feishu-auto-intake.md)
+- 飞书自动入队默认关闭。将 `AUTO_LISTING_FEISHU_ENABLED` 设为 `true` 并配置来源表后，后端启动时立即检查一次，之后默认每 10 分钟检查一次。运营填齐名称（也支持列名「名称（聚水潭款式编码）」）、产品图、细节图、SKU、SKU 图片、类目、参数规格，并留空「复选框」。飞书领取不读取或上传视频。有名额时每店每轮最多接收一件商品，成功创建任务后自动勾选该行。缺资料的行等待补齐，「文本」列可空。[飞书自动入队方案](docs/design/2026-12-10-feishu-auto-intake.md)
 - 发布：1688 App Key、App Secret、Access Token、相册和运营工作簿。
 - 模型重试：统一超时、指数退避和备用 OpenAI 兼容中转站。
 
@@ -144,7 +161,7 @@ GET  /api/v2/tasks/{task_id}/image-generations/{revision}/images/{image_id}
 GET  /api/v2/tasks/{task_id}/image-generations/{revision}/originals/{image_id}
 ```
 
-创建意图和命令写入 Session SQLite；原始输入、成品及平台上传副本进入任务产物目录。
+创建意图和命令写入会话数据库，原始输入、成品及平台上传副本进入任务产物目录。
 审核绑定当前 token、轮次与候选版本，一次提交覆盖全部未定稿图。SKU 映射明确选择稳定视觉规格，
 支持一个视觉规格对应多个尺码，不能按颜色文本猜配。人工修改过的 images／skus 采用整组保护。
 停止后的旧版本或历史成品保留查看，历史版本必须明确采用；新版本创建前旧任务需结束或停止确认。

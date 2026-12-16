@@ -18,6 +18,7 @@ def test_only_api_gateway_publishes_a_host_port_and_backend_is_internal() -> Non
     backend = COMPOSE.split("api-gateway:", 1)[0]
     assert "ports:" not in backend
     assert 'expose:\n      - "4060"' in backend
+    assert 'AUTO_LISTING_FEISHU_POLL_SECONDS: "600"' in backend
 
 
 def test_nginx_serves_workbench_and_preserves_api_proxy() -> None:
@@ -48,12 +49,24 @@ def test_nginx_serves_workbench_and_preserves_api_proxy() -> None:
     assert "proxy_pass http://backend:4060" in NGINX
 
 
-def test_nginx_allows_only_same_origin_workspace_frames() -> None:
-    """保留现有同源嵌入策略，页面组件迁移不放宽生产响应头。"""
-    assert 'X-Frame-Options "SAMEORIGIN"' in NGINX
-    assert "frame-ancestors 'self'" in NGINX
-    assert 'X-Frame-Options "DENY"' not in NGINX
-    assert "frame-ancestors 'none'" not in NGINX
+def test_nginx_limits_embedding_to_self_and_1688() -> None:
+    """允许 1688 工作台嵌入，避免响应头相互冲突。"""
+    assert "frame-ancestors 'self' https://1688.com https://*.1688.com;" in NGINX
+    assert "X-Frame-Options" not in NGINX
+
+
+def test_external_oauth_uses_production_overlay_only() -> None:
+    """本地无需外部网络，生产授权入口和回调发往同一独立服务。"""
+    overlay = (ROOT / "docker-compose.oauth.yml").read_text(encoding="utf-8")
+    assert "OAUTH_UPSTREAM: backend:4060" in COMPOSE
+    assert "oauth_default" not in COMPOSE
+    assert "networks: [default, oauth]" in overlay
+    assert "name: oauth_default" in overlay
+    assert "OAUTH_UPSTREAM: 1688-oauth:3389" in overlay
+    for location in ("= /entry", "^~ /callback"):
+        block = NGINX.split(f"location {location} {{", 1)[1].split("\n    }", 1)[0]
+        assert "proxy_pass http://${OAUTH_UPSTREAM};" in block
+        assert "X-API-Key" not in block
 
 
 def test_gateway_forwards_load_balancer_head_as_backend_health_get() -> None:
@@ -73,6 +86,8 @@ def test_state_directories_are_mounted_and_secrets_are_not_built() -> None:
     assert "./data/inputs:/app/inputs" in COMPOSE
     assert "./config:/app/config" in COMPOSE
     assert ".env" in DOCKERIGNORE
+    assert ".db/" in DOCKERIGNORE.splitlines()
+    assert "/.db/" in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "output/" in DOCKERIGNORE
     assert "inputs/" in DOCKERIGNORE
     assert 'allow_origins=["*"]' not in SERVER

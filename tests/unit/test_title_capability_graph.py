@@ -67,26 +67,34 @@ def test_keyword_stage_route_stops_on_error():
 @pytest.mark.parametrize("fails", [False, True])
 @pytest.mark.asyncio
 async def test_keyword_node_passes_sycm_shop_and_closes_client(monkeypatch, fails):
+    """验证关键词节点传入店铺并关闭客户端。"""
     from types import SimpleNamespace
     from auto_listing.services.keyword_source_collector import KeywordPool
 
     seen = {}
 
     class Adapter:
+        """模拟生意参谋的连接生命周期。"""
         def __init__(self, **kwargs):
+            """初始化采集测试依赖。"""
             seen.update(kwargs)
 
         def __enter__(self):
+            """进入模拟客户端上下文。"""
             return self
 
         def __exit__(self, *args):
+            """记录采集客户端关闭。"""
             seen["closed"] = True
 
     class Collector:
+        """记录标题关键词采集所用的店铺。"""
         def __init__(self, **kwargs):
+            """初始化采集测试依赖。"""
             pass
 
         async def collect_all_sources(self, **kwargs):
+            """模拟汇总各来源关键词。"""
             if fails:
                 raise RuntimeError("来源采集失败")
             return KeywordPool()

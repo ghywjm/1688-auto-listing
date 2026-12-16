@@ -23,13 +23,31 @@ export type TaskPage = {
   total_pages: number
 }
 
-type Attributes = Record<string, {
+export type Attributes = Record<string, {
   label: string
+  required?: boolean
+  ui_type?: string
+  customizable?: boolean
+  options?: { value: string | number; text: string }[]
+  rules?: { maxItems?: number; maxLength?: number; [key: string]: unknown }
   text?: string | string[] | null
   value?: string | number | (string | number)[] | null
 }>
 
+export type UnitFields = {
+  required?: boolean
+  unitOptions?: string[]
+  visible?: boolean
+  hidden?: boolean
+  readonly?: boolean
+  readOnly?: boolean
+  disabled?: boolean
+}
+type AttributeSchema = { data?: { cbuUnit?: { fields?: UnitFields } } }
+
 export type Candidate = {
+  unresolved_fields?: string[]
+  partial_artifacts?: { current_schema?: AttributeSchema; schema_bundle?: { raw_schema?: AttributeSchema } }
   selected_title?: string | null
   review_candidates?: { title: string }[]
   all_candidates?: (string | { title?: string; text?: string })[]
@@ -49,6 +67,8 @@ export type Capability = {
   remaining_attempts: number
 }
 
+export type Measurement = { sku_key: string; weight: string; dimensions: string }
+
 export type Review = {
   task_id: string
   revision: number
@@ -59,13 +79,42 @@ export type Review = {
   pending_candidates: string[]
   candidates: Partial<Record<Branch | '标题', Candidate>>
   failures: Record<string, string>
+  sources?: Record<string, string>
   issues: { field: string; message: string; severity: string }[]
   image_replacements?: Record<string, { preview_url: string }>
+  image_generation?: { generation_revision: number; status: string }
   product: {
+    category?: { category_id: number; scene: string } | null
+    customization?: { enabled: boolean; snapshot_id: string; selections: { prop_id: number; value_ids: number[] }[] } | null
+    custom_attributes?: { propName: string; text: string }[]
     title?: string
+    skus?: { combination_key: string; sku_code: string; barcode?: string; weight_g?: string; length_cm?: string; width_cm?: string; height_cm?: string }[]
+    measurement?: Measurement | null
     selected_title: string
     title_candidates: string[]
     attributes: Attributes
+    trade?: Record<string, unknown> & { cbuUnit?: { unit?: string } | string }
+    pricing?: {
+      mode: 'quantity' | 'specification'
+      matched_rule_id: string
+      quantity_ranges: { begin_amount: number; unit_price: string }[]
+    }
+  }
+}
+
+export function reviewUnit(review: Review) {
+  const candidate = review.candidates.attributes
+  const partial = candidate?.partial_artifacts
+  const schema = partial?.current_schema ?? partial?.schema_bundle?.raw_schema
+  const fields = schema?.data?.cbuUnit?.fields
+  if (fields?.visible === false || fields?.hidden || fields?.readonly || fields?.readOnly || fields?.disabled) return
+  const saved = review.product.trade?.cbuUnit
+  const missing = candidate?.unresolved_fields?.includes('cbuUnit')
+  if (!fields && !missing && !saved) return
+  return {
+    required: !!(fields?.required || missing),
+    options: fields?.unitOptions ?? [],
+    value: typeof saved === 'string' ? saved : saved?.unit ?? '',
   }
 }
 

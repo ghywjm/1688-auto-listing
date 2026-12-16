@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
+from html import escape
 
 from auto_listing.domain.draft import DraftPricingMode, ProductDraft
 from auto_listing.domain.marketplace import NormalizedSchema
@@ -36,6 +37,9 @@ def build_publish_payload(
     url_mapping = _album_url_mapping(upload_plan, references)
     sale_values = _resolve_sale_values(draft)
     sale_prop = _build_sale_properties(draft, url_mapping, sale_values)
+    data = (raw_schema or {}).get("data", {})
+    description = data.get("description", {}).get("fields", {}).get("value") or {}
+    advanced = (description.get("advancedDetail") or {}) if isinstance(description, Mapping) else {}
     form_values: dict[str, object] = {
         "title": draft.selected_title,
         "catProp": _build_category_properties(draft, schema),
@@ -43,7 +47,9 @@ def build_publish_payload(
         "primaryPicture": {
             "imageList": [{"url": url_mapping[url]} for url in draft.images.main_images]
         },
-        "description": _build_description(draft, url_mapping),
+        "description": _build_description(
+            draft, url_mapping, upload_plan.detail_prefix_urls, advanced.get("id")
+        ),
     }
     if buyer_protection_service_codes:
         # 官方发布接口 buyerProtection 提交结构为扁平服务码数组（spsCode），
@@ -64,7 +70,7 @@ def build_publish_payload(
         }
     form_values.update(_build_dynamic_components(draft, schema, raw_schema))
     form_values.update(_build_pricing_values(draft, sale_values))
-    form_values.update(_build_logistics_weight_values(draft, form_values, sale_values))
+    form_values.update(_build_logistics_weight_values(draft, form_values, sale_values, url_mapping))
     raw_global = raw_schema.get("global") if isinstance(raw_schema, Mapping) else None
     global_values = deepcopy(dict(raw_global)) if isinstance(raw_global, Mapping) else {}
     system_param = global_values.get("systemParam")
@@ -86,8 +92,12 @@ def build_publish_payload(
 def _build_description(
     draft: ProductDraft,
     url_mapping: Mapping[str, str],
+    prefix_urls: tuple[str, ...] = (),
+    advanced_id: str | None = None,
 ) -> dict[str, object]:
-    """构造商品详情页内容：优先使用智能详情页HTML，否则使用详情图。"""
+    """图文正文和新版编辑器模块使用同一有序图片列表。"""
+    urls = [_absolute_detail_image_url(url) for url in prefix_urls]
+    prefix = "".join(f'<p><img src="{escape(url)}" /></p>' for url in urls)
     if (
         draft.intelligent_detail
         and draft.intelligent_detail.status == "completed"
@@ -100,36 +110,51 @@ def _build_description(
                 {
                     "id": "0",
                     "title": "商品详情",
-                    "content": draft.intelligent_detail.page_content,
+                    "content": prefix + draft.intelligent_detail.page_content,
                     "isRequired": True,
                 }
             ]
         }
-    # 使用传统的详情图拼接方式
-    return {
-        "detailList": [
-            {
-                "id": "0",
-                "title": "图文详情",
-                # 商品详情 HTML 会过滤相对路径；相册接口返回的 img/ibank/...
-                # 必须补成可访问的 HTTPS 地址，才能在详情页保留图片。所有详情图
-                # 合并进同一个画布（单个 content），而不是每张图片各占一个
-                # detailList 条目——后台会把每个条目渲染成独立的 tab。
-                "content": "".join(
-                    f'<p><img src="{_absolute_detail_image_url(url_mapping[url])}" /></p>'
-                    for url in draft.images.detail_images
-                ),
-                "isRequired": True,
-            }
-        ]
+    urls.extend(_absolute_detail_image_url(url_mapping[url]) for url in draft.images.detail_images)
+    content = "".join(f'<p><img src="{escape(url)}" /></p>' for url in urls)
+    result: dict[str, object] = {
+        "detailList": [{"id": "0", "title": "图文详情", "content": content, "isRequired": True}]
     }
+    if advanced_id and urls:
+        if len(urls) > 50:
+            raise ValueError("新版图文详情最多容纳 50 个模块，请减少商品详情图")
+        modules = []
+        for index, url in enumerate(urls, 1):
+            inner = (
+                '<!doctype html><html data-logical-width="1024" lang="zh-CN">'
+                '<head><meta charset="utf-8"><style>body{margin:0}'
+                'img{display:block;width:100%;height:auto}</style></head>'
+                '<body><section class="detail-page" data-role="detail-page">'
+                '<div class="layer image-layer c000" data-component-index="0">'
+                '<img class="editable-image" data-edit-id="image_001" data-edit-type="image" '
+                'data-role="product-image" data-source-id="source_001" '
+                f'src="{escape(url)}" alt="图片组件"></div></section></body></html>'
+            )
+            modules.append(
+                f'<section data-module-id="{index}" data-module-name="图片" data-module-type="basic">'
+                f'<iframe srcdoc="{escape(inner)}" style="width:100%;border:0"></iframe></section>'
+            )
+        result["advancedDetail"] = {
+            "id": advanced_id,
+            "contentUrl": None,
+            "content": '<!doctype html><html><head><meta charset="utf-8"></head>'
+            '<body data-ai-detail-version="1.0">' + "".join(modules) + "</body></html>",
+        }
+    return result
 
 
 def _build_category_properties(draft: ProductDraft, schema: NormalizedSchema) -> dict[str, object]:
     """构造与新版商品发布接口示例一致的 catProp 容器。"""
     # 官方 alibaba.new.product.add 文档的 dataBody 示例固定带有这两个
     # 容器字段。即使当前没有自定义属性，也不能把它们省略。
-    result: dict[str, object] = {"custom": [], "spuId": None}
+    result: dict[str, object] = {
+        "custom": [item.model_dump() for item in draft.custom_attributes], "spuId": None
+    }
     visible = category_property_visibility(
         schema, {name: value.text for name, value in draft.attributes.items()}
     )
@@ -222,6 +247,8 @@ def _resolve_component_value(
     """依据组件的实时类型、默认结构和选项解析提交值。"""
     ui_type = str(fields.get("uiType") or "").lower()
     default_value = fields.get("value")
+    if ui_type == "cbu_supply_type" and isinstance(selected, list):
+        return selected
     if ui_type == "cbushelftime":
         return normalize_cbu_shelf_time(selected, fields)
     if ui_type == "cbucheckbox":
@@ -333,6 +360,7 @@ def _build_logistics_weight_values(
     draft: ProductDraft,
     form_values: Mapping[str, object],
     sale_values: Mapping[tuple[str, str], object],
+    url_mapping: Mapping[str, str],
 ) -> dict[str, object]:
     """优先按逐 SKU 最终打包重尺构造官方物流结构。"""
     sku_specs = _sku_logistics_specs(draft)
@@ -361,6 +389,14 @@ def _build_logistics_weight_values(
         }
         for sku, specs in zip(draft.skus, sku_specs, strict=True)
     ]
+    if draft.measurement:
+        index = [sku.combination_key for sku in draft.skus].index(draft.measurement.sku_key)
+        weight, dimensions = draft.measurement.paths
+        official["measuredImageVerify"] = True
+        official["skuInfo"][index].update(
+            weightMeasureImageUrl=_absolute_detail_image_url(url_mapping[weight]),
+            dimensionMeasureImageUrl=_absolute_detail_image_url(url_mapping[dimensions]),
+        )
     maximum = {
         key: max(specs[key] for specs in sku_specs)
         for key in ("weight", "length", "width", "height")
@@ -535,6 +571,7 @@ def _build_sku_table(
                 "sku_price": sku.price,
                 "sku_amountOnSale": sku.stock,
                 "sku_cargoNumber": sku.sku_code,
+                **({"sku_barcode": sku.barcode} if sku.barcode else {}),
                 "sku_status": 1,
             }
         )

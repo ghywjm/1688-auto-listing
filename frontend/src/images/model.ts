@@ -22,13 +22,18 @@ export type Round = { run_no: number; review_token: string | null; images: Slot[
 export type Generation = {
   generation_revision: number
   selected: boolean
+  manual_takeover?: boolean
+  stop_requested?: boolean
   phase: string
   last_error?: string | null
+  import_status?: string
+  files?: Record<string, unknown>
   commands?: { command_id: string; operation: string; status: 'pending' | 'accepted' | 'rejected' | 'cancelled'; error?: string | null }[]
   remote?: {
     run_no: number
     status: string
-    reason?: { message?: string } | null
+    available_actions?: string[]
+    reason?: { code?: string; message?: string } | null
     progress?: { finalized_images: number; dropped_images: number; generated_images?: number; total_images?: number }
   } | null
 }
@@ -46,7 +51,9 @@ export function reviewState(generation: Generation, round: Round, readOnly: bool
   // 远端接收后，上一轮的审核凭据可能还未更新。只锁住这次提交所属的轮次。
   const syncing = !stopped && (remote && remote.run_no > round.run_no ||
     !!round.review_token && command?.status === 'accepted' && command.command_id === submittedId)
-  const refreshing = queued || running || syncing
+  const filling = remote?.status === 'waiting_review' &&
+    generation.commands?.some(item => item.operation === 'resume' && item.status === 'pending')
+  const refreshing = queued || running || syncing || !!filling
   return { command, queued, rejected, terminal, syncing, refreshing, locked: stopped || refreshing || !round.review_token }
 }
 
@@ -82,7 +89,10 @@ export function readDraft(key: string, slots: Slot[]) {
 
 export function prepareSubmission(pending: Slot[], decisions: Decisions) {
   const missing = pending.filter(slot => !decisions[slot.image_key]?.decision)
-  if (missing.length) return { message: `还有 ${missing.length} 个图位没有决定，不能提交本轮审核。` }
+  if (missing.length) return {
+    message: `还有 ${missing.length} 个图位没有决定：${missing.map(slotName).join('、')}。请逐一选择后提交本轮审核。`,
+    focus: missing[0],
+  }
 
   const missingNotes = pending.filter(({ image_key }) => {
     const choice = decisions[image_key]

@@ -1,4 +1,4 @@
-import { api, type Task, type TaskPage } from '../api'
+import type { api as request, Task, TaskPage } from '../api'
 import type { Generation } from '../images/model'
 import { cleanError, labelStatus } from '../labels'
 
@@ -30,7 +30,7 @@ export function workflowText(workflow?: Task['workflows'][string]) {
   return labelStatus(workflow?.status)
 }
 
-export async function loadTasks() {
+export async function loadTasks(api: typeof request) {
   const first = await api<TaskPage>('/api/v2/tasks?page=1&page_size=100')
   const tasks = first.items
   for (let page = 2; page <= first.total_pages; page++) {

@@ -106,6 +106,9 @@ def _description_has_html(value: object) -> bool:
     """判断详情值是否包含已落盘的正文，拒绝 null 和字符串 "null"。"""
     if not isinstance(value, Mapping):
         return False
+    advanced = value.get("advancedDetail")
+    if isinstance(advanced, Mapping) and (advanced.get("contentUrl") or advanced.get("content")):
+        return True
     detail_list = value.get("detailList")
     if not isinstance(detail_list, list):
         return False

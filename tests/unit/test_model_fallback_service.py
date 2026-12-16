@@ -89,8 +89,40 @@ def test_provider_headers_reach_responses_model_and_http_request() -> None:
     assert received[0].headers["originator"] == headers["originator"]
 
 
+def test_listing_failure_routes_to_independent_astra_provider(monkeypatch) -> None:
+    """主模型故障后实际创建 Astra Responses 客户端，不沿用 Luna。"""
+    monkeypatch.setenv("LISTING_MODEL_BASE_URL", "https://primary.example/v1")
+    monkeypatch.setenv("LISTING_MODEL_API_KEY", "primary-test")
+    monkeypatch.setenv("LISTING_MODEL_PROTOCOL", "chat_completions")
+    monkeypatch.setenv("LISTING_MODEL_HEADERS", "{}")
+    monkeypatch.setenv("LISTING_MODEL_FALLBACK_BASE_URL", "https://fallback.example/v1")
+    monkeypatch.setenv("LISTING_MODEL_FALLBACK_API_KEY", "fallback-test")
+    monkeypatch.setenv("LISTING_MODEL_FALLBACK_MODEL", "gpt-6.3-astra")
+    monkeypatch.setenv("LISTING_MODEL_FALLBACK_PROTOCOL", "responses")
+    monkeypatch.setenv("LISTING_MODEL_FALLBACK_HEADERS", '{"originator":"test-client"}')
+    calls = []
+
+    def invoke(options):
+        """记录当前请求使用的模型选项。"""
+        calls.append(options)
+        if options["model"] == "gpt-6-luna":
+            raise httpx.ReadTimeout("request timed out")
+        return options
+
+    result = invoke_listing_model(
+        model_factory=dict, model_name="gpt-6-luna", temperature=0,
+        invoke_model=invoke, retry_config=ModelRetryConfig(max_attempts=1),
+        operation="fallback-test",
+    )
+    assert len(calls) == 2
+    assert result["model"] == "gpt-6.3-astra"
+    assert result["use_responses_api"] is True
+    assert result["default_headers"] == {"originator": "test-client"}
+
+
 @pytest.mark.parametrize("valid", [True, False])
-def test_astra_title_responses_supplies_schema_and_validates_result(valid) -> None:
+@pytest.mark.parametrize("model_name", ["gpt-6.3-astra", "gpt-6.1-sol"])
+def test_astra_title_responses_supplies_schema_and_validates_result(valid, model_name) -> None:
     """星池按 JSON 模式请求，必填字段仍由原规划模型校验。"""
     payload = {"keyword_groups": {}}
     if valid:
@@ -98,6 +130,7 @@ def test_astra_title_responses_supplies_schema_and_validates_result(valid) -> No
     answer = json.dumps(payload, ensure_ascii=False)
 
     def handle(request):
+        """模拟模型请求与切换响应。"""
         body = json.loads(request.content)
         assert request.url.path == "/v1/responses"
         assert body["text"]["format"]["type"] == "json_object"
@@ -130,7 +163,7 @@ def test_astra_title_responses_supplies_schema_and_validates_result(valid) -> No
     prompt = ChatPromptTemplate.from_messages([("human", "商品：{product}")])
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
         model = ChatOpenAI(
-            model="gpt-6.3-astra",
+            model=model_name,
             use_responses_api=True,
             api_key="test-key",
             base_url="https://primary.example/v1",

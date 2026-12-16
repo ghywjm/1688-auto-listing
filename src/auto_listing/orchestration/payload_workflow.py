@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,6 +34,7 @@ from auto_listing.domain.payload import (
 )
 from auto_listing.domain.task import ListingTask, TaskState, transition_task_state
 from auto_listing.domain.video import UploadedVideoReference
+from auto_listing.services.listing_policy import DETAIL_PREFIXES
 from auto_listing.services.asset_service import (
     build_upload_plan,
     upload_missing_images,
@@ -66,6 +68,7 @@ class PayloadWorkflow:
         buyer_protection_required_group_service_codes: dict[str, str] | None = None,
         input_root: Path | None = None,
         video_cache_scope: str = "default",
+        shop_detail_urls: Callable[[str, str], tuple[str, ...]] | None = None,
     ) -> None:
         """保存任务、草稿、产物、相册和图片下载依赖。"""
         self.task_repository = task_repository
@@ -83,8 +86,10 @@ class PayloadWorkflow:
         )
         self.input_resolver = InputDirectoryResolver(input_root) if input_root else None
         self.video_cache_scope = video_cache_scope
+        self.shop_detail_urls = shop_detail_urls
 
     def prepare(self, job_id: str) -> PublishPayload:
+        """在任务锁内生成发布参数与校验结果。"""
         with self.artifact_store.task_lock(job_id):
             return self.prepare_unlocked(job_id)
 
@@ -129,8 +134,11 @@ class PayloadWorkflow:
                 draft.images,
                 self.http_client,
                 local_images=local_images,
+                measurement=draft.measurement,
                 local_root=local_root,
             )
+            shared = self.shop_detail_urls(task.shop_id, album_name) if self.shop_detail_urls else ()
+            plan.detail_prefix_urls = shared or DETAIL_PREFIXES.get(task.shop_id, ())
             self.upload_store.save_plan(plan)
             references = self.upload_store.load_references(job_id)
             for entry in plan.entries:

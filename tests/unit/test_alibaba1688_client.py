@@ -508,6 +508,13 @@ def test_list_my_freight_templates_sends_official_optional_flags() -> None:
         assert form["templateId"] == ["11864709"]
         assert form["querySubTemplate"] == ["true"]
         assert form["queryRate"] == ["false"]
+        assert form["_aop_signature"] == [
+            generate_signature(
+                request.url.path.removeprefix("/openapi/"),
+                {key: values[0] for key, values in form.items()},
+                "secret",
+            )
+        ]
         return httpx.Response(
             200,
             json={

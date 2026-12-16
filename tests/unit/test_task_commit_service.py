@@ -13,7 +13,7 @@ from auto_listing.domain.agent_session import (
 )
 from auto_listing.domain.task import TaskState
 from auto_listing.services.input_upload_service import InputUploadService
-from auto_listing.services.task_commit_service import TaskCommitService
+from auto_listing.services.task_commit_service import TaskCommitError, TaskCommitService
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.session_asset_store import SessionAssetStore
 from auto_listing.storage.sqlite_agent_session_repository import (
@@ -67,9 +67,12 @@ def _build_service(tmp_path: Path) -> tuple[
 def _prepare_session_and_assets(
     session_repo: SQLiteAgentSessionRepository,
     asset_store: SessionAssetStore,
+    *,
+    shop_id: str = "jumiao",
+    session_id: str = "SESSION-001",
 ) -> AgentSession:
     """执行 _prepare_session_and_assets 对应的处理逻辑。"""
-    session = AgentSession(session_id="SESSION-001")
+    session = AgentSession(session_id=session_id, shop_id=shop_id)
     session_repo.save(session)
     asset_store.add(
         session.session_id,
@@ -180,3 +183,61 @@ async def test_pending_commit_recovers_after_task_created_before_link(
     restarted_repo = restarted.session_repo
     assert restarted_repo.list_session_tasks("SESSION-001") == ["TASK-001"]
     assert restarted_repo.list_pending_commit_intents() == []
+
+
+@pytest.mark.asyncio
+async def test_identical_inputs_generate_distinct_stable_task_ids_for_different_stores(
+    tmp_path: Path,
+) -> None:
+    """保持默认店的原始 ID，同款商品在另一家店生成独立任务和目录。"""
+    service, sessions, tasks, assets = _build_service(tmp_path)
+    first = _prepare_session_and_assets(sessions, assets)
+    second = _prepare_session_and_assets(sessions, assets, shop_id="shop-b", session_id="second")
+    task_a = await service.commit_session_to_task(first, _execution_input())
+    task_b = await service.commit_session_to_task(second, _execution_input())
+    assert task_a.task_id == service._generate_task_id(_execution_input())
+    assert task_a.task_id != task_b.task_id
+    assert tasks.load(task_a.task_id).shop_id == "jumiao"
+    assert tasks.load(task_b.task_id).shop_id == "shop-b"
+    assert await service.commit_session_to_task(second, _execution_input()) == task_b
+
+
+@pytest.mark.asyncio
+async def test_recovery_uses_original_shop_and_filters_pending_intents(tmp_path: Path) -> None:
+    """重启后按持久化会话的店铺信息重建任务。"""
+    service, sessions, _, assets = _build_service(tmp_path)
+    session = _prepare_session_and_assets(sessions, assets, shop_id="shop-b")
+    await service.prepare_commit_intent(session, _execution_input(), task_id="FEISHU-2")
+    assert sessions.list_pending_commit_intents(shop_id="jumiao") == []
+    assert len(sessions.list_pending_commit_intents(shop_id="shop-b")) == 1
+    restarted, _, _, _ = _build_service(tmp_path)
+    [task] = await restarted.recover_pending_intents()
+    assert (task.task_id, task.shop_id) == ("FEISHU-2", "shop-b")
+
+
+@pytest.mark.asyncio
+async def test_cross_shop_explicit_task_id_rejected_before_writing_files(tmp_path: Path) -> None:
+    """显式 ID 已属于另一店时，在创建意图及写入任何任务文件前拒绝。"""
+    service, sessions, tasks, assets = _build_service(tmp_path)
+    session = _prepare_session_and_assets(sessions, assets, shop_id="shop-b")
+    original = tasks.create("TAKEN", auto_publish=False)
+    with pytest.raises(TaskCommitError, match="店铺"):
+        await service.commit_session_to_task(session, _execution_input(), task_id="TAKEN")
+    assert tasks.load("TAKEN") == original
+    assert sessions.list_commit_intents(session.session_id) == []
+    assert not (tmp_path / "inputs/TAKEN").exists()
+    assert not (tmp_path / "artifacts" / session.session_id / "intents").exists()
+
+
+@pytest.mark.asyncio
+async def test_pending_intent_cannot_reuse_task_from_another_shop(tmp_path: Path) -> None:
+    """旧意图恢复前目标编号若已被另一家店使用，禁止写入它的目录。"""
+    service, sessions, tasks, assets = _build_service(tmp_path)
+    session = _prepare_session_and_assets(sessions, assets, shop_id="shop-b")
+    intent_id = await service.prepare_commit_intent(session, _execution_input(), task_id="TAKEN")
+    original = tasks.create("TAKEN", auto_publish=False)
+    with pytest.raises(TaskCommitError, match="店铺"):
+        await service.commit_to_task(session, intent_id)
+    assert tasks.load("TAKEN") == original
+    assert not (tmp_path / "inputs/TAKEN").exists()
+    assert sessions.list_session_tasks(session.session_id) == []

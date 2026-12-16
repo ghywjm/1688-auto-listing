@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from auto_listing.config import Settings
+from auto_listing.storage.database import Postgres
 
 
 def test_settings_resolve_output_under_project(tmp_path: Path) -> None:
@@ -185,3 +186,31 @@ def test_agent_state_paths_are_independent(tmp_path: Path) -> None:
 
     assert len(database_paths) == 3
     assert settings.resolved_session_asset_dir != settings.resolved_input_dir
+
+
+def test_postgres_dsn_selects_one_database_for_listing_state(tmp_path: Path) -> None:
+    """配置 PostgreSQL 后，任务、会话和 checkpoint 共用统一数据源。"""
+    dsn = "postgresql://listing_user:secret@127.0.0.1:15432/bi"
+    settings = Settings(
+        _env_file=None,
+        project_root=tmp_path,
+        database_url=dsn,
+    )
+
+    assert isinstance(settings.resolved_task_database, Postgres)
+    assert isinstance(settings.resolved_agent_session_database, Postgres)
+    assert isinstance(settings.resolved_checkpoint_database, Postgres)
+    assert settings.resolved_task_database.dsn == dsn
+    assert settings.resolved_agent_session_database.dsn == dsn
+    assert settings.resolved_checkpoint_database.dsn == dsn
+    assert "listing_user:secret" not in repr(settings)
+    assert settings.resolved_output_dir == tmp_path / "output" / "listing_agent"
+    assert settings.resolved_input_dir == tmp_path / "inputs" / "listing_agent"
+    assert settings.resolved_session_asset_dir.is_relative_to(settings.resolved_output_dir)
+
+
+def test_blank_database_url_keeps_local_sqlite(tmp_path: Path) -> None:
+    """留空连接字符串不会让驱动尝试默认数据库。"""
+    settings = Settings(_env_file=None, project_root=tmp_path, database_url="  ")
+    assert settings.resolved_postgres_database is None
+    assert settings.resolved_task_database == tmp_path / "output" / ".state" / "tasks.sqlite3"

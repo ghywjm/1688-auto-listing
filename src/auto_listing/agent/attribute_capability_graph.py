@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, TypedDict
 
 from httpx import HTTPStatusError
@@ -29,6 +30,7 @@ from auto_listing.services.peer_attribute_relevance import (
 from auto_listing.services.schema_service import parse_schema
 from auto_listing.services.attribute_service import build_attribute_draft
 from auto_listing.services.listing_policy import load_listing_policy
+from auto_listing.services.operations_workbook_service import OperationsProfileResolver
 
 
 @dataclass
@@ -46,6 +48,7 @@ class AttributeCapabilityDependencies:
     poll_timeout_seconds: float = 600
     submission_journal_dir: Any = None
     on_schema_round: Any = None
+    operations_workbook: Path | None = None
 
 
 class AttributeGraphInput(TypedDict, total=False):
@@ -55,6 +58,7 @@ class AttributeGraphInput(TypedDict, total=False):
     task_id: str | None
     product_name: str
     category_intent: str
+    review_category: dict | None
     category_name: str
     image_urls: list[str]
     product_info: str
@@ -144,7 +148,6 @@ def submit_peer_data_node(state, deps):
     if deps.submission_journal_dir is not None:
         import hashlib
         import json
-        from pathlib import Path
 
         root = Path(deps.submission_journal_dir)
         root.mkdir(parents=True, exist_ok=True)
@@ -155,7 +158,9 @@ def submit_peer_data_node(state, deps):
             if record.get("task_id"):
                 return {
                     "peer_task_id": record["task_id"],
-                    "peer_started_at": record.get("peer_started_at", state.get("peer_started_at")),
+                    "peer_started_at": state.get("peer_started_at", record.get("peer_started_at"))
+                    if retry and not resubmit
+                    else record.get("peer_started_at", state.get("peer_started_at")),
                     "peer_status": {"status": "QUEUED"},
                 }
             raise ValueError("同行提交结果不确定，需核对服务队列并补回 task_id；禁止自动重复 POST")
@@ -166,7 +171,7 @@ def submit_peer_data_node(state, deps):
         category_name=state["category_name"],
         candidate_limit=state.get("candidate_limit", 20),
         target_product_count=state.get("target_product_count", 10),
-        minimum_comment_count=state.get("minimum_comment_count", 10),
+        minimum_comment_count=state.get("minimum_comment_count", 0),
     )
     started_at = time.time()
     if journal is not None:
@@ -325,8 +330,8 @@ def split_schema_node(state):
 
 
 def query_customization_node(state, deps):
-    from random import choice
     from auto_listing.services.customization_service import (
+        choose_customization,
         extract_category_path,
         normalize_custom_query,
     )
@@ -335,21 +340,7 @@ def query_customization_node(state, deps):
     path = extract_category_path(state["current_schema"], state["category_id"])
     raw = gateway.query_custom_services(None, *path)
     query = normalize_custom_query(raw, category_id=state["category_id"], category_path=path)
-    available = [
-        (service.prop_id, value.value_id) for service in query.services for value in service.values
-    ]
-    if not available:
-        return {
-            "customization": {"enabled": False, "snapshot_id": query.snapshot_id, "selections": []}
-        }
-    prop_id, value_id = choice(available)
-    return {
-        "customization": {
-            "enabled": True,
-            "snapshot_id": query.snapshot_id,
-            "selections": [{"prop_id": prop_id, "value_ids": [value_id]}],
-        }
-    }
+    return {"customization": choose_customization(query, gateway).model_dump(mode="json")}
 
 
 def fixed_config_node(state, deps):
@@ -392,9 +383,19 @@ def fill_attributes_node(state, deps):
 
 
 def dynamic_schema_node(state, deps):
+    facts = JushuitanProductFacts.model_validate(state["jushuitan_facts"])
+    manual_rule = None
+    if deps.operations_workbook:
+        manual_rule = OperationsProfileResolver().resolve_pricing(
+            deps.operations_workbook,
+            category_id=state["category_id"],
+            style_code=facts.product_code or facts.product_name,
+        )
     engine = AttributeDynamicEngine(
         deps.category_service,
-        resolver=AttributeFormResolver(state["fixed_config"]),
+        resolver=AttributeFormResolver(
+            state["fixed_config"], manual_quantity_pricing=manual_rule is not None
+        ),
         max_iterations=state.get("max_schema_iterations", 5),
     )
     resolved = engine.resolve(
@@ -402,7 +403,7 @@ def dynamic_schema_node(state, deps):
         state["category_id"],
         state["selected_category"]["scene"],
         state["selected_category"]["name"],
-        JushuitanProductFacts.model_validate(state["jushuitan_facts"]),
+        facts,
         [PeerAttributeCandidate.model_validate(c) for c in state.get("filtered_candidates", [])],
         customization=state["customization"],
         initial_form=state["attributes_form"],
@@ -464,6 +465,16 @@ def finalize_node(state):
         stop_reason=state.get("failed_node") or ("CONVERGED" if converged else "SCHEMA_INCOMPLETE"),
         peer_task_id=state.get("peer_task_id"),
     )
+    if dynamic:
+        # 审核使用与属性值同一轮的联动表单，保留 schema_bundle 作为初始快照。
+        form = dynamic["attributes_form"]
+        result.partial_artifacts.update(
+            current_schema=dynamic["raw_schema"],
+            normalized_schema=parse_schema(
+                dynamic["raw_schema"], category_id=form["category_id"], scene=form["scene"]
+            ).model_dump(mode="json"),
+            attributes_form=form,
+        )
     return {"attribute_result": result}
 
 
@@ -556,6 +567,11 @@ def create_attribute_capability_graph(dependencies=None):
             }
         if retry != state["last_retry_count"]:
             completed = list(state.get("completed_nodes", []))
+            # 原类目未解析成功时，直接使用资料页已核验的叶子类目。
+            category = state.get("review_category") if not state.get("category_id") else None
+            if category:
+                completed = [n for n in completed if n != "search_category"]
+                completed.extend(["search_category", "resolve_category"])
             if set(state.get("node_failures", {})) & {
                 "submit_peer_data",
                 "poll_peer_data",
@@ -569,6 +585,7 @@ def create_attribute_capability_graph(dependencies=None):
                     if name not in {"submit_peer_data", "fill_attributes", "dynamic_schema"}
                 ]
             return {
+                **(category or {}),
                 "last_retry_count": retry,
                 "node_failures": {},
                 "failed_node": "",

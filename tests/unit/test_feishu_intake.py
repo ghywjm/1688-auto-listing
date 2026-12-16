@@ -42,8 +42,6 @@ def _row(product="键盘捏捏乐", received=False):
         "sku图片": [_attachment("red-copy"), _attachment("blue")],
         "类目": "解压玩具",
         "参数规格": "重量：50g, 长：12cm, 高1cm",
-        "主图视频": [{"file_token": "main-video", "name": "main.mp4"}],
-        "详情视频": [{"file_token": "intro-video", "name": "intro.mp4"}],
         "文本": None,
         "复选框": received,
     }
@@ -111,8 +109,6 @@ class FeishuFeed:
         self.downloads.append(token)
         if token == self.failed_token:
             return httpx.Response(503)
-        if token.endswith("-video"):
-            return httpx.Response(200, content=b"test-video", headers={"content-type": "video/mp4"})
         image = BytesIO()
         Image.new("RGB", (3, 3), token.removesuffix("-copy")).save(image, format="PNG")
         return httpx.Response(200, content=image.getvalue(), headers={"content-type": "image/png"})
@@ -171,12 +167,53 @@ async def setup_intake(tmp_path: Path):
         yield intake, feed, scheduler, images, app
 
 
+@pytest.mark.parametrize("authorized", [True, False])
+async def test_attachment_download_with_feishu_signed_url(authorized):
+    """直连 403 时仅使用同一应用取得的对应附件链接，不向临时地址传令牌。"""
+
+    def respond(request):
+        """模拟飞书鉴权和跨域附件下载。"""
+        if request.url.host == "internal-api-drive-stream.feishu.cn":
+            assert "Authorization" not in request.headers
+            return httpx.Response(200, content=b"image")
+        if request.url.path.endswith("/internal"):
+            return httpx.Response(
+                200, json={"code": 0, "tenant_access_token": "app", "expire": 7200}
+            )
+        assert request.headers["Authorization"] == "Bearer app"
+        if request.url.path.endswith("/photo/download"):
+            return httpx.Response(403)
+        assert request.url.path.endswith("/batch_get_tmp_download_url")
+        assert request.url.params["file_tokens"] == "photo"
+        items = [
+            {
+                "file_token": "photo",
+                "tmp_download_url": "https://internal-api-drive-stream.feishu.cn/image",
+            }
+        ]
+        return httpx.Response(
+            200, json={"code": 0, "data": {"tmp_download_urls": items if authorized else []}}
+        )
+
+    async with httpx.AsyncClient(
+        base_url="https://open.feishu.cn", transport=httpx.MockTransport(respond)
+    ) as http:
+        client = FeishuBitableClient(
+            http, app_id="app", app_secret="test", base_token="base", table_id="table"
+        )
+        if authorized:
+            assert await client.download("photo") == b"image"
+        else:
+            with pytest.raises(FeishuAPIError, match="未返回"):
+                await client.download("photo")
+
+
 async def test_poll_interval_counts_time_spent_scanning(setup_intake, monkeypatch):
-    """默认每两分钟开始一轮，超时则等本轮完成后继续。"""
+    """默认每十分钟开始一轮，超时则等本轮完成后继续。"""
     intake, feed, _, _, _ = setup_intake
     feed.pages[0] = ([("rec_done", _row(received=True))], False)
-    assert intake.poll_seconds == 120
-    clock = Mock(side_effect=[0, 7, 120, 248])
+    assert intake.poll_seconds == 600
+    clock = Mock(side_effect=[0, 7, 600, 1208])
     sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
     monkeypatch.setattr("auto_listing.services.feishu_intake_service.monotonic", clock)
     monkeypatch.setattr(asyncio, "sleep", sleep)
@@ -184,7 +221,7 @@ async def test_poll_interval_counts_time_spent_scanning(setup_intake, monkeypatc
     with pytest.raises(asyncio.CancelledError):
         await intake.run()
 
-    assert sleep.await_args_list == [call(113), call(0)]
+    assert sleep.await_args_list == [call(593), call(0)]
     assert feed.offsets == [0, 0]
 
 
@@ -206,7 +243,7 @@ async def test_unchecked_row_is_ingested_once_and_exposed_through_task_api(setup
     assert await intake.sync_once() is None
     run = await scheduler.wait_for_run(result.run_id)
     assert run.status is AgentRunStatus.COMPLETED
-    assert len(feed.downloads) == 6
+    assert feed.downloads == ["blue", "blue-copy", "red", "red-copy"]
     assert feed.auth_requests == 1
     session = intake.sessions.load(result.session_id)
     image = session.product_context.image_generation
@@ -221,17 +258,12 @@ async def test_unchecked_row_is_ingested_once_and_exposed_through_task_api(setup
     )
     assert inputs["execution_input"]["publish_policy"] == "CONFIRM_BEFORE_PUBLISH"
     assert session.goal.publish_policy.value == "CONFIRM_BEFORE_PUBLISH"
-    video_files = [item for item in inputs["files"] if item["slot"].endswith("_video")]
-    assert {item["slot"] for item in video_files} == {"main_video", "intro_video"}
-    for item in video_files:
-        assert (
-            tmp_path / "inputs" / result.task_id / item["relative_path"]
-        ).read_bytes() == b"test-video"
+    assert not any(item["slot"].endswith("_video") for item in inputs["files"])
 
     feed.pages[2] = ([("rec_ready", _row(product="飞书上稍后修改的名称"))], False)
     assert await intake.sync_once() is None
     assert feed.marks == ["rec_ready", "rec_ready"]
-    assert len(feed.downloads) == 6
+    assert len(feed.downloads) == 4
     assert len(intake.sessions.list_agent_runs(result.session_id)) == 1
 
     async with httpx.AsyncClient(
@@ -278,7 +310,7 @@ async def test_retry_after_attachment_failure_and_resume_committed_record(
     (session,) = intake.sessions.list_unstarted_source_sessions("feishu")
     assert session.active_task_id
     assert change["复选框"] is True
-    assert len(intake.assets.list(session.session_id)) == 5
+    assert len(intake.assets.list(session.session_id)) == 3
     assert sum(asset.slot == "main" for asset in intake.assets.list(session.session_id)) == 1
     change["复选框"] = False
     result = await intake.sync_once()
@@ -368,7 +400,7 @@ async def test_blank_row_is_skipped_until_filled_in(setup_intake, caplog):
 
 @pytest.mark.parametrize(
     "field",
-    ["名称", "产品图", "细节图", "sku", "sku图片", "类目", "参数规格", "主图视频", "详情视频"],
+    ["名称", "产品图", "细节图", "sku", "sku图片", "类目", "参数规格"],
 )
 @pytest.mark.parametrize("empty", [None, "", "   ", []])
 async def test_missing_input_waits_without_claiming_until_completed(setup_intake, field, empty):
@@ -393,57 +425,24 @@ async def test_missing_input_waits_without_claiming_until_completed(setup_intake
     assert row["复选框"] is True
 
 
-@pytest.mark.parametrize("field", ["主图视频", "详情视频"])
-async def test_video_download_failure_leaves_record_unclaimed(setup_intake, field):
-    """视频下载失败保持未领取，恢复后两个视频都进入固定快照。"""
+@pytest.mark.parametrize("legacy_videos", [False, True])
+async def test_style_name_column_and_ignored_video_columns(setup_intake, legacy_videos):
+    """兼容汀宝表头，旧表中的视频也不下载或提交。"""
     intake, feed, scheduler, _, _ = setup_intake
-    row = _row()
-    feed.pages[0] = ([("rec_video", row)], False)
-    feed.failed_token = row[field][0]["file_token"]
+    row = _row(product="豹纹渔夫帽")
+    row["名称（聚水潭款式编码）"] = row.pop("名称")
+    if legacy_videos:
+        row["主图视频"] = [{"file_token": "main-video", "name": "main.mp4"}]
+        row["详情视频"] = None
+    feed.pages[0] = ([("rec_style", row)], False)
 
-    assert await intake.sync_once() is None
-    assert feed.marks == []
-    assert intake.tasks.list_tasks()[1] == 0
-    assert row["复选框"] is False
-
-    feed.failed_token = None
     result = await intake.sync_once()
     assert result and result.run_id
     await scheduler.wait_for_run(result.run_id)
-    assert row["复选框"] is True
-    assert {asset.slot for asset in intake.assets.list(result.session_id)} >= {
-        "main_video",
-        "intro_video",
-    }
-
-
-@pytest.mark.parametrize("field", ["主图视频", "详情视频"])
-@pytest.mark.parametrize("problem", ["multiple", "invalid_format", "empty_file"])
-async def test_invalid_video_keeps_record_unclaimed(setup_intake, monkeypatch, field, problem):
-    """每个视频槽位只接受一个有效附件，输入失败时保留未领取状态。"""
-    intake, feed, _, _, _ = setup_intake
-    row = _row()
-    if problem == "multiple":
-        row[field] *= 2
-    elif problem == "invalid_format":
-        row[field][0]["name"] = "video.txt"
-    else:
-        download = intake.source.download
-        empty_token = row[field][0]["file_token"]
-
-        async def with_empty_video(token):
-            """为目标视频返回空内容，其余附件使用正常下载结果。"""
-            return b"" if token == empty_token else await download(token)
-
-        monkeypatch.setattr(intake.source, "download", with_empty_video)
-    feed.pages[0] = ([("rec_invalid_video", row)], False)
-
-    assert await intake.sync_once() is None
-    assert feed.marks == []
-    assert row["复选框"] is False
-    assert intake.tasks.list_tasks()[1] == 0
-    if problem == "multiple":
-        assert feed.downloads == []
+    assert feed.marks == ["rec_style"]
+    assert intake.sessions.load(result.session_id).product_context.product_name == "豹纹渔夫帽"
+    assert feed.downloads == ["blue", "blue-copy", "red", "red-copy"]
+    assert all(not asset.slot.endswith("_video") for asset in intake.assets.list(result.session_id))
 
 
 @pytest.mark.parametrize("field_type", [None, "text"])
@@ -506,3 +505,63 @@ async def test_three_running_image_tasks_hold_pickup_until_one_needs_review(setu
     assert fourth and fourth.run_id
     await scheduler.wait_for_run(fourth.run_id)
     assert intake.tasks.list_tasks()[1] == 4
+
+
+async def test_shop_detail_only_row_is_not_a_product(setup_intake, caplog):
+    """验证只有通用详情图的行不会被当作商品。"""
+    intake, feed, *_ = setup_intake
+    config = {"店铺通用详情图": [_attachment("red"), _attachment("blue")], "复选框": False}
+    feed.pages[0] = ([("config", config)], False)
+    assert await intake.sync_once() is None
+    assert not feed.marks and not feed.downloads
+    assert "待补资料" not in caplog.text
+
+
+async def test_shop_detail_reads_one_cell_and_reuses_album_per_account(setup_intake, tmp_path):
+    """验证同店同账号复用详情图且跨账号隔离。"""
+    from auto_listing.services.shop_detail_images import shop_detail_urls
+
+    intake, feed, *_ = setup_intake
+    source = intake.source
+    original = source._request
+    cells = []
+
+    async def request(operation, method, path, **options):
+        """模拟飞书附件查询与下载。"""
+        if not path.endswith("/records"):
+            return await original(operation, method, path, **options)
+        params = options["params"]
+        assert params["field_id"] == "店铺通用详情图"
+        assert json.loads(params["filter"])["conditions"] == [["店铺通用详情图", "non_empty"]]
+        assert params["limit"] == 2
+        return httpx.Response(200, json={"code": 0, "data": {
+            "field_type_list": ["attachment"], "data": [[cell] for cell in cells]
+        }})
+
+    source._request = request
+    cache = ArtifactStore(tmp_path / "shared")
+    album = Mock()
+    album.upload_photo.side_effect = [(str(i), f"img/{i}.png") for i in range(7)]
+
+    async def resolve(shop="jumiao", member="A"):
+        """按店铺和授权会员解析缓存地址。"""
+        return await shop_detail_urls(source, shop, member, cache, album, "测试")
+
+    assert await resolve() == ()
+    cells.append([_attachment("blue")])
+    with pytest.raises(FeishuAPIError, match="两张"):
+        await resolve()
+    cells[0].append(_attachment("red"))
+    assert await resolve() == ("img/0.png", "img/1.png")
+    cells[0].reverse()
+    assert await resolve() == ("img/1.png", "img/0.png")
+    assert feed.downloads == ["blue", "red"]
+    cells[0][1] = _attachment("green")
+    assert await resolve() == ("img/1.png", "img/2.png")
+    assert await resolve("wumai") == ("img/3.png", "img/4.png")
+    assert await resolve(member="B") == ("img/5.png", "img/6.png")
+    cells.append(cells[0])
+    with pytest.raises(FeishuAPIError, match="一行"):
+        await resolve()
+    assert album.upload_photo.call_count == 7
+    assert not feed.marks

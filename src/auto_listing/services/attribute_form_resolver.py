@@ -131,9 +131,10 @@ def number(value):
 
 
 class AttributeFormResolver:
-    def __init__(self, policy=None, *, today=None):
+    def __init__(self, policy=None, *, today=None, manual_quantity_pricing=False):
         self.policy = deepcopy(policy) if policy is not None else load_listing_policy()
         self.today = today or date.today()
+        self.manual_quantity_pricing = manual_quantity_pricing
 
     def _item_facts(self, prop, facts):
         if facts is None:
@@ -317,6 +318,24 @@ class AttributeFormResolver:
             fields = schema_data[cid].get("fields", {})
             if not writable(fields):
                 continue
+            if preferred == "supplyType" and fields.get("uiType") == "cbu_supply_type":
+                choices = {o["text"]: o["value"] for o in options(fields)}
+                selected = [choices[t] for t in policy["option_texts"] if t in choices]
+                if selected:
+                    result[cid] = selected
+                continue
+            if preferred == "operateChannel":
+                # 新建时渠道异步加载，首轮候选可能只有闪购，按渠道代码联动。
+                if fields.get("uiType") == "cbu_operate_channel":
+                    result[cid] = {"selectedChannels": [policy["channel"]]}
+                continue
+            if preferred == "officialLogistics":
+                value = deepcopy(fields.get("value") or {})
+                if fields.get("showLogistics", True) and "measuredImageVerify" in value:
+                    value["measuredImageVerify"] = policy["measuredImageVerify"]
+                if value:
+                    result[cid] = value
+                continue
             if cid == "cbuUnit" and policy.get("unit"):
                 result[cid] = {"unit": policy["unit"]}
                 continue
@@ -333,19 +352,34 @@ class AttributeFormResolver:
                     result[cid] = normalize_cbu_shelf_time(opt, fields)
                 else:
                     result[cid] = {"value": opt["value"], "text": opt["text"]}
+        channel = result.get("operateChannel") or {}
+        if "cross_border" in channel.get("selectedChannels", []):
+            fields = schema_data.get("crossBorderInfo", {}).get("fields", {})
+            if fields.get("uiType") == "cbu_cross_border_Info" and not fields.get("readonly"):
+                value = deepcopy(fields.get("value") or {})
+                service = value.setdefault("valueAddedService", {})
+                service.update(
+                    isForeignLanguageInstructionAvailable=True,
+                    isForeignLanguagePackageAvailable=True,
+                    isFbaLabelAvailable=True, isBoxMarkAvailable=True,
+                )
+                result["crossBorderInfo"] = value
         return result
 
     def assemble_output(self, form, raw, facts, category_name, customization=None):
         schema = parse_schema(raw, category_id=form["category_id"], scene=form["scene"])
         if not facts or not facts.skus:
             raise ValueError("缺少聚水潭真实 SKU")
-        costs = [
-            s.purchase_price if s.purchase_price is not None else s.cost_price for s in facts.skus
-        ]
-        if any(v is None or not v.is_finite() or v <= 0 for v in costs):
+        costs = facts.pricing_costs
+        if not self.manual_quantity_pricing and any(
+            v is None or not v.is_finite() or v <= 0 for v in costs
+        ):
             raise ValueError("真实 SKU 采购价或备用成本价缺失或非法")
-        distinct = {v.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP) for v in costs}
-        quantity = len(distinct) == 1
+        distinct = {
+            v.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP) for v in costs if v is not None
+        }
+        quantity = self.manual_quantity_pricing or len(distinct) == 1
+        decision_source = "operations" if self.manual_quantity_pricing else "jushuitan"
         stock = self.policy["sku_defaults"]["stock"]
         rows = []
         for sku, cost in zip(facts.skus, costs, strict=True):
@@ -382,6 +416,7 @@ class AttributeFormResolver:
                 {
                     "sku_id": sku.sku_id,
                     "sku_code": sku.sku_code,
+                    "barcode": sku.barcode,
                     "style_code": facts.product_code or facts.product_name,
                     "image_binding_key": sku.properties_value or sku.sku_code,
                     "source_pic": sku.source_pic,
@@ -429,7 +464,7 @@ class AttributeFormResolver:
                 "pricing_values": {
                     "mode": mode,
                     "cost_price_analysis": {"distinct_count": len(distinct)},
-                    "decision_source": "jushuitan",
+                    "decision_source": decision_source,
                     "sku_price_source": "jushuitan_basic_sale_price",
                     "quantity_quotation": {
                         "source": "backend_operations",
@@ -441,7 +476,7 @@ class AttributeFormResolver:
                         "text": label,
                         "value": value,
                         "component_id": "quotationType",
-                        "decision_source": "jushuitan",
+                        "decision_source": decision_source,
                     },
                 },
             }

@@ -46,6 +46,7 @@ from auto_listing.services.task_stop_service import TaskStopService
 from auto_listing.services.partial_draft_service import apply_partial_draft_edits
 from auto_listing.storage.artifact_store import ArtifactStore
 from auto_listing.storage.draft_store import DraftStore
+from auto_listing.web.shop_scope import check_body_shop, require_shop, shop_runtime
 
 DELETE_CONFIRMATION = "DELETE_EXPIRED_TASKS"
 
@@ -178,6 +179,7 @@ class CreateTaskRequest(BaseModel):
     """声明创建新流水线任务所需的唯一输入。"""
 
     task_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    shop_id: str | None = None
     album_name: str | None = None
     auto_publish: bool = True
 
@@ -186,6 +188,7 @@ class TaskWithDraft(BaseModel):
     """任务详情响应模型，包含任务状态和草稿内容。"""
 
     task_id: str
+    shop_id: str
     state: str
     revision: int
     created_at: str
@@ -224,6 +227,7 @@ class TaskListItem(BaseModel):
     """返回任务列表一行所需的服务端事实。"""
 
     task_id: str
+    shop_id: str
     state: str
     revision: int
     created_at: str
@@ -251,6 +255,7 @@ class TaskListResponse(BaseModel):
     """返回服务端筛选后的稳定分页任务列表。"""
 
     items: list[TaskListItem]
+    shop_id: str | None = None
     page: int = Field(ge=1)
     page_size: int = Field(ge=1, le=100)
     total: int = Field(ge=0)
@@ -261,6 +266,7 @@ class CleanupRequest(BaseModel):
     """声明默认预演且实际删除需要固定确认短语。"""
 
     dry_run: bool = True
+    shop_id: str | None = None
     confirmation: str | None = None
     limit: int = Field(default=100, ge=1, le=1000)
 
@@ -337,7 +343,7 @@ def _task_stop_service(request: Request) -> TaskStopService:
 
 def _draft_assembly(request: Request) -> DraftAssemblyProtocol:
     """取得 V2 草稿汇合服务，未完整装配三路依赖时返回 503。"""
-    service = request.app.state.draft_assembly_workflow
+    service = shop_runtime(request).draft_assembly_workflow
     if service is None:
         raise HTTPException(status_code=503, detail="V2 草稿汇合工作流尚未配置")
     return service
@@ -345,7 +351,7 @@ def _draft_assembly(request: Request) -> DraftAssemblyProtocol:
 
 def _payload_workflow(request: Request) -> PayloadPreparationProtocol:
     """取得发布参数准备服务，未配置 1688 凭证时返回服务不可用。"""
-    service = request.app.state.payload_workflow
+    service = shop_runtime(request).payload_workflow
     if service is None:
         raise HTTPException(status_code=503, detail="发布参数准备服务尚未配置")
     return service
@@ -361,7 +367,7 @@ def _draft_video_workflow(request: Request) -> DraftVideoWorkflowProtocol:
 
 def _intelligent_detail_workflow(request: Request) -> IntelligentDetailProtocol:
     """取得智能详情页服务，未配置 1688 凭证时返回服务不可用。"""
-    service = request.app.state.intelligent_detail_workflow
+    service = shop_runtime(request).intelligent_detail_workflow
     if service is None:
         raise HTTPException(status_code=503, detail="智能详情页服务尚未配置")
     return service
@@ -369,7 +375,7 @@ def _intelligent_detail_workflow(request: Request) -> IntelligentDetailProtocol:
 
 def _publish_workflow(request: Request) -> PublishWorkflowProtocol:
     """取得正式发布服务，未配置 1688 凭证时返回服务不可用。"""
-    service = request.app.state.publish_workflow
+    service = shop_runtime(request).publish_workflow
     if service is None:
         raise HTTPException(status_code=503, detail="正式发布服务尚未配置")
     return service
@@ -377,6 +383,8 @@ def _publish_workflow(request: Request) -> PublishWorkflowProtocol:
 
 def _load_task(task_id: str, request: Request) -> ListingTask:
     """读取任务并转换为稳定 HTTP 错误。"""
+    if hasattr(request.state, "shop_task"):
+        return request.state.shop_task
     try:
         return _task_repository(request).load(task_id)
     except InvalidJobIdError as exc:
@@ -392,7 +400,7 @@ def _image_statuses(request: Request, task_ids: list[str]) -> dict[str, str]:
 
 
 def _workflow_summaries(
-    request: Request, task_id: str, image_status: str | None
+    request: Request, session_id: str | None, image_status: str | None
 ) -> dict[str, WorkflowExecutionSummary]:
     """列表和详情共用父图能力状态及当前生图版本。"""
     summaries = {
@@ -403,10 +411,8 @@ def _workflow_summaries(
         summaries["images"] = WorkflowExecutionSummary(
             status=image_status.upper(), attempts_used=0, remaining_attempts=0, max_attempts=0
         )
-    repo = request.app.state.agent_session_repository
-    session = repo.find_session_by_task_id(task_id) if repo else None
-    if session is not None:
-        states = request.app.state.capability_state_service.get(session.session_id)
+    if session_id is not None:
+        states = request.app.state.capability_state_service.get(session_id)
         for capability in states.capabilities:
             summaries[capability.name] = WorkflowExecutionSummary(
                 status=capability.technical_status,
@@ -434,7 +440,7 @@ def _agent_context(request: Request, task_id: str) -> _AgentTaskContext:
     if session_repository is None:
         return {}
     try:
-        session = session_repository.find_session_by_task_id(task_id)
+        session = session_repository.find_session_by_task_id(task_id, shop_id=request.state.shop_id)
     except (AttributeError, OSError, ValueError):
         return {}
     if session is None:
@@ -465,8 +471,10 @@ def _task_list_item(
 ) -> TaskListItem:
     """把任务聚合转换成列表与详情共享的序列化字段。"""
     block_reason = manual_task_delete_block_reason(task.state)
+    context = _agent_context(request, task.task_id)
     return TaskListItem(
         task_id=task.task_id,
+        shop_id=task.shop_id,
         state=task.state.value,
         revision=task.revision,
         created_at=task.created_at.isoformat(),
@@ -480,8 +488,8 @@ def _task_list_item(
         auto_publish=task.auto_publish,
         automation_failure_count=task.automation_failure_count,
         automation_halted=task.automation_halted,
-        **_agent_context(request, task.task_id),
-        workflows=_workflow_summaries(request, task.task_id, image_status),
+        **context,
+        workflows=_workflow_summaries(request, context.get("session_id"), image_status),
         can_delete=block_reason is None,
         delete_block_reason=block_reason,
     )
@@ -536,24 +544,29 @@ def create_task_v2_router() -> APIRouter:
     """创建新流水线任务、事件和生命周期维护接口。"""
 
     def require_review_entry(request: Request):
+        """确保任务通过适用的商品资料审核入口继续。"""
         if request.method not in {"POST", "PATCH", "PUT"}:
             return
         task_id = request.path_params.get("task_id")
-        current = getattr(request.app.state, "listing_review_service", None)
-        if not task_id or current is None or request.url.path.endswith(("/stop", "/reconcile")):
+        if not task_id or request.url.path.endswith(("/stop", "/reconcile")):
             return
-        if current.artifacts.exists(task_id, "listing_review.json"):
+        current = getattr(shop_runtime(request), "listing_review_service", None)
+        if current is not None and current.artifacts.exists(task_id, "listing_review.json"):
             raise HTTPException(409, "该任务已有工作资料，请使用商品资料审阅入口保存、校验和发布")
 
-    router = APIRouter(prefix="/api/v2", dependencies=[Depends(require_review_entry)])
+    router = APIRouter(
+        prefix="/api/v2", dependencies=[Depends(require_shop), Depends(require_review_entry)]
+    )
 
     @router.post("/tasks", response_model=ListingTask, status_code=status.HTTP_201_CREATED)
     def create_task(value: CreateTaskRequest, request: Request) -> ListingTask:
         """创建带保留期限的新流水线任务。"""
+        check_body_shop(request, value.shop_id)
         try:
             task = _task_repository(request).create(
                 value.task_id,
                 auto_publish=value.auto_publish,
+                shop_id=request.state.shop_id or "jumiao",
             )
             # 如果提供了 album_name，立即更新任务
             if value.album_name:
@@ -577,6 +590,7 @@ def create_task_v2_router() -> APIRouter:
         try:
             tasks, total = _task_repository(request).list_tasks(
                 task_id_query=task_id,
+                shop_id=request.state.shop_id,
                 state=state,
                 limit=page_size,
                 offset=(page - 1) * page_size,
@@ -585,6 +599,7 @@ def create_task_v2_router() -> APIRouter:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         image_statuses = _image_statuses(request, [task.task_id for task in tasks])
         return TaskListResponse(
+            shop_id=request.state.shop_id,
             items=[
                 _task_list_item(task, request, image_statuses.get(task.task_id)) for task in tasks
             ],
@@ -623,8 +638,10 @@ def create_task_v2_router() -> APIRouter:
             pass
 
         image_status = _image_statuses(request, [task_id]).get(task_id)
+        context = _agent_context(request, task.task_id)
         return TaskWithDraft(
             task_id=task.task_id,
+            shop_id=task.shop_id,
             state=task.state.value,
             revision=task.revision,
             created_at=task.created_at.isoformat(),
@@ -638,8 +655,8 @@ def create_task_v2_router() -> APIRouter:
             auto_publish=task.auto_publish,
             automation_failure_count=task.automation_failure_count,
             automation_halted=task.automation_halted,
-            **_agent_context(request, task.task_id),
-            workflows=_workflow_summaries(request, task_id, image_status),
+            **context,
+            workflows=_workflow_summaries(request, context.get("session_id"), image_status),
             draft=draft,
             draft_issues=draft_issues,
         )
@@ -902,6 +919,9 @@ def create_task_v2_router() -> APIRouter:
     @router.post("/maintenance/cleanup", response_model=TaskCleanupReport)
     def cleanup_tasks(value: CleanupRequest, request: Request) -> TaskCleanupReport:
         """预演或显式确认后清理过期任务。"""
-        return _cleanup_service(request).run(dry_run=value.dry_run, limit=value.limit)
+        check_body_shop(request, value.shop_id)
+        return _cleanup_service(request).run(
+            dry_run=value.dry_run, limit=value.limit, shop_id=request.state.shop_id
+        )
 
     return router

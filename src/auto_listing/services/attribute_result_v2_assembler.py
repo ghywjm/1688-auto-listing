@@ -28,6 +28,7 @@ from auto_listing.domain.draft import (
 from auto_listing.domain.errors import DraftValidationError
 from auto_listing.domain.marketplace import NormalizedSchema, SchemaProperty
 from auto_listing.domain.operations import EffectiveOperationsProfile, QuantityPricingRule
+from auto_listing.services.core_selling_point_service import with_core_selling_point
 from auto_listing.services.schema_service import category_property_visibility
 
 
@@ -69,6 +70,9 @@ def assemble_attribute_result_v2(
             name=attribute_result.category_name,
             scene=attribute_result.scene,
             schema_hash=schema.schema_hash,
+        ),
+        custom_attributes=with_core_selling_point(
+            existing_draft.custom_attributes if existing_draft else [], title_result.selling_points
         ),
         title_candidates=title_result.all_candidates,
         selected_title=selected_title,
@@ -145,6 +149,7 @@ def build_partial_attribute_result_v2(
         ),
         title_candidates=title_result.all_candidates,
         selected_title=title_result.selected_title or "",
+        custom_attributes=with_core_selling_point([], title_result.selling_points),
         attributes=attributes,
         images=DraftImages(
             main_images=image_groups.main_images,
@@ -153,6 +158,8 @@ def build_partial_attribute_result_v2(
         ),
         videos=videos or DraftVideos(),
         intelligent_detail=intelligent_detail,
+        trade=attribute_result.component_values,
+        customization=attribute_result.customization,
         confirmed=False,
     )
 
@@ -178,9 +185,10 @@ def build_preflight_data_body(
     form_values: dict[str, object] = {
         "title": draft.selected_title,
         "catProp": {
-            name: {"value": item.value, "text": item.text}
+            "custom": [item.model_dump() for item in draft.custom_attributes],
+            **{name: {"value": item.value, "text": item.text}
             for name, item in draft.attributes.items()
-            if item.value is not None and visible.get(name, True)
+            if item.value is not None and visible.get(name, True)},
         },
         "saleProp": {
             name: [{"value": item.value, "text": item.text} for item in prop.values]
@@ -211,6 +219,7 @@ def build_preflight_data_body(
         form_values["skuTable"] = [
             {
                 "sku_cargoNumber": sku.sku_code,
+                **({"sku_barcode": sku.barcode} if sku.barcode else {}),
                 "sku_price": sku.price if sku.price is not None else placeholder_price,
                 "sku_amountOnSale": sku.stock,
             }
@@ -398,15 +407,11 @@ def _build_pricing(
     """按工作流报价决策选择规格价格或运营数量阶梯。"""
     total_sales = sum(sku.stock for sku in result.sku_table)
     rule = operations.pricing if operations is not None else pricing_rule
-    if (
-        result.pricing_values.quotation_type is not None
-        and result.pricing_values.quotation_type.value == 2
-    ) or (
-        result.pricing_values.quotation_type is None and result.pricing_values.mode == "quantity"
-    ):
+    if result.pricing_values.by_quantity:
         return DraftPricing(
             mode=DraftPricingMode.QUANTITY,
             quantity_ranges=rule.ranges if rule else [],
+            quantity_cost=result.quantity_cost,
             total_sales=total_sales,
             matched_rule_id=rule.rule_id if rule else "",
             rule_version=rule.rule_version if rule else "",
@@ -472,6 +477,7 @@ def _build_sku(
         price=price,
         stock=sku.stock,
         sku_code=sku.sku_code,
+        barcode=sku.barcode,
         sku_id=sku.sku_id,
         style_code=sku.style_code,
         image_binding_key=sku.image_binding_key,

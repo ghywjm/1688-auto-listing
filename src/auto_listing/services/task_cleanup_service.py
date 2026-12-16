@@ -15,6 +15,7 @@ class TaskCleanupReport(BaseModel):
     """记录一次有上限的任务清理结果。"""
 
     dry_run: bool
+    shop_id: str | None = None
     evaluated_at: datetime
     candidate_task_ids: list[str] = Field(default_factory=list)
     deleted_task_ids: list[str] = Field(default_factory=list)
@@ -52,12 +53,14 @@ class TaskCleanupService:
         now: datetime | None = None,
         dry_run: bool = True,
         limit: int = 100,
+        shop_id: str | None = None,
     ) -> TaskCleanupReport:
         """默认仅预演；确认执行时先条件删除元数据，再幂等删除目录。"""
         evaluated_at = now or datetime.now(UTC)
-        candidates = self.task_repository.list_expired(evaluated_at, limit=limit)
+        candidates = self.task_repository.list_expired(evaluated_at, limit=limit, shop_id=shop_id)
         report = TaskCleanupReport(
             dry_run=dry_run,
+            shop_id=shop_id,
             evaluated_at=evaluated_at,
             candidate_task_ids=[task.task_id for task in candidates],
         )
@@ -67,7 +70,7 @@ class TaskCleanupService:
             if self._images_running(task.task_id):
                 report.skipped_task_ids.append(task.task_id)
                 continue
-            if not self.task_repository.delete_expired(task.task_id, evaluated_at):
+            if not self.task_repository.delete_expired(task.task_id, evaluated_at, shop_id=shop_id):
                 report.skipped_task_ids.append(task.task_id)
                 continue
             report.deleted_task_ids.append(task.task_id)

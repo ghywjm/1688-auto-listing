@@ -3,6 +3,7 @@
 from typing import Literal, Protocol
 
 from fastapi import APIRouter, HTTPException, Request, status
+from auto_listing.web.shop_scope import shop_runtime
 from pydantic import BaseModel, Field
 
 from auto_listing.domain.errors import (
@@ -82,7 +83,7 @@ class WorkflowSubSchemaRequest(BaseModel):
 
 def _category_service(request: Request) -> WorkflowCategoryServiceProtocol:
     """读取应用中装配的无状态类目服务。"""
-    service = request.app.state.workflow_category_service
+    service = shop_runtime(request).workflow_category_service
     if service is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

@@ -1,4 +1,4 @@
-"""使用 SQLite 事务持久化新流水线任务、revision 和状态事件。"""
+"""在选定的数据库内按事务保存任务、版本和状态事件。"""
 
 from __future__ import annotations
 
@@ -24,8 +24,16 @@ from auto_listing.domain.task import (
     manual_task_delete_block_reason,
     transition_task_state,
 )
+from auto_listing.storage.database import (
+    Database,
+    Postgres,
+    connect_repository,
+    is_integrity_error,
+    is_postgres,
+    is_unique_violation,
+)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 PROTECTED_CLEANUP_STATES = (TaskState.PUBLISHING, TaskState.PUBLISH_UNKNOWN)
 
 
@@ -34,32 +42,46 @@ class SQLiteTaskRepository:
 
     def __init__(
         self,
-        database_path: Path,
+        database_path: Database,
         *,
         retention_policy: TaskRetentionPolicy | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         """初始化数据库目录、WAL 模式和第一版表结构。"""
-        self.database_path = Path(database_path).resolve()
+        self.database = database_path if is_postgres(database_path) else Path(database_path).resolve()
+        self.database_path = self.database
         self.retention_policy = retention_policy or TaskRetentionPolicy()
         self.clock = clock or (lambda: datetime.now(UTC))
-        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        if not is_postgres(self.database):
+            Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
     @property
     def schema_version(self) -> int:
         """返回当前 SQLite user_version，供迁移与健康检查使用。"""
         with closing(self._connect()) as connection:
+            if is_postgres(self.database):
+                row = connection.execute(
+                    "SELECT version FROM listing_schema_version ORDER BY version DESC LIMIT 1"
+                ).fetchone()
+                return int(row["version"]) if row is not None else 0
             row = connection.execute("PRAGMA user_version").fetchone()
         return int(row[0])
 
-    def create(self, task_id: str, *, auto_publish: bool = True) -> ListingTask:
+    def create(
+        self,
+        task_id: str,
+        *,
+        auto_publish: bool = True,
+        shop_id: str = "jumiao",
+    ) -> ListingTask:
         """创建任务并在同一事务写入 CREATED 初始事件。"""
         self._validate_task_id(task_id)
         task = create_listing_task(
             task_id,
             self._utc_datetime(self.clock()),
             auto_publish=auto_publish,
+            shop_id=shop_id,
         )
         task = self.retention_policy.apply(task, now=task.created_at)
         connection = self._connect()
@@ -70,8 +92,8 @@ class SQLiteTaskRepository:
                 INSERT INTO listing_tasks (
                     task_id, state, revision, created_at, updated_at,
                     retention_until, active_payload_sha256, published_item_id, last_error, album_name,
-                    auto_publish, automation_failure_count, automation_halted
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    auto_publish, automation_failure_count, automation_halted, shop_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 self._task_values(task),
             )
@@ -85,11 +107,12 @@ class SQLiteTaskRepository:
             )
             connection.commit()
             return task
-        except sqlite3.IntegrityError as exc:
+        except Exception as exc:
             connection.rollback()
-            raise TaskAlreadyExistsError(f"任务 {task_id} 已经存在") from exc
-        except Exception:
-            connection.rollback()
+            if is_integrity_error(exc):
+                if is_unique_violation(exc):
+                    raise TaskAlreadyExistsError(f"任务 {task_id} 已经存在") from exc
+                raise ValueError(f"店铺 {task.shop_id} 不存在") from exc
             raise
         finally:
             connection.close()
@@ -119,6 +142,8 @@ class SQLiteTaskRepository:
             if row is None:
                 raise TaskNotFoundError(f"任务 {task.task_id} 不存在")
             current = self._task_from_row(row)
+            if current.shop_id != task.shop_id:
+                raise ValueError("不能变更任务所属店铺")
             if current.revision != expected_revision:
                 raise RevisionConflictError(
                     f"任务 revision 已变化：期望 {expected_revision}，实际 {current.revision}"
@@ -160,9 +185,9 @@ class SQLiteTaskRepository:
                     updated.published_item_id,
                     updated.last_error,
                     updated.album_name,
-                    int(updated.auto_publish),
+                    updated.auto_publish,
                     updated.automation_failure_count,
-                    int(updated.automation_halted),
+                    updated.automation_halted,
                     updated.task_id,
                     expected_revision,
                 ),
@@ -207,7 +232,7 @@ class SQLiteTaskRepository:
                 from_state=TaskState(str(row["from_state"])) if row["from_state"] else None,
                 to_state=TaskState(str(row["to_state"])),
                 revision=int(row["revision"]),
-                occurred_at=datetime.fromisoformat(str(row["occurred_at"])),
+                occurred_at=row["occurred_at"],
             )
             for row in rows
         ]
@@ -215,6 +240,7 @@ class SQLiteTaskRepository:
     def list_tasks(
         self,
         *,
+        shop_id: str | None = None,
         task_id_query: str | None = None,
         state: TaskState | None = None,
         limit: int = 20,
@@ -227,10 +253,14 @@ class SQLiteTaskRepository:
             raise ValueError("任务分页偏移量不能小于零")
         clauses: list[str] = []
         parameters: list[object] = []
+        if shop_id is not None:
+            clauses.append("shop_id = ?")
+            parameters.append(shop_id)
         normalized_query = (task_id_query or "").strip()
         if normalized_query:
             escaped = normalized_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            clauses.append("task_id LIKE ? ESCAPE '\\' COLLATE NOCASE")
+            operator = "ILIKE" if is_postgres(self.database) else "LIKE"
+            clauses.append(f"task_id {operator} ? ESCAPE '\\'")
             parameters.append(f"%{escaped}%")
         if state is not None:
             clauses.append("state = ?")
@@ -238,7 +268,7 @@ class SQLiteTaskRepository:
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with closing(self._connect()) as connection:
             total_row = connection.execute(
-                f"SELECT COUNT(*) FROM listing_tasks {where_sql}",  # noqa: S608
+                f"SELECT COUNT(*) AS total FROM listing_tasks {where_sql}",  # noqa: S608
                 parameters,
             ).fetchone()
             rows = connection.execute(
@@ -250,22 +280,25 @@ class SQLiteTaskRepository:
                 """,  # noqa: S608
                 [*parameters, limit, offset],
             ).fetchall()
-        total = int(total_row[0]) if total_row is not None else 0
+        total = int(total_row["total"])
         return [self._task_from_row(row) for row in rows], total
 
-    def list_expired(self, now: datetime, *, limit: int = 100) -> list[ListingTask]:
+    def list_expired(
+        self, now: datetime, *, limit: int = 100, shop_id: str | None = None
+    ) -> list[ListingTask]:
         """按最早截止时间读取可清理任务，并排除发布保护状态。"""
         if not 1 <= limit <= 1000:
             raise ValueError("清理批次大小必须在 1 到 1000 之间")
         cutoff = self._utc_text(now)
+        owner = " AND shop_id = ?" if shop_id is not None else ""
         with closing(self._connect()) as connection:
             rows = connection.execute(
-                """
+                f"""
                 SELECT *
                 FROM listing_tasks
                 WHERE retention_until IS NOT NULL
                   AND retention_until <= ?
-                  AND state NOT IN (?, ?)
+                  AND state NOT IN (?, ?){owner}
                 ORDER BY retention_until, task_id
                 LIMIT ?
                 """,
@@ -273,30 +306,33 @@ class SQLiteTaskRepository:
                     cutoff,
                     PROTECTED_CLEANUP_STATES[0].value,
                     PROTECTED_CLEANUP_STATES[1].value,
+                    *((shop_id,) if shop_id is not None else ()),
                     limit,
                 ),
             ).fetchall()
         return [self._task_from_row(row) for row in rows]
 
-    def delete_expired(self, task_id: str, now: datetime) -> bool:
+    def delete_expired(self, task_id: str, now: datetime, *, shop_id: str | None = None) -> bool:
         """原子删除仍满足期限且非发布保护状态的任务。"""
         self._validate_task_id(task_id)
         cutoff = self._utc_text(now)
+        owner = " AND shop_id = ?" if shop_id is not None else ""
         with closing(self._connect()) as connection:
             with connection:
                 cursor = connection.execute(
-                    """
+                    f"""
                     DELETE FROM listing_tasks
                     WHERE task_id = ?
                       AND retention_until IS NOT NULL
                       AND retention_until <= ?
-                      AND state NOT IN (?, ?)
+                      AND state NOT IN (?, ?){owner}
                     """,
                     (
                         task_id,
                         cutoff,
                         PROTECTED_CLEANUP_STATES[0].value,
                         PROTECTED_CLEANUP_STATES[1].value,
+                        *((shop_id,) if shop_id is not None else ()),
                     ),
                 )
         return cursor.rowcount == 1
@@ -337,6 +373,8 @@ class SQLiteTaskRepository:
 
     def _initialize(self) -> None:
         """幂等创建并升级 schema v2，并启用外键和 WAL。"""
+        if is_postgres(self.database):
+            return
         with closing(self._connect()) as connection:
             with connection:
                 connection.execute("PRAGMA journal_mode = WAL")
@@ -356,8 +394,9 @@ class SQLiteTaskRepository:
                         auto_publish INTEGER NOT NULL DEFAULT 0 CHECK (auto_publish IN (0, 1)),
                         automation_failure_count INTEGER NOT NULL DEFAULT 0
                             CHECK (automation_failure_count >= 0),
-                        automation_halted INTEGER NOT NULL DEFAULT 0
-                            CHECK (automation_halted IN (0, 1))
+                    automation_halted INTEGER NOT NULL DEFAULT 0
+                            CHECK (automation_halted IN (0, 1)),
+                    shop_id TEXT NOT NULL DEFAULT 'jumiao'
                     )
                     """
                 )
@@ -404,13 +443,17 @@ class SQLiteTaskRepository:
                         "automation_halted INTEGER NOT NULL DEFAULT 0 "
                         "CHECK (automation_halted IN (0, 1))"
                     )
+                if "shop_id" not in columns:
+                    connection.execute(
+                        "ALTER TABLE listing_tasks ADD COLUMN shop_id TEXT NOT NULL DEFAULT 'jumiao'"
+                    )
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self):
         """创建启用外键、超时和字典行访问的短连接。"""
-        connection = sqlite3.connect(self.database_path, timeout=10)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
+        connection = connect_repository(self.database)
+        if isinstance(self.database, Postgres):
+            return connection
         connection.execute("PRAGMA busy_timeout = 10000")
         return connection
 
@@ -428,9 +471,10 @@ class SQLiteTaskRepository:
             task.published_item_id,
             task.last_error,
             task.album_name,
-            int(task.auto_publish),
+            task.auto_publish,
             task.automation_failure_count,
-            int(task.automation_halted),
+            task.automation_halted,
+            task.shop_id,
         )
 
     @staticmethod
@@ -438,15 +482,12 @@ class SQLiteTaskRepository:
         """把 SQLite 行严格转换回任务聚合。"""
         return ListingTask(
             task_id=str(row["task_id"]),
+            shop_id=str(row["shop_id"]),
             state=TaskState(str(row["state"])),
             revision=int(row["revision"]),
-            created_at=datetime.fromisoformat(str(row["created_at"])),
-            updated_at=datetime.fromisoformat(str(row["updated_at"])),
-            retention_until=(
-                datetime.fromisoformat(str(row["retention_until"]))
-                if row["retention_until"]
-                else None
-            ),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+            retention_until=row["retention_until"],
             active_payload_sha256=row["active_payload_sha256"],
             published_item_id=row["published_item_id"],
             last_error=row["last_error"],

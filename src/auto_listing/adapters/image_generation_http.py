@@ -114,10 +114,14 @@ class ImageGenerationClient:
             self.request("GET", f"/tasks/{quote(task_id, safe='')}/delivery")
         )
 
-    def download(self, task_id, info: RemoteImage):
-        """限量读取任务图片并核验摘要、格式及尺寸。"""
+    def download(self, task_id, info: RemoteImage, *, cached_path=None):
+        """优先读取同摘要原图，缓存缺失或损坏时从生图服务限量下载。"""
         if info.byte_size > self.max_download_bytes:
             raise ImageAPIError("image_too_large", "成品超过本地下载上限")
+        if cached_path is not None and cached_path.is_file():
+            content = cached_path.read_bytes()
+            if len(content) == info.byte_size and sha256(content).hexdigest() == info.sha256:
+                return self._verify_format(content, info)
         path = f"/v2/tasks/{quote(task_id, safe='')}/images/{quote(info.image_id, safe='')}"
         with self.client.stream(
             "GET",
@@ -139,6 +143,11 @@ class ImageGenerationClient:
         content = bytes(content)
         if len(content) != info.byte_size or sha256(content).hexdigest() != info.sha256:
             raise ImageAPIError("image_digest_mismatch", "图片内容与交付摘要不一致")
+        return self._verify_format(content, info)
+
+    @staticmethod
+    def _verify_format(content, info):
+        """按交付清单核验原图格式与尺寸，保留原始字节。"""
         with Image.open(BytesIO(content)) as image:
             if image.get_format_mimetype() != info.mime or image.size != (info.width, info.height):
                 raise ImageAPIError("image_format_mismatch", "图片格式或尺寸与交付不一致")

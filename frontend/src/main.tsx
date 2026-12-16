@@ -2,8 +2,10 @@ import { lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { createBrowserRouter, Navigate, Outlet, RouterProvider } from 'react-router'
-import { api, taskPath, type TaskPage } from './api'
-import { Page, pages, usePageRoute, type PageKey } from './ui'
+import { taskPath, type api, type TaskPage } from './api'
+import { ListingShopProvider, useShopScope } from './shops'
+import { pages, usePageRoute, type PageKey } from './ui'
+import { UnsavedForms, useNavigationGuard } from './useUnsavedChanges'
 import './styles.css'
 
 const Tasks = lazy(() => import('./tasks/Tasks'))
@@ -17,12 +19,12 @@ const client = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
 })
 
-async function defaultTask(images: boolean) {
-  const { items } = await api<TaskPage>(`/api/v2/tasks?page=1&page_size=${images ? 50 : 20}`)
+async function defaultTask(request: typeof api, images: boolean) {
+  const { items } = await request<TaskPage>(`/api/v2/tasks?page=1&page_size=${images ? 50 : 20}`)
   if (!items.length) throw new Error('任务列表是空的')
   if (!images) return (items.find(task => task.source === 'feishu') ?? items[0]).task_id
   for (const task of items) {
-    const generations = await api<unknown[]>(`${taskPath(task.task_id)}/image-generations`).catch(() => [])
+    const generations = await request<unknown[]>(`${taskPath(task.task_id)}/image-generations`).catch(() => [])
     if (generations.length) return task.task_id
   }
   return items[0].task_id
@@ -30,9 +32,10 @@ async function defaultTask(images: boolean) {
 
 function TaskView({ page }: { page: Exclude<PageKey, 'tasks' | 'ops'> }) {
   const { taskId, href } = usePageRoute()
+  const { api, shopQueryKey } = useShopScope()
   const fallback = useQuery({
-    queryKey: ['default-task', page === 'images'], enabled: !taskId,
-    queryFn: () => defaultTask(page === 'images'), gcTime: 0,
+    queryKey: shopQueryKey('default-task', page === 'images'), enabled: !taskId,
+    queryFn: () => defaultTask(api, page === 'images'), gcTime: 0,
   })
   if (!taskId && fallback.data) return <Navigate replace to={href(page, fallback.data)} />
   const props = { taskId, taskError: taskId ? null : fallback.error }
@@ -44,10 +47,17 @@ function TaskView({ page }: { page: Exclude<PageKey, 'tasks' | 'ops'> }) {
   }
 }
 
+function AppLayout() {
+  const forms = useNavigationGuard()
+  return <UnsavedForms.Provider value={forms}><ListingShopProvider>
+    <Suspense fallback={<p className="shop-message lead" role="status">正在加载页面…</p>}>
+      <Outlet />
+    </Suspense>
+  </ListingShopProvider></UnsavedForms.Provider>
+}
+
 const router = createBrowserRouter([{
-  element: <Suspense fallback={<Page pending error={null}><p className="lead">正在加载页面…</p></Page>}>
-    <Outlet />
-  </Suspense>,
+  element: <AppLayout />,
   children: [
     { path: '/', element: <Tasks /> },
     ...(Object.keys(pages) as PageKey[]).map(page => ({

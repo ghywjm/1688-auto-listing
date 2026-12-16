@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from typing import Protocol
 
 from fastapi import APIRouter, HTTPException, Request, status
+from auto_listing.web.shop_scope import shop_runtime
 from pydantic import BaseModel, Field
 
 from auto_listing.domain.errors import AlibabaApiError, AlibabaResponseError
@@ -103,7 +104,7 @@ class WorkflowFreightTemplateDetailsResponse(BaseModel):
 
 def _logistics_service(request: Request) -> WorkflowLogisticsServiceProtocol:
     """读取应用中装配的无状态物流查询服务。"""
-    service = request.app.state.workflow_logistics_service
+    service = shop_runtime(request).workflow_logistics_service
     if service is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

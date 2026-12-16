@@ -242,6 +242,7 @@ def test_unsuccessful_source_responses_are_recorded_without_aborting():
 
 
 def test_sycm_query_limit_includes_product_and_records_omitted_word():
+    """验证查询限额包含商品词且记录被省略的词。"""
     sycm = _SycmCollector()
     pool = _collect_with(
         sycm_collector=sycm,
@@ -262,6 +263,7 @@ def test_sycm_query_limit_includes_product_and_records_omitted_word():
 
 
 def _sycm_success(**updates):
+    """构造可覆盖字段的成功采集响应。"""
     return SycmQueryResult.model_validate(
         {
             "query_keyword": "贝雷帽",
@@ -297,6 +299,7 @@ def _sycm_success(**updates):
 
 
 def test_sycm_partial_results_retain_full_evidence_through_standardization():
+    """验证标准化后仍保存部分成功的采集证据。"""
     from auto_listing.agent.title_capability_graph import standardize_candidate_terms_node
 
     success = _sycm_success()
@@ -355,6 +358,7 @@ def test_sycm_partial_results_retain_full_evidence_through_standardization():
 
 
 def test_sycm_incomplete_result_never_enters_normal_keyword_pool():
+    """验证不完整的采集结果不会混入正常词池。"""
     pool = _collect_with(
         sycm_collector=_SycmCollector(
             result=SycmBatchResult(
@@ -371,15 +375,18 @@ def test_sycm_incomplete_result_never_enters_normal_keyword_pool():
 
 
 def test_waiting_sycm_does_not_block_event_loop():
+    """验证等待采集时事件循环仍能执行。"""
     started = threading.Event()
     release = threading.Event()
 
     class WaitingSycm:
+        """模拟等待采集结果的生意参谋客户端。"""
         def query_batch_async(self, **kwargs):
             started.set()
             assert release.wait(2), "事件循环必须能在 SYCM 等待期间继续运行"
 
     async def run():
+        """并行观察采集等待与事件循环进度。"""
         collector = KeywordSourceCollector(
             image_search_collector=_ImageCollector(),
             sycm_collector=WaitingSycm(),

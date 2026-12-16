@@ -68,6 +68,7 @@ class DraftSku(BaseModel):
     price: str | None = None
     stock: int | None = Field(default=None, ge=0)
     sku_code: str = ""
+    barcode: str = ""
     sku_id: str = ""
     style_code: str = ""
     image_binding_key: str = ""
@@ -90,6 +91,7 @@ class DraftPricing(BaseModel):
 
     mode: DraftPricingMode = DraftPricingMode.SPECIFICATION
     quantity_ranges: list[QuantityPriceRange] = Field(default_factory=list)
+    quantity_cost: Decimal | None = None
     total_sales: int | None = Field(default=None, ge=0)
     matched_rule_id: str = ""
     rule_version: str = ""
@@ -138,6 +140,27 @@ class IntelligentDetailPage(BaseModel):
         return self
 
 
+class MeasurementPhotos(BaseModel):
+    """同一打包规格的两张实拍图，仅引用本任务审核素材。"""
+
+    sku_key: str = Field(min_length=1)
+    weight: str = Field(pattern=r"^[a-f0-9]{64}\.(jpg|png)$")
+    dimensions: str = Field(pattern=r"^[a-f0-9]{64}\.(jpg|png)$")
+
+    @property
+    def paths(self) -> tuple[str, str]:
+        """列出当前规格的重量和尺寸实测图路径。"""
+        return f"review/media/{self.weight}", f"review/media/{self.dimensions}"
+
+
+class CustomProductAttribute(BaseModel):
+    """1688 自定义属性名和值，具体内容由运营填写。"""
+
+    model_config = {"str_strip_whitespace": True}
+    propName: str = Field(min_length=1, max_length=10)
+    text: str = Field(min_length=1, max_length=50)
+
+
 class ProductDraft(BaseModel):
     """作为断点恢复和后续 Payload 生成的内部唯一草稿。"""
 
@@ -146,10 +169,12 @@ class ProductDraft(BaseModel):
     category: DraftCategory
     title_candidates: list[str] = Field(default_factory=list)
     selected_title: str = ""
+    custom_attributes: list[CustomProductAttribute] = Field(default_factory=list, max_length=3)
     attributes: dict[str, DraftAttribute] = Field(default_factory=dict)
     sale_properties: dict[str, DraftSaleProperty] = Field(default_factory=dict)
     skus: list[DraftSku] = Field(default_factory=list)
     images: DraftImages = Field(default_factory=DraftImages)
+    measurement: MeasurementPhotos | None = None
     videos: DraftVideos = Field(default_factory=DraftVideos)
     intelligent_detail: IntelligentDetailPage | None = None
     logistics: dict[str, JsonValue] = Field(default_factory=dict)

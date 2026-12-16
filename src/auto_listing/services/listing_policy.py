@@ -1,8 +1,16 @@
 """属性工作流的版本化店铺策略；官方值只从实时 Schema 解析。"""
 from copy import deepcopy
 
+# 巨妙模板的店铺推荐静态图和资质图，仅用于本店商品详情。
+DETAIL_PREFIXES = {
+    "jumiao": (
+        "https://cbu01.alicdn.com/img/ibank/O1CN01nS7Mf91N3v95wD0UR_!!6000000001515-0-cib.jpg",
+        "https://cbu01.alicdn.com/img/ibank/O1CN01T6GGR11feFZJDG6Ac_!!2211401194031-0-cib.jpg",
+    )
+}
+
 _POLICY = {
-    "config_version": "2.3-python-20260912",
+    "config_version": "2.4-python-20261216",
     "cat_prop_values": {
         "p-346": {"label": "产地", "value_text": "义乌", "priority": "fixed_first"},
         "p-2176": {"label": "品牌", "value_text": "物岛", "priority": "fixed_first"},
@@ -20,7 +28,10 @@ _POLICY = {
     "dynamic_field_rules": {"主要销售地区": {"aliases": ["主要销售地区", "销售地区", "主要市场"], "strategy": "select_all_options"}},
     "component_values": {
         "invReduce": {"label": "库存扣减设置", "aliases": ["库存扣减方式", "库存扣减"], "option_text": "支付时扣减"},
-        "supplyType": {"label": "供货方式", "aliases": ["供货类型", "供应方式"], "option_text": "现货"},
+        "supplyType": {"label": "供货方式", "aliases": ["供货类型", "供应方式"], "option_text": "现货",
+                       "option_texts": ["现货", "定制"]},
+        "operateChannel": {"label": "适配渠道", "channel": "cross_border"},
+        "officialLogistics": {"label": "件重尺", "measuredImageVerify": True},
         "onlineTrade": {"label": "网上订购", "aliases": ["在线订购", "支持网上订购", "在线交易"], "option_text": "支持"},
         "lightCustom": {"label": "属性定制", "aliases": ["支持定制", "定制"], "option_text": "支持"},
         "mixBatch": {"label": "混批", "aliases": ["支持混批"], "option_text": "支持混批"},

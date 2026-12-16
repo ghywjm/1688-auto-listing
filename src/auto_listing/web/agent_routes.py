@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from fastapi import (
     APIRouter,
+    Depends,
     File,
     Form,
     HTTPException,
@@ -40,7 +41,7 @@ from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
 from auto_listing.domain.session_asset import SessionAsset
 from auto_listing.domain.image_generation import ImageGenerationInput
 from auto_listing.domain.task_input import InputSlot
-from auto_listing.services.task_commit_service import TaskCommitService
+from auto_listing.services.task_commit_service import TaskCommitError, TaskCommitService
 from auto_listing.services.agent_run_scheduler import AgentRunAlreadyActiveError
 from auto_listing.services.agent_session_command_service import (
     AgentSessionCommandError,
@@ -54,14 +55,16 @@ from auto_listing.services.capability_state_service import (
     CapabilityStateService,
     CapabilityStates,
 )
+from auto_listing.web.shop_scope import check_body_shop, require_shop
 
-router = APIRouter(prefix="/api/v2/agent", tags=["agent"])
+router = APIRouter(prefix="/api/v2/agent", tags=["agent"], dependencies=[Depends(require_shop)])
 
 
 class CreateSessionRequest(BaseModel):
     """创建 Agent Session 的初始目标和已知商品事实。"""
 
     session_id: str | None = None
+    shop_id: str | None = None
     action: ListingAction = ListingAction.CREATE_LISTING
     instruction: str = ""
     publish_policy: PublishPolicy = PublishPolicy.CONFIRM_BEFORE_PUBLISH
@@ -78,6 +81,7 @@ class CreateSessionResponse(BaseModel):
     """说明 CreateSessionResponse 的职责。"""
 
     session_id: str
+    shop_id: str
     status: AgentSessionStatus
     created_at: datetime
 
@@ -107,6 +111,7 @@ class GetSessionResponse(BaseModel):
     """说明 GetSessionResponse 的职责。"""
 
     session_id: str
+    shop_id: str
     status: AgentSessionStatus
     revision: int
     goal: dict[str, Any] | None
@@ -137,6 +142,7 @@ class CommitSessionRequest(BaseModel):
     """说明 CommitSessionRequest 的职责。"""
 
     task_id: str | None = None
+    shop_id: str | None = None
     album_name: str | None = None
 
 
@@ -144,6 +150,7 @@ class CommitSessionResponse(BaseModel):
     """说明 CommitSessionResponse 的职责。"""
 
     session_id: str
+    shop_id: str
     task_id: str
     intent_id: str
     committed_at: datetime
@@ -240,10 +247,12 @@ def _load_session_action(
     return action
 
 
-def _load_session(repository: AgentSessionRepository, session_id: str) -> AgentSession:
-    """执行 _load_session 对应的处理逻辑。"""
+def _load_session(request: Request, session_id: str) -> AgentSession:
+    """复用店铺校验时加载的会话，旧模式直接读取仓储。"""
+    if hasattr(request.state, "shop_session"):
+        return request.state.shop_session
     try:
-        return repository.load(session_id)
+        return get_session_repository(request).load(session_id)
     except KeyError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -256,6 +265,7 @@ def _session_response(session: AgentSession) -> GetSessionResponse:
     album_name = session.metadata.get("album_name")
     return GetSessionResponse(
         session_id=session.session_id,
+        shop_id=session.shop_id,
         status=session.status,
         revision=session.revision,
         goal=session.goal.model_dump(mode="json") if session.goal else None,
@@ -282,6 +292,7 @@ def _clean_text(value: str | None) -> str | None:
 )
 def create_session(value: CreateSessionRequest, request: Request) -> CreateSessionResponse:
     """执行 create_session 对应的处理逻辑。"""
+    check_body_shop(request, value.shop_id)
     repository = get_session_repository(request)
     session_id = value.session_id or f"sess_{uuid.uuid4().hex[:12]}"
     if repository.exists(session_id):
@@ -291,6 +302,7 @@ def create_session(value: CreateSessionRequest, request: Request) -> CreateSessi
         )
     session = AgentSession(
         session_id=session_id,
+        shop_id=request.state.shop_id or "jumiao",
         goal=ListingGoal(
             action=value.action,
             publish_policy=value.publish_policy,
@@ -314,6 +326,7 @@ def create_session(value: CreateSessionRequest, request: Request) -> CreateSessi
     )
     return CreateSessionResponse(
         session_id=session.session_id,
+        shop_id=session.shop_id,
         status=session.status,
         created_at=session.created_at,
     )
@@ -322,7 +335,7 @@ def create_session(value: CreateSessionRequest, request: Request) -> CreateSessi
 @router.get("/sessions/{session_id}", response_model=GetSessionResponse)
 def get_session(session_id: str, request: Request) -> GetSessionResponse:
     """执行 get_session 对应的处理逻辑。"""
-    session = _load_session(get_session_repository(request), session_id)
+    session = _load_session(request, session_id)
     return _session_response(session)
 
 
@@ -337,7 +350,7 @@ def update_session_draft(
 ) -> GetSessionResponse:
     """按 revision 更新尚未 Commit 的 Session 草稿。"""
     repository = get_session_repository(request)
-    session = _load_session(repository, session_id)
+    session = _load_session(request, session_id)
     if session.active_task_id:
         raise HTTPException(status_code=409, detail="已提交 Session 不能修改草稿")
     if session.status is AgentSessionStatus.CANCELLED:
@@ -421,7 +434,7 @@ def send_message(
 ) -> SendMessageResponse:
     """执行 send_message 对应的处理逻辑。"""
     repository = get_session_repository(request)
-    session = _load_session(repository, session_id)
+    session = _load_session(request, session_id)
     message = AgentMessage(
         message_id=f"msg_{uuid.uuid4().hex}",
         session_id=session_id,
@@ -448,7 +461,7 @@ def send_message(
 def list_messages(session_id: str, request: Request) -> list[AgentMessage]:
     """稳定读取 Session 的持久化消息。"""
     repository = get_session_repository(request)
-    _load_session(repository, session_id)
+    _load_session(request, session_id)
     return repository.list_messages(session_id)
 
 
@@ -462,8 +475,7 @@ def assistant_turn(
     request: Request,
 ) -> AssistantTurnResult:
     """保存一轮真实助手消息并返回事实摘要或待确认动作。"""
-    repository = get_session_repository(request)
-    _load_session(repository, session_id)
+    _load_session(request, session_id)
     try:
         return get_session_assistant_service(request).handle_turn(session_id, value.content)
     except ValueError as exc:
@@ -480,7 +492,7 @@ def list_assistant_actions(
 ) -> list[AssistantAction]:
     """读取 Session 的持久化助手动作，用于刷新后恢复确认状态。"""
     repository = get_session_repository(request)
-    _load_session(repository, session_id)
+    _load_session(request, session_id)
     return repository.list_assistant_actions(session_id)
 
 
@@ -495,7 +507,7 @@ async def confirm_assistant_action(
 ) -> CommandResult:
     """确认并幂等执行属于当前 Session 的助手动作。"""
     repository = get_session_repository(request)
-    _load_session(repository, session_id)
+    _load_session(request, session_id)
     _load_session_action(repository, session_id, action_id)
     return await get_agent_session_command_service(request).confirm_assistant_action(action_id)
 
@@ -511,7 +523,7 @@ def cancel_assistant_action(
 ) -> CommandResult:
     """取消属于当前 Session 且尚未执行的助手动作。"""
     repository = get_session_repository(request)
-    _load_session(repository, session_id)
+    _load_session(request, session_id)
     _load_session_action(repository, session_id, action_id)
     return get_agent_session_command_service(request).cancel_assistant_action(action_id)
 
@@ -529,7 +541,7 @@ async def add_asset(
 ) -> SessionAsset:
     """执行 add_asset 对应的处理逻辑。"""
     repository = get_session_repository(request)
-    _load_session(repository, session_id)
+    _load_session(request, session_id)
     try:
         asset = get_asset_store(request).add(
             session_id,
@@ -553,7 +565,7 @@ async def add_asset(
 )
 def list_assets(session_id: str, request: Request) -> list[SessionAsset]:
     """执行 list_assets 对应的处理逻辑。"""
-    _load_session(get_session_repository(request), session_id)
+    _load_session(request, session_id)
     return get_asset_store(request).list(session_id)
 
 
@@ -564,7 +576,7 @@ def read_asset_content(
     request: Request,
 ) -> Response:
     """向受信任的外部自动化服务返回已校验的原始素材。"""
-    _load_session(get_session_repository(request), session_id)
+    _load_session(request, session_id)
     store = get_asset_store(request)
     try:
         asset = store.get(session_id, asset_id)
@@ -588,7 +600,7 @@ def read_asset_content(
 def delete_asset(session_id: str, asset_id: str, request: Request) -> Response:
     """执行 delete_asset 对应的处理逻辑。"""
     repository = get_session_repository(request)
-    _load_session(repository, session_id)
+    _load_session(request, session_id)
     if not get_asset_store(request).delete(session_id, asset_id):
         raise HTTPException(status_code=404, detail=f"Asset {asset_id} not found")
     repository.append_event(
@@ -611,7 +623,7 @@ def list_events(
 ) -> list[AgentEvent]:
     """执行 list_events 对应的处理逻辑。"""
     repository = get_session_repository(request)
-    _load_session(repository, session_id)
+    _load_session(request, session_id)
     try:
         return repository.list_events(session_id, limit=limit, after_event_id=after_event_id)
     except ValueError as exc:
@@ -622,7 +634,7 @@ def list_events(
 def list_pending_interactions(session_id: str, request: Request) -> list[PendingInteraction]:
     """读取当前 Session 尚未处理的人工操作。"""
     repository = get_session_repository(request)
-    _load_session(repository, session_id)
+    _load_session(request, session_id)
     return repository.get_pending_interactions(session_id)
 
 
@@ -633,7 +645,7 @@ def list_capabilities(
     run_id: str | None = None,
 ) -> CapabilityStates:
     """返回工作台和对话流共用的能力状态聚合。"""
-    _load_session(get_session_repository(request), session_id)
+    _load_session(request, session_id)
     return get_capability_state_service(request).get(session_id, run_id=run_id)
 
 
@@ -679,7 +691,7 @@ async def resolve_human_action(
 ) -> StartAgentRunResponse:
     """解析待处理交互，并从同一主图 checkpoint 继续。"""
     repository = get_session_repository(request)
-    session = _load_session(repository, session_id)
+    session = _load_session(request, session_id)
     interaction = next(
         (
             item
@@ -742,16 +754,20 @@ async def commit_session(
     request: Request,
 ) -> CommitSessionResponse:
     """执行 commit_session 对应的处理逻辑。"""
+    check_body_shop(request, value.shop_id)
     try:
         result = await get_agent_session_command_service(request).commit_task(
             session_id,
             task_id=value.task_id,
             album_name=value.album_name,
         )
-    except (AgentSessionCommandError, WorkflowInputError) as exc:
+    except (AgentSessionCommandError, TaskCommitError, WorkflowInputError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if "committed_at" not in result.data:
+        raise HTTPException(status_code=409, detail=result.detail or "该会话已提交")
     return CommitSessionResponse(
         session_id=session_id,
+        shop_id=request.state.shop_id or "jumiao",
         task_id=result.task_id or "",
         intent_id=str(result.data.get("intent_id") or ""),
         committed_at=datetime.fromisoformat(str(result.data["committed_at"])),
@@ -762,7 +778,7 @@ async def commit_session(
 def cancel_session(session_id: str, request: Request) -> Response:
     """执行 cancel_session 对应的处理逻辑。"""
     repository = get_session_repository(request)
-    session = _load_session(repository, session_id)
+    session = _load_session(request, session_id)
     if session.active_task_id:
         raise HTTPException(status_code=409, detail="已提交 Session 不能取消")
     repository.save(session.model_copy(update={"status": AgentSessionStatus.CANCELLED}))

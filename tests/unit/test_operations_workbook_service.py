@@ -23,6 +23,20 @@ FREIGHT_TEMPLATES: list[dict[str, object]] = [
 ]
 
 
+def test_new_shop_pricing_without_saved_workbook(tmp_path: Path) -> None:
+    """验证新店无配置时的默认报价。"""
+    path = tmp_path / "operations.xlsx"
+    resolver = OperationsProfileResolver()
+    args = dict(category_id=3, style_code="新款", quantity_cost=Decimal("10"))
+    rule = resolver.resolve_pricing(path, **args)
+    assert rule.rule_id == "AUTO-COST-1"
+    assert len(rule.ranges) == 3
+    assert not path.exists()
+    path.write_bytes(b"invalid")
+    with pytest.raises(WorkflowInputError, match="不是可读取"):
+        resolver.resolve_pricing(path, **args)
+
+
 def _build_workbook(
     path: Path,
     mutate: Callable[[dict[str, Worksheet]], None] | None = None,
@@ -57,6 +71,25 @@ def _resolve(
         style_codes=style_codes or {"按动橡皮擦"},
         freight_templates=freight_templates if freight_templates is not None else FREIGHT_TEMPLATES,
     )
+
+
+def test_manual_three_steps_take_priority_only_for_matching_style(tmp_path: Path) -> None:
+    """验证手动三档价只覆盖相同款式。"""
+    path = tmp_path / "operations.xlsx"
+    _build_workbook(path, lambda sheets: sheets["pricing_rules"].append(("按动橡皮擦", 800, 2)))
+    resolver = OperationsProfileResolver()
+    manual = resolver.resolve_pricing(
+        path, category_id=3, style_code="按动橡皮擦", quantity_cost=Decimal("1")
+    )
+    assert [(r.begin_amount, r.unit_price) for r in manual.ranges] == [
+        (1, Decimal("2.5")), (100, Decimal("2.2")), (800, Decimal("2"))
+    ]
+    automatic = resolver.resolve_pricing(
+        path, category_id=3, style_code="新款", quantity_cost=Decimal("1")
+    )
+    assert [(r.begin_amount, r.unit_price) for r in automatic.ranges] == [
+        (1, Decimal("1.38")), (500, Decimal("1.18")), (2000, Decimal("1.14"))
+    ]
 
 
 def test_resolve_effective_operations_profile(tmp_path: Path) -> None:
@@ -118,7 +151,7 @@ def test_rejects_multiple_logistics_profile_matches(tmp_path: Path) -> None:
 
 
 def test_rejects_unknown_freight_template_name(tmp_path: Path) -> None:
-    """运费模板名称在账号中找不到时必须给出可用列表并阻断。"""
+    """运费模板名称在账号中找不到时必须阻断。"""
     path = tmp_path / "operations.xlsx"
 
     def bad_template(sheets: dict[str, Worksheet]) -> None:
@@ -129,6 +162,20 @@ def test_rejects_unknown_freight_template_name(tmp_path: Path) -> None:
 
     with pytest.raises(WorkflowInputError, match="未在账号中找到"):
         _resolve(path)
+
+
+def test_freight_id_is_stable_across_rename_and_never_falls_back_to_name(tmp_path: Path) -> None:
+    """验证运费模板改名后仅按稳定编号匹配。"""
+    path = tmp_path / "operations.xlsx"
+    _build_workbook(path)
+    same_name = [{"id": 12, "name": "义乌小件模板"}, {"id": 34, "name": "义乌小件模板"}]
+    with pytest.raises(WorkflowInputError, match="重名"):
+        _resolve(path, freight_templates=same_name)
+    _build_workbook(path, lambda sheets: sheets["logistics_profiles"].cell(2, 3, 34))
+    assert _resolve(path, freight_templates=same_name).logistics.freight_template_id == 34
+    with pytest.raises(WorkflowInputError, match="不可用"):
+        _resolve(path, freight_templates=same_name[:1])
+    assert _resolve(path, freight_templates=[{"id": "34", "name": "改名后"}]).logistics.freight_template_name == "改名后"
 
 
 def test_rejects_increasing_unit_price(tmp_path: Path) -> None:

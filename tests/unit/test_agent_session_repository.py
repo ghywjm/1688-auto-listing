@@ -1,5 +1,6 @@
 """Agent Session Repository 测试。"""
 
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -11,6 +12,7 @@ from auto_listing.domain.assistant import (
     AssistantActionStatus,
     AssistantIntent,
 )
+from auto_listing.domain.agent_run import AgentRun, AgentRunStatus
 from auto_listing.domain.agent_session import (
     AgentMessage,
     AgentSession,
@@ -93,6 +95,63 @@ def test_cas_revision_check(repository: SQLiteAgentSessionRepository):
     # 尝试用旧 revision 保存（应该失败）
     with pytest.raises(InvalidStateTransitionError):
         repository.save(loaded)  # loaded 的 revision 还是 0
+
+
+def test_existing_sqlite_sessions_belong_to_jumiao(temp_db: Path) -> None:
+    """原有单店数据升级后仍能加载，并保持为巨妙。"""
+    with sqlite3.connect(temp_db) as db:
+        db.execute(
+            """CREATE TABLE agent_sessions (
+                session_id TEXT PRIMARY KEY, status TEXT, revision INTEGER, goal_json TEXT,
+                product_context_json TEXT, active_task_id TEXT, last_error TEXT,
+                created_at TEXT, updated_at TEXT, metadata_json TEXT
+            )"""
+        )
+        db.execute(
+            """INSERT INTO agent_sessions VALUES (
+                'old', 'ACTIVE', 0, NULL, '{}', NULL, NULL,
+                '2026-12-01T00:00:00+00:00', '2026-12-01T00:00:00+00:00', '{}'
+            )"""
+        )
+    repository = SQLiteAgentSessionRepository(temp_db)
+    assert repository.load("old").shop_id == "jumiao"
+    assert [row.session_id for row in repository.list_sessions(shop_id="jumiao")] == ["old"]
+
+
+def test_session_store_cannot_change_and_queries_are_scoped(repository) -> None:
+    """会话一旦保存，查询和后台恢复只使用固定店铺字段。"""
+    for owner in ("jumiao", "shop-b"):
+        repository.save(
+            AgentSession(
+                session_id=owner,
+                shop_id=owner,
+                metadata={"source": "feishu"},
+                active_task_id=f"task-{owner}",
+            )
+        )
+    saved = repository.load("shop-b")
+    assert saved.shop_id == "shop-b"
+    with pytest.raises(InvalidStateTransitionError, match="店铺"):
+        repository.save(saved.model_copy(update={"shop_id": "jumiao"}))
+    assert repository.load("shop-b") == saved
+    assert repository.list_sessions(shop_id="shop-b") == [saved]
+    assert repository.list_active_sessions(shop_id="shop-b") == [saved]
+    assert repository.list_unstarted_source_sessions("feishu", shop_id="shop-b") == [saved]
+    assert repository.find_session_by_task_id("task-shop-b", shop_id="jumiao") is None
+    assert repository.find_session_by_task_id("task-shop-b", shop_id="shop-b") == saved
+    for owner in ("jumiao", "shop-b"):
+        repository.save_agent_run(
+            AgentRun(
+                run_id=f"run-{owner}",
+                session_id=owner,
+                status=AgentRunStatus.RUNNING,
+                started_at=datetime.now(UTC),
+            )
+        )
+    assert [run.session_id for run in repository.list_runnable_agent_runs(shop_id="shop-b")] == [
+        "shop-b"
+    ]
+    assert repository.list_unstarted_source_sessions("feishu", shop_id="shop-b") == []
 
 
 def test_exists_check(repository: SQLiteAgentSessionRepository):

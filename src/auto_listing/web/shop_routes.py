@@ -1,14 +1,19 @@
 """店铺凭证管理API路由。"""
 
-from typing import Any
+from collections.abc import Awaitable, Callable
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
+from auto_listing.domain.shop_credential import ShopCredential
 from auto_listing.services.shop_credential_manager import (
+    ShopAccountConflictError,
     ShopCredentialManager,
     TokenRefreshError,
 )
+from auto_listing.storage.listing_shops import ListingShopNotFoundError
 from auto_listing.storage.shop_credential_repository import ShopCredentialNotFoundError
 
 
@@ -17,7 +22,7 @@ class OAuthResponse(BaseModel):
 
     access_token: str
     refresh_token: str
-    expires_in: str
+    expires_in: int
     memberId: str
     refresh_token_timeout: str | None = None
     aliId: str | None = None
@@ -71,7 +76,7 @@ class RefreshResultResponse(BaseModel):
     skipped_count: int
 
 
-def _to_response(credential: Any) -> ShopCredentialResponse:
+def _to_response(credential: ShopCredential) -> ShopCredentialResponse:
     """将ShopCredential转换为响应格式。"""
     return ShopCredentialResponse(
         shop_id=credential.shop_id,
@@ -84,16 +89,35 @@ def _to_response(credential: Any) -> ShopCredentialResponse:
         created_at=credential.created_at.isoformat(),
         updated_at=credential.updated_at.isoformat(),
         last_refresh_at=(
-            credential.last_refresh_at.isoformat()
-            if credential.last_refresh_at
-            else None
+            credential.last_refresh_at.isoformat() if credential.last_refresh_at else None
         ),
     )
 
 
+class _CredentialRoute(APIRoute):
+    """统一处理账号冲突，并避免请求校验失败时回显密钥和令牌。"""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        """仅在授权路由中将原始校验信息换成不含凭证的提示。"""
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            """将授权冲突与请求格式错误分开报告。"""
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                raise HTTPException(422, "授权信息格式错误，请检查会员编号和令牌有效期") from None
+            except ShopAccountConflictError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            except TokenRefreshError as exc:
+                raise HTTPException(400, str(exc)) from exc
+
+        return handle
+
+
 def create_shop_router() -> APIRouter:
     """创建店铺管理路由。"""
-    router = APIRouter(prefix="/api/v2/shops", tags=["shops"])
+    router = APIRouter(prefix="/api/v2/shops", tags=["shops"], route_class=_CredentialRoute)
 
     @router.get("", response_model=ShopListResponse)
     def list_shops(request: Request, active_only: bool = True) -> ShopListResponse:
@@ -130,6 +154,14 @@ def create_shop_router() -> APIRouter:
         if manager is None:
             raise HTTPException(status_code=503, detail="店铺管理服务未启用")
 
+        shops = getattr(request.app.state, "listing_shop_service", None)
+        if shops is not None:
+            try:
+                shop = shops.get_shop(body.shop_id)
+            except ListingShopNotFoundError as exc:
+                raise HTTPException(404, detail="请先登记上架店铺，再绑定 1688 账号") from exc
+            body.shop_name = shop.shop_name
+        accounts = getattr(request.app.state, "shop_accounts", None)
         try:
             credential = manager.add_shop(
                 shop_id=body.shop_id,
@@ -137,10 +169,11 @@ def create_shop_router() -> APIRouter:
                 app_key=body.app_key,
                 app_secret=body.app_secret,
                 oauth_response=body.oauth_response.model_dump(),
+                bound_accounts=accounts() if accounts is not None else None,
             )
             return _to_response(credential)
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"添加店铺失败: {e}")
+        except ValueError as exc:
+            raise HTTPException(400, detail="店铺授权信息格式错误") from exc
 
     @router.put("/{shop_id}", response_model=ShopCredentialResponse)
     def update_shop(
@@ -159,8 +192,8 @@ def create_shop_router() -> APIRouter:
             return _to_response(credential)
         except ShopCredentialNotFoundError:
             raise HTTPException(status_code=404, detail=f"店铺不存在: {shop_id}")
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"更新店铺失败: {e}")
+        except ValueError as exc:
+            raise HTTPException(400, detail="店铺授权信息格式错误") from exc
 
     @router.delete("/{shop_id}", status_code=204)
     def delete_shop(request: Request, shop_id: str) -> None:
@@ -175,9 +208,7 @@ def create_shop_router() -> APIRouter:
             raise HTTPException(status_code=404, detail=f"店铺不存在: {shop_id}")
 
     @router.patch("/{shop_id}/active", response_model=ShopCredentialResponse)
-    def set_shop_active(
-        request: Request, shop_id: str, is_active: bool
-    ) -> ShopCredentialResponse:
+    def set_shop_active(request: Request, shop_id: str, is_active: bool) -> ShopCredentialResponse:
         """设置店铺的启用状态。"""
         manager: ShopCredentialManager = request.app.state.shop_credential_manager
         if manager is None:
@@ -191,9 +222,7 @@ def create_shop_router() -> APIRouter:
             raise HTTPException(status_code=404, detail=f"店铺不存在: {shop_id}")
 
     @router.post("/{shop_id}/refresh", response_model=ShopCredentialResponse)
-    def refresh_shop_token(
-        request: Request, shop_id: str
-    ) -> ShopCredentialResponse:
+    def refresh_shop_token(request: Request, shop_id: str) -> ShopCredentialResponse:
         """手动刷新指定店铺的token。"""
         manager: ShopCredentialManager = request.app.state.shop_credential_manager
         if manager is None:
@@ -204,8 +233,6 @@ def create_shop_router() -> APIRouter:
             return _to_response(credential)
         except ShopCredentialNotFoundError:
             raise HTTPException(status_code=404, detail=f"店铺不存在: {shop_id}")
-        except TokenRefreshError as e:
-            raise HTTPException(status_code=400, detail=f"刷新失败: {e}")
 
     @router.post("/refresh-all", response_model=RefreshResultResponse)
     def refresh_all_shops(request: Request) -> RefreshResultResponse:

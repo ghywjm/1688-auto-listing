@@ -1,6 +1,18 @@
 # 阿里云 ECS API 服务部署
 
-本方案面向混合部署：云服务器运行一个 Nginx API 网关容器和一个 FastAPI 后端容器，浏览器自动化服务继续运行在运营电脑。云端与运营电脑必须先加入同一个 Tailscale、WireGuard 等私网，禁止把自动化服务端口直接暴露到公网。
+已有独立 1688 OAuth 服务的生产环境使用 `docker compose -p 1688-auto-listing-v2-prod -f docker-compose.yml -f docker-compose.oauth.yml` 执行下文的 Compose 操作。网关加入已有的 `oauth_default` 网络，将 `/entry` 和 `/callback` 转发给 `1688-oauth:3389`。本地仅用基础配置时无需这个网络，授权路径仍发给后端。
+
+切换到本地 PostgreSQL 前先备份生产目录、挂载数据、运行镜像和本地 `listing_agent`。云端仅配置受限账号的 `AUTO_LISTING_DATABASE_URL`。确认加密链路、店铺和授权状态后再切换。旧 SQLite 任务及文件仍保留在原目录，切换后不会自动出现在新任务列表。不要同时启动两端的飞书自动接收。
+
+生产 `.env` 使用 `LISTING_TUNNEL_ENDPOINT=172.17.0.1:25432`。生产机的 `listing-collect` 将此 Docker 网桥端口经中转机回环地址转到 Mac 的 `127.0.0.1:25432` 双向证书代理。数据库 TCP 已停用原花生壳地址，保留已有 HTTPS 映射。不要在公网开放 15432、25432 或 28088。在上述两个 Compose 文件之后追加 `-f compose.transport.yml`，并使用与本次发布相匹配的镜像。云端 `.db/ecs.env` 中的受限连接指向 `listing-db-client:15432`，启用 `sslmode=require`。`.db/client/` 只需要客户端证书、客户端私钥、CA 公钥证书和代理模板。CA 私钥留在本机。
+
+先从云端完成数据库读写和事务回滚验证，再切换应用。`/health` 只表示进程正常，还要检查店铺任务接口和图搜服务访问新会话主图的结果。Mac 休眠或任一段 SSH 转发断开都会影响云端访问本地数据库。图片、视频及任务产物保存在运行应用的机器上，另一个工作台需要相应的 `output/listing_agent` 和 `inputs/listing_agent` 文件才能读取完整内容。
+
+升级到业务库版本 3 时，先在本地使用有建视图权限的账号运行 `initialize_postgres`，再给云端受限账号授予 `GRANT SELECT ON listing_agent.listing_image_scope TO listing_ecs`。这是按调用方权限读取的普通视图，无需定时刷新。云端每个后端进程复用 2 至 8 条仓储连接。切换后要验证正确店铺可查看候选图，其他店铺无法读取同一张图。
+
+基础 Compose 将飞书扫描间隔设为 600 秒，后台启动时会先扫描一次。生图任务每轮完成后默认等待 10 秒再查询。审核页面独立加载候选清单和资料版本。云端在任务的 `image-api/g{版本}/previews/` 保存原图和最长边 240 像素的 WebP 缩略图，浏览器私有缓存 5 分钟。导入成品只复用符合交付清单的原图。首次访问新图仍需从生图服务传输原图。
+
+云服务器运行 Nginx API 网关和 FastAPI 上架后端。图搜、生意参谋、下拉词、同行属性及其浏览器登录资料只保留在运营电脑。独立中转机提供 SSH 转发和 Superset 的 HTTPS 反向代理。采集程序、数据库和 Superset 均运行在 Mac 上。
 
 网关镜像在 Node 构建阶段从 `frontend/` 安装锁定依赖、执行类型检查并构建工作台。运行时由 Nginx 提供页面和转发 API，后端端口不对公网开放。
 
@@ -27,15 +39,17 @@ chmod 600 .env
 ```dotenv
 AUTO_LISTING_API_KEY=<使用 openssl rand -hex 32 生成>
 # 标题和属性共用模型名称。主通道须允许后端 SDK 接入。
-LISTING_MODEL=gpt-6.3-astra
-LISTING_MODEL_BASE_URL=https://xingchiapi.com/v1
-LISTING_MODEL_PROTOCOL=responses
+LISTING_MODEL=gpt-6-luna
+LISTING_MODEL_BASE_URL=<主通道地址，含 /v1>
+LISTING_MODEL_PROTOCOL=chat_completions
 LISTING_MODEL_API_KEY=
-# 星池要求特定客户端请求头时，按实际授权配置填写；空对象表示未配置。
 LISTING_MODEL_HEADERS='{}'
-# 主通道密钥留空时直接调用 Galaxy Data 的 Chat Completions。
-LISTING_MODEL_FALLBACK_BASE_URL=https://api.galaxydata.pro/v1
+# 星池备用通道使用独立的模型、协议和已授权请求头。
+LISTING_MODEL_FALLBACK_BASE_URL=https://xingchiapi.com/v1
 LISTING_MODEL_FALLBACK_API_KEY=
+LISTING_MODEL_FALLBACK_MODEL=gpt-6.1-sol
+LISTING_MODEL_FALLBACK_PROTOCOL=responses
+LISTING_MODEL_FALLBACK_HEADERS='{}'
 
 # 会话助手独立使用以下模型通道。
 OPENAI_API_KEY=
@@ -59,21 +73,21 @@ AUTO_LISTING_FEISHU_APP_SECRET=
 AUTO_LISTING_FEISHU_BASE_TOKEN=
 AUTO_LISTING_FEISHU_TABLE_ID=
 AUTO_LISTING_FEISHU_READY_FIELD=复选框
-AUTO_LISTING_FEISHU_POLL_SECONDS=120
+AUTO_LISTING_FEISHU_POLL_SECONDS=600
 AUTO_LISTING_FEISHU_MAX_ACTIVE_TASKS=3
 
 # API 网关入口；可绑定指定内网地址。
 WEB_PORT=80
 AUTO_LISTING_PUBLIC_BASE_URL=https://<云端域名>
 
-# 运营电脑的私网地址和各自动化服务密钥。
-IMAGE_SEARCH_BASE_URL=http://<运营电脑私网IP>:3000
+# 生产后端通过宿主机 Docker 网桥访问 SSH 转发端口。不要套用到 Mac 本地环境。
+IMAGE_SEARCH_BASE_URL=http://172.17.0.1:23000
 IMAGE_SEARCH_API_TOKEN=
-SYCM_BASE_URL=http://<运营电脑私网IP>:5090
+SYCM_BASE_URL=http://172.17.0.1:25090
 SYCM_API_TOKEN=
-SUGGEST_BASE_URL=http://<运营电脑私网IP>:8000
+SUGGEST_BASE_URL=http://172.17.0.1:28000
 SUGGEST_API_KEY=
-PEER_ATTRIBUTE_BASE_URL=http://<运营电脑私网IP>:<同行属性服务端口>
+PEER_ATTRIBUTE_BASE_URL=http://172.17.0.1:28500
 PEER_ATTRIBUTE_API_KEY=
 
 # 模型调用统一超时与重试。
@@ -83,15 +97,20 @@ MODEL_RETRY_MAX_ATTEMPTS=3
 
 不要把 `.env` 上传到 Git、镜像仓库、工单或聊天记录。修改 API Key 后需要同时重启后端与 API 网关容器，Compose 会把同一个值分别交给后端校验和 Nginx 注入。
 
-云服务器应能通过私网访问上述本地服务。本机休眠、关机、断网或浏览器服务未启动时，依赖它们的能力会进入等待或失败状态，云端任务查询接口仍可访问。
+`deploy/collect/` 中的 Mac LaunchAgent 将本机 3000、5090、8000、8500、25432、8088 分别反向转发到中转机回环端口 23000、25090、28000、28500、25432、28088。生产端 `listing-collect.service` 从 Docker 网桥接入前五个端口。双方独立连接并自动重连，中转机按 `92-listing-collect.conf` 限制两端账号。私钥单独保管。Mac 需保持用户登录、联网、唤醒，且本机服务正常运行。
 
-部署前从云服务器逐项检查私网连通性，路径按各服务真实健康接口填写：
+中转机 `/etc/nginx/conf.d/listing-superset.conf` 对应 `deploy/collect/superset-https.conf`，将 `https://121.41.228.16:8088/` 代理到 `127.0.0.1:28088`。原 Superset 入口保留。云安全组和主机防火墙均需允许访问 HTTPS 入口。用外部网络验证证书和登录页，不能只检查中转机本机响应。
+
+Mac 用 `launchctl print gui/$(id -u)/asia.binle.listing-collect` 检查进程，生产机用 `systemctl is-active listing-collect` 检查转发服务。生产机逐项验通后，还应从后端容器复核登录状态和实际查询。
 
 ```bash
-curl --fail http://<运营电脑私网IP>:3000/health
-curl --fail http://<运营电脑私网IP>:5090/health
-curl --fail http://<运营电脑私网IP>:<同行属性服务端口>/healthz
+curl --fail http://172.17.0.1:23000/health
+curl --fail http://172.17.0.1:25090/health
+curl --fail http://172.17.0.1:28000/health
+curl --fail http://172.17.0.1:28500/healthz
 ```
+
+回滚时先验证原通道可用，再从切换前的 `.env` 备份恢复上述四个地址，使用生产环境原有 Compose 文件组合重建后端并重载网关。确认实际查询恢复后再停用新转发。无需移动本地采集程序或登录资料。
 
 标题图搜服务只接受图片 URL 或该服务机器上的本地路径。配置 `AUTO_LISTING_PUBLIC_BASE_URL` 后，标题节点会把云容器中的 Session 主图路径转换成同源素材 URL；本地图搜服务通过该 URL 下载图片。素材接口仍经过 API 网关 的服务端 API Key 注入，不在浏览器或 URL 中暴露密钥。
 

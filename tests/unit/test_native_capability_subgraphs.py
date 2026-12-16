@@ -89,7 +89,7 @@ async def test_retry_uses_same_subgraph_and_preserves_successful_sibling(tmp_pat
     import auto_listing.agent.listing_agent_graph as module
 
     calls = []
-    monkeypatch.setattr(module, "create_title_capability_graph", lambda: title_graph(calls))
+    monkeypatch.setattr(module, "create_title_capability_graph", lambda **kwargs: title_graph(calls))
     deps = dependencies()
     capture = Mock(return_value=True)
     session = AgentSession(
@@ -170,6 +170,43 @@ async def test_normal_external_polling_finishes_without_parent_interrupt(tmp_pat
     await run_listing_agent(session, "", **args)
     assert deps.peer_collector.poll.call_count == 4
     assert calls == ["title"]
+
+
+@pytest.mark.asyncio
+async def test_attribute_retry_uses_manually_selected_leaf_after_failed_match(tmp_path):
+    """验证属性重试采用人工指定的叶子类目。"""
+    deps = dependencies()
+    deps.peer_collector.submit.side_effect = [ValueError("未连接"), "task-1"]
+    session = AgentSession(
+        session_id="category-retry",
+        active_task_id="CATEGORY-RETRY",
+        product_context=ProductContext(product_name="商品", category_intent="解压玩具"),
+    )
+    args = dict(
+        checkpoint_config=CheckpointConfig(tmp_path / "cp.sqlite3"),
+        attribute_dependencies=deps,
+        image_urls=["https://example.test/image.jpg"],
+        title_executor=lambda _: TitleCapabilityResult(
+            execution_status="COMPLETED", business_status="SUCCESS", publishable=True,
+            selected_title="正常标题",
+        ),
+        review_handler=Mock(),
+    )
+    first = await run_listing_agent(session, "", **args)
+    assert "resolve_category" in first["attribute_result"].node_failures
+    service = Mock()
+    review = service.get.return_value
+    review.manual_fields = ["category"]
+    review.product.category.category_id = 3
+    review.product.category.name = "类目"
+    recovered = await run_listing_agent(
+        session, "", resume_capability="attributes", review_service=service, **args
+    )
+    assert recovered["attribute_result"].publishable
+    deps.category_service.search.assert_called_once_with("解压玩具")
+    deps.category_service.get_schema_for_category.assert_called_once_with(3)
+    assert deps.peer_collector.submit.call_args.kwargs["category_name"] == "类目"
+    deps.jushuitan_gateway.query_product_facts.assert_called_once()
 
 
 @pytest.mark.asyncio

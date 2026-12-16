@@ -144,7 +144,8 @@ class DynamicSchemaClient(FakeAlbumClient):
         raise AssertionError("本测试不应触发完整 reload")
 
 
-def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path: Path) -> None:
+@pytest.mark.parametrize("shared", [(), ("img/ibank/shop1.jpg", "img/ibank/shop2.jpg")])
+def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path: Path, shared) -> None:
     """验证内容确认后上传图片并生成参数，但不会调用商品发布接口。"""
     tasks = _draft_ready_repository(tmp_path)
     artifacts = ArtifactStore(tmp_path)
@@ -178,10 +179,16 @@ def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path:
         FakeAlbumClient(),
         http_client,
         "自动上架",
+        shop_detail_urls=lambda shop, album: shared,
     )
 
     payload = workflow.prepare("JOB-1")
 
+    from auto_listing.services.listing_policy import DETAIL_PREFIXES
+
+    html = payload.data_body["formValues"]["description"]["detailList"][0]["content"]
+    urls = [f"https://cbu01.alicdn.com/{path}" for path in shared] or DETAIL_PREFIXES["jumiao"]
+    assert html == "".join(f'<p><img src="{url}" /></p>' for url in urls)
     assert payload.data_body["formValues"]["primaryPicture"]["imageList"] == [
         {"url": "img/ibank/main.jpg"}
     ]

@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Card, Chip, Label, ListBox, Select, TextArea, TextField, ToggleButton } from '@heroui/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
-import { api, ApiError, json, taskPath, type Review, type Task } from '../api'
+import { ApiError, json, taskPath, type Review, type Task } from '../api'
 import { labelStatus, tagClass } from '../labels'
+import { useShopScope } from '../shops'
+import ResumeImages from './ResumeImages'
 import { Page, usePageRoute, type TaskProps } from '../ui'
 import {
   decisionLabels, imageId, prepareSubmission, readDraft, reviewState, slotName, targetLabels,
@@ -16,33 +18,44 @@ const previewFrame = 'grid aspect-[3/4] w-full max-w-[360px] scroll-mt-3 grid-co
 const rail = 'panel flex min-w-0 flex-col gap-3 self-start p-[18px] [&_h2]:m-0 [&_p]:m-0 [&_.lane-top]:m-0'
 const gallery = 'col-span-full grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-2.5'
 const hint = 'text-[13px] leading-[1.55] text-muted'
+type ImageContext = Pick<Review, 'revision' | 'image_replacements'> & Pick<Task, 'state'>
 const field = 'mt-1.5 w-full rounded-[10px] border border-solid border-line bg-white px-2.5 py-2 font-sans text-[13px] font-semibold text-ink enabled:hover:border-hovered focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-[#2563eb]'
 
 export default function Images({ taskId, taskError }: TaskProps) {
+  const { shopId, legacy, api, shopQueryKey } = useShopScope()
   const path = taskPath(taskId)
   const generations = useQuery({
-    queryKey: ['image-generations', taskId], enabled: !!taskId, refetchOnWindowFocus: true,
+    queryKey: shopQueryKey('image-generations', taskId), enabled: !!taskId, refetchOnWindowFocus: true,
     queryFn: () => api<Generation[]>(`${path}/image-generations`),
+    refetchInterval: query => query.state.data?.some(item => item.selected &&
+      item.commands?.some(cmd => cmd.operation === 'resume' && cmd.status === 'pending')) ? 5000 : false,
   })
   const generation = generations.data?.find(item => item.selected) ?? generations.data?.at(-1)
   const revision = generation?.generation_revision
   const base = `${path}/image-generations/${revision}`
   const round = useQuery({
-    queryKey: ['image-review', taskId, revision], enabled: !!generation, refetchOnWindowFocus: true,
+    queryKey: shopQueryKey('image-review', taskId, revision), enabled: !!generation, refetchOnWindowFocus: true,
     queryFn: () => api<Round>(`${base}/review`),
   })
-  const task = useQuery({
-    queryKey: ['task', taskId], enabled: !!generation, refetchOnWindowFocus: true, queryFn: () => api<Task>(path),
+  const context = useQuery({
+    queryKey: shopQueryKey('image-context', taskId, revision), enabled: !!generation, refetchOnWindowFocus: true,
+    queryFn: async () => {
+      try {
+        return await api<ImageContext>(`${base}/context`)
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 404)) throw error
+        const [task, product] = await Promise.all([api<Task>(path), api<Review>(`${path}/review`)])
+        return { state: task.state, revision: product.revision, image_replacements: product.image_replacements }
+      }
+    },
   })
-  const product = useQuery({
-    queryKey: ['review', taskId], enabled: !!generation, refetchOnWindowFocus: true, queryFn: () => api<Review>(`${path}/review`),
-  })
-  const error = taskError ?? generations.error ?? round.error ?? task.error ?? product.error
-  if (!generation || !round.data || !task.data || !product.data) {
+  const error = taskError ?? generations.error ?? round.error ?? context.error
+  if (!generation || !round.data) {
     const pending = generations.isPending || !!generation
     return <Page error={error} pending={pending}>
       <Heading progress={error ? `没有读到生图审核：${error.message}`
         : pending ? '正在读取生图审核…' : '这条任务还没有生图轮次。'} />
+      {generation && <ResumeImages taskId={taskId} generation={generation} state={context.data?.state} />}
       <div className={stage}>
         <figure className={previewColumn}>
           <div className={previewFrame}><span>{error ? '图片读取失败' : pending ? '正在读取图片…' : '没有生图候选'}</span></div>
@@ -53,10 +66,10 @@ export default function Images({ taskId, taskError }: TaskProps) {
     </Page>
   }
 
-  const draftKey = `1688:image-review:${taskId}:${revision}:${round.data.run_no}:${round.data.review_token}`
+  const draftKey = `1688:image-review:${legacy ? '' : `${shopId}:`}${taskId}:${revision}:${round.data.run_no}:${round.data.review_token}`
   return <Editor key={draftKey} draftKey={draftKey} taskId={taskId} base={base} generation={generation}
-    round={round.data} product={product.data} refreshError={error}
-    readOnly={['WORKFLOW_STOPPED', 'PUBLISHING', 'PUBLISHED', 'PUBLISH_UNKNOWN'].includes(task.data.state)} />
+    round={round.data} product={context.data} refreshError={error}
+    readOnly={!!context.data && ['WORKFLOW_STOPPED', 'PUBLISHING', 'PUBLISHED', 'PUBLISH_UNKNOWN'].includes(context.data.state)} />
 }
 
 function Heading({ progress, status, onSubmit }: {
@@ -96,19 +109,20 @@ function ReviewSelect<T extends string | number>({ label, options, disabled, val
 }
 
 type EditorProps = {
-  taskId: string; base: string; draftKey: string; generation: Generation; round: Round; product: Review; readOnly: boolean
+  taskId: string; base: string; draftKey: string; generation: Generation; round: Round; product?: ImageContext; readOnly: boolean
   refreshError: Error | null
 }
 
 function Editor({ taskId, base, draftKey, generation, round, product, readOnly, refreshError }: EditorProps) {
   const client = useQueryClient()
+  const { api, shopQueryKey, scopedApiUrl } = useShopScope()
   const frame = useRef<HTMLDivElement>(null)
   const reason = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const { generation_revision: revision, remote } = generation
   const { images: slots, run_no, review_token } = round
   const pending = slots.filter(slot => slot.available_decisions?.length)
-  const replacement = (slot: Slot) => product.image_replacements?.[`${revision}:${slot.image_key}`]
+  const replacement = (slot: Slot) => product?.image_replacements?.[`${revision}:${slot.image_key}`]
   const [draft, setDraft] = useState(() => readDraft(draftKey, slots))
   const [feedback, setFeedback] = useState('')
   const { index } = draft
@@ -131,12 +145,15 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly, 
     if (!refreshing) return
     const timer = window.setInterval(() => {
       if (document.hidden) return
-      for (const queryKey of [['image-generations', taskId], ['task', taskId], ['image-review', taskId, revision], ['review', taskId]]) {
+      for (const queryKey of [
+        shopQueryKey('image-generations', taskId), shopQueryKey('image-context', taskId, revision),
+        shopQueryKey('image-review', taskId, revision),
+      ]) {
         void client.refetchQueries({ queryKey, type: 'active' }, { cancelRefetch: false })
       }
     }, 5000)
     return () => window.clearInterval(timer)
-  }, [client, refreshing, taskId, revision])
+  }, [client, refreshing, taskId, revision, shopQueryKey])
 
   function save(nextIndex: number, nextDecisions: Decisions) {
     let status = '草稿已保存到此浏览器'
@@ -156,11 +173,14 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly, 
     mutationFn: (file: File) => {
       const body = new FormData()
       body.append('file', file)
-      body.append('expected_revision', String(product.revision))
+      body.append('expected_revision', String(product!.revision))
       return api<Review>(`${base}/replacements/${encodeURIComponent(slot.image_key)}`, { method: 'POST', body })
     },
     onSuccess: updated => {
-      client.setQueryData(['review', taskId], updated)
+      client.setQueryData(shopQueryKey('review', taskId), updated)
+      client.setQueryData<ImageContext>(shopQueryKey('image-context', taskId, revision), current => current && ({
+        state: current.state, revision: updated.revision, image_replacements: updated.image_replacements,
+      }))
       if (allowed.includes('drop')) save(index, { ...decisions, [slot.image_key]: { decision: 'drop' } })
       setFeedback('替换图已保存')
     },
@@ -175,7 +195,7 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly, 
       api<Generation>(`${base}/review`, json('POST', { command_id, expected_run_no: run_no, review_token, items })),
     onSuccess: (updated, { command_id }) => {
       setSubmittedId(command_id)
-      client.setQueryData<Generation[]>(['image-generations', taskId], list =>
+      client.setQueryData<Generation[]>(shopQueryKey('image-generations', taskId), list =>
         list?.map(item => item.generation_revision === revision ? updated : item))
     },
     onError: async err => {
@@ -189,18 +209,18 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly, 
           window.alert(`本轮审核提交失败：${err.message}`)
           return
         }
-        client.setQueryData(['image-review', taskId, revision], fresh)
-        await Promise.all(['image-generations', 'task', 'review'].map(key =>
-          client.invalidateQueries({ queryKey: [key, taskId] })))
+        client.setQueryData(shopQueryKey('image-review', taskId, revision), fresh)
+        await Promise.all(['image-generations', 'image-context'].map(key =>
+          client.invalidateQueries({ queryKey: shopQueryKey(key, taskId) })))
         window.alert('审核候选已更新，请核对当前轮次的图片。')
       } catch (reloadError) {
         window.alert(`审核冲突，重新读取候选也失败：${(reloadError as Error).message}`)
       }
     },
   })
-  const locked = reviewLocked || submit.isPending
+  const locked = !product || reviewLocked || submit.isPending
   const disabled = locked || upload.isPending || !!(slot && replacement(slot))
-  const uploadDisabled = readOnly || queued || upload.isPending || submit.isPending
+  const uploadDisabled = !product || readOnly || queued || upload.isPending || submit.isPending
 
   function select(nextIndex: number) {
     setFeedback('')
@@ -215,16 +235,18 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly, 
     })
     if (result.focus) select(slots.indexOf(result.focus))
     window.alert(result.message)
-    if (result.focus) requestAnimationFrame(() => reason.current?.focus())
+    if (result.focus && decisions[result.focus.image_key]?.decision === 'reject') {
+      requestAnimationFrame(() => reason.current?.focus())
+    }
   }
 
-  const previews = slots.map(item => {
+  function preview(item: Slot, thumbnail = false) {
     const custom = replacement(item)
-    if (custom) return custom.preview_url
+    if (custom) return scopedApiUrl(custom.preview_url)
     const id = imageId(item, decisions[item.image_key])
-    return id && `${base}/images/${encodeURIComponent(id)}`
-  })
-  const src = previews[index]
+    return id && scopedApiUrl(`${base}/images/${encodeURIComponent(id)}${thumbnail ? '?thumbnail=true' : ''}`)
+  }
+  const src = slot && preview(slot)
   const status = labelStatus(slot?.status)
   const count = pending.filter(item => decisions[item.image_key]?.decision).length
   const prefix = `第 ${revision} 版 · 第 ${run_no} 轮 · 共 ${slots.length} 张`
@@ -242,11 +264,12 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly, 
   return <Page pending={false} error={refreshError} flag={flag}>
     <Heading progress={progress} status={draftStatus}
       onSubmit={locked || upload.isPending || !pending.length ? undefined : submitRound} />
+    <ResumeImages taskId={taskId} generation={generation} state={product?.state} />
     <div className={stage}>
       <figure className={previewColumn}>
         <div ref={frame} className={previewFrame}>
           {!slot ? <span>没有生图候选</span> : src
-            ? <img className="block size-full object-contain" src={src} alt={slotName(slot) + (replacement(slot) ? ' · 运营替换图' : '')} />
+            ? <img className="block size-full object-contain" fetchPriority="high" src={src} alt={slotName(slot) + (replacement(slot) ? ' · 运营替换图' : '')} />
             : `${slotName(slot)} 暂无图片`}
         </div>
         {slot && <figcaption className="flex w-full max-w-[360px] items-center justify-between gap-2 text-[13px] tabular-nums">
@@ -283,8 +306,7 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly, 
           </>}
           <section className="grid gap-2.5 border-0 border-t border-solid border-line pt-3.5">
             <h3 className="m-0 text-[14px]">运营替换图片</h3>
-            <p className={hint}>{replacement(slot) ? '此图位已保存运营上传图片。'
-              : '上传自己制作的成品，替换当前图位。支持 JPG、PNG、WebP，最大 20 MB。'}</p>
+            <p className={hint}>{replacement(slot) ? '已保存替换图' : 'JPG、PNG、WebP，最大 20 MB'}</p>
             <Button className="btn ghost justify-self-start" isDisabled={uploadDisabled} onPress={() => fileInput.current?.click()}>
               {replacement(slot) ? '重新上传替换图' : '上传替换图'}
             </Button>
@@ -296,15 +318,14 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly, 
                 if (file.size > 20 * 1024 * 1024) setFeedback('图片不能超过 20 MB')
                 else upload.mutate(file)
               }} />
-            <p className="text-[13px] leading-[1.55] break-normal wrap-anywhere" data-replacement-feedback="" role="status">{readOnly ? '此任务当前为只读状态。'
+            <p className="text-[13px] leading-[1.55] break-normal wrap-anywhere" data-replacement-feedback="" role="status">{!product ? (refreshError ? '未能读取任务状态，暂时只能浏览图片。' : '正在读取任务状态，可先浏览图片。') : readOnly ? '此任务当前为只读状态。'
               : upload.isPending ? '正在上传并保存…' : feedback}</p>
           </section>
-          {!!review_token && !!allowed.length && <p className={hint}>为本轮待审图片逐张选择审核结果后，点击「提交本轮审核」。</p>}
         </>}
       </Card>
       <div className={gallery} role="group" aria-label="本轮所有图片">
         {slots.map((item, i) => {
-          const thumb = previews[i]
+          const thumb = preview(item, true)
           const choice = decisions[item.image_key]?.decision
           return <ToggleButton key={item.image_key} data-slot={i} isSelected={index === i}
             className="flex min-w-0 flex-col items-stretch gap-[3px] rounded-[10px] border border-solid border-line bg-white p-1 pb-2 text-start text-[13px] text-ink hover:border-hovered aria-pressed:border-ink aria-pressed:shadow-[inset_0_0_0_1px_var(--color-ink)]"

@@ -3,6 +3,7 @@
 .worktrees/
 .env
 .env.*
+.db/
 !.env.example
 .venv/
 .pytest_cache/

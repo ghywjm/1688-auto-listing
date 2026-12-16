@@ -2,10 +2,14 @@ import { useState } from 'react'
 import { Button, Card, Chip, Disclosure, Label, TextArea, TextField, ToggleButton } from '@heroui/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router'
-import { api, json, taskPath, type Review, type Task } from '../api'
+import { json, reviewUnit, taskPath, type Measurement, type Review, type Task } from '../api'
+import { useShopScope } from '../shops'
 import { categoryAuthorizationError, cleanError, policyText } from '../labels'
 import { Page, usePageRoute, type TaskProps } from '../ui'
 import { useUnsavedChanges } from '../useUnsavedChanges'
+import type { Generation } from '../images/model'
+import AttributeEditor from './AttributeEditor'
+import Customization from './Customization'
 
 type Feedback = { text: string; kind?: 'ok' | 'error' }
 type Action = { kind: 'adopt' } | { kind: 'save' | 'confirm'; title: string }
@@ -14,21 +18,71 @@ const candidate = 'mt-2.5 flex items-center justify-between gap-3 rounded-[14px]
 
 export default function ReviewPage({ taskId, taskError }: TaskProps) {
   const client = useQueryClient()
+  const { api, shopQueryKey, scopedApiUrl } = useShopScope()
   const navigate = useNavigate()
   const { href } = usePageRoute()
   const path = `${taskPath(taskId)}/review`
-  const reviewKey = ['review', taskId]
-  const query = useQuery({ queryKey: reviewKey, queryFn: () => api<Review>(path), enabled: !!taskId })
-  const task = useQuery({ queryKey: ['task', taskId], queryFn: () => api<Task>(taskPath(taskId)), enabled: !!taskId })
+  const reviewKey = shopQueryKey('review', taskId)
+  const query = useQuery({
+    queryKey: reviewKey, queryFn: () => api<Review>(path), enabled: !!taskId,
+    refetchInterval: query => query.state.data?.image_generation?.status === 'pending' ? 5000 : false,
+  })
+  const generations = useQuery({
+    queryKey: shopQueryKey('image-generations', taskId), enabled: !!taskId,
+    queryFn: () => api<Generation[]>(`${taskPath(taskId)}/image-generations`),
+    refetchInterval: query => query.state.data?.some(item => item.selected &&
+      !['adopted', 'manual_required'].includes(item.import_status ?? '') &&
+      !['failed', 'blocked', 'stopped'].includes(item.remote?.status ?? '')) ? 5000 : false,
+  })
+  const images = generations.data?.find(item => item.selected)
+  const adoptImages = useMutation({
+    mutationFn: () => api(`${taskPath(taskId)}/image-generations/${images!.generation_revision}/adopt`,
+      json('POST', { expected_revision: query.data!.revision })),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: reviewKey }),
+        client.invalidateQueries({ queryKey: shopQueryKey('image-generations', taskId) }),
+      ])
+    },
+  })
+  const task = useQuery({ queryKey: shopQueryKey('task', taskId), queryFn: () => api<Task>(taskPath(taskId)), enabled: !!taskId })
   const review = query.data
+  const unit = review && !review.pending_candidates.includes('attributes') ? reviewUnit(review) : undefined
+  const pricing = review?.product.pricing
   const error = taskError ?? query.error ?? task.error
   const [draft, setDraft] = useState<string>()
+  const [attributesDirty, setAttributesDirty] = useState(false)
+  const [customizationPending, setCustomizationPending] = useState(false)
   const [titleStatus, setTitleStatus] = useState<Feedback>({ text: '' })
   const [attributeStatus, setAttributeStatus] = useState<Feedback>({ text: '' })
   const savedTitle = review?.product.selected_title ?? ''
   const title = draft ?? savedTitle
   const dirty = draft !== undefined && draft.trim() !== savedTitle
-  useUnsavedChanges(dirty)
+  const skus = review?.product.skus ?? []
+  const [photos, setPhotos] = useState<Measurement>()
+  const saved = review?.product.measurement
+  const evidence = photos ?? saved ?? { sku_key: skus[0]?.combination_key ?? '', weight: '', dimensions: '' }
+  const sku = skus.find(item => item.combination_key === evidence.sku_key)
+  const logistics = review?.product.trade?.officialLogistics as { measuredImageVerify?: boolean } | undefined
+  const needsPhotos = !!logistics?.measuredImageVerify || !!saved || review?.issues.some(issue => issue.field === 'measurement')
+  const upload = useMutation({
+    mutationFn: async ({ file }: { file: File; field: 'weight' | 'dimensions' }) => {
+      const body = new FormData()
+      body.append('file', file)
+      return api<{ preview_url: string }>(path + '/media', { method: 'POST', body })
+    },
+    onSuccess: (data, { field }) => setPhotos({ ...evidence, [field]: data.preview_url.split('/').pop()! }),
+  })
+  const savePhotos = useMutation({
+    mutationFn: () => api<Review>(path, json('PATCH', {
+      expected_revision: review!.revision, changes: { measurement: evidence },
+    })),
+    onSuccess: updated => {
+      client.setQueryData(reviewKey, updated)
+      setPhotos(undefined)
+    },
+  })
+  useUnsavedChanges(dirty || attributesDirty || !!photos)
 
   const change = useMutation({
     mutationFn: async (action: Action) => {
@@ -57,7 +111,6 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
       setTitleStatus({ text: '标题已保存', kind: 'ok' })
       if (action.kind === 'confirm') {
         await api(`${path}/confirm`, json('POST', { expected_revision: current.revision, confirmed: true }))
-        await navigate(href('assembly'))
       }
     },
     onError: (err, action) => {
@@ -66,17 +119,13 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
       } else {
         const text = `${action.kind === 'save' ? '标题保存失败' : '确认没有成功'}：${err.message}`
         setTitleStatus({ text, kind: 'error' })
-        if (action.kind === 'confirm') window.alert(text)
       }
     },
   })
 
-  const disabled = change.isPending || !!error || !review || !task.data ||
+  const disabled = customizationPending || change.isPending || upload.isPending || savePhotos.isPending || !!error || !review || !task.data ||
     ['WORKFLOW_STOPPED', 'PUBLISHED', 'PUBLISH_UNKNOWN', 'PUBLISHING'].includes(task.data.state)
   const manual = review?.publish_policy === 'DRAFT_ONLY'
-  const confirmation = manual
-    ? '确认后将组装商品资料并完成发布校验。准备完成后，需点击“发布到 1688”正式上架。'
-    : '确认后将组装商品资料、完成发布校验，并继续发布到 1688。'
   const result = review?.candidates.title ?? review?.candidates['标题']
   const existing = review?.product.title_candidates ?? []
   const candidates = result?.review_candidates?.length ? result.review_candidates.map(item => item.title)
@@ -88,22 +137,26 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
     : existing.length ? existing : candidates
 
   return <Page error={error} pending={query.isPending || task.isPending}>
-    <p className="kicker">组装前确认{review && ` · ${review.product.title || taskId}`}</p>
+    {review && <p className="kicker">{review.product.title || taskId}</p>}
     <div className="hero">
       <div>
         <h1>商品资料确认</h1>
         <p className="lead" data-confirm-description="">{error ? `没有读到商品资料：${error.message}`
-          : review ? confirmation : '正在读取商品资料与发布设置…'}</p>
+          : review ? <span data-confirm-policy="">{manual ? policyText(review.publish_policy) : '确认并校验通过后将自动发布到 1688'}</span>
+            : '正在读取商品资料与发布设置…'}</p>
       </div>
-      <Button className="btn" data-confirm="" isDisabled={disabled}
-        onPress={() => change.mutate({ kind: 'confirm', title })}>
+      <Button className="btn" data-confirm="" isDisabled={disabled || !!photos || (needsPhotos && (!saved || !sku)) || attributesDirty || !!(unit?.required && !unit.value.trim())}
+        onPress={() => change.mutate({ kind: 'confirm', title }, {
+          // 仅当前审阅页仍在显示时处理跳转和弹窗，切店后不打断新页面。
+          onSuccess: () => void navigate(href('assembly')),
+          onError: error => window.alert(`确认没有成功：${error.message}`),
+        })}>
         {!review ? '确认并继续' : manual ? '确认并准备发布' : '确认并继续发布'}
       </Button>
     </div>
     <div className="mt-[18px] grid grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] gap-4 max-[761px]:grid-cols-1">
       <Card className="panel min-w-0 p-[22px]">
         <h2>标题候选</h2>
-        <p className="hint">有候选时，运营可以选用或修改。重试得到的结果只进入候选，不覆盖已经选过的标题。</p>
         <div data-titles="">
           {titles.length ? titles.map((text, index) => {
             const selected = text === savedTitle
@@ -138,22 +191,103 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
       </Card>
       <Card className="panel min-w-0 p-[22px]">
         <h2>属性</h2>
-        <p className="hint">属性阻塞以接口返回为准。</p>
         <div data-attrs="">
           {review ? <>
             <Attributes review={review} disabled={disabled} onAdopt={() => change.mutate({ kind: 'adopt' })} />
+            {!review.pending_candidates.includes('attributes') && (unit || Object.keys(review.product.attributes).length > 0) && <AttributeEditor review={review} disabled={disabled}
+              path={path} api={api} onSaved={updated => client.setQueryData(reviewKey, updated)} onDirty={setAttributesDirty} />}
             <p className="action-feedback" data-attribute-save-status="" role="status" data-kind={attributeStatus.kind}>{attributeStatus.text}</p>
           </> : <div className={candidate}><b>正在读取属性…</b></div>}
         </div>
-        <h2 className="mt-[22px]">确认</h2>
-        <p className="hint m-0" data-confirm-policy="">{review
-          ? `当前设置为${policyText(review.publish_policy)}。${confirmation}` : '正在读取发布设置…'}</p>
+        {pricing?.mode === 'quantity' && pricing.quantity_ranges.length > 0 &&
+          <section className="mt-[22px]" aria-label="当前数量报价">
+            <h2>{review?.sources?.pricing === 'manual' ? '人工改价' :
+              pricing.matched_rule_id.startsWith('AUTO-COST-') ? '自动三档价' : '数量报价'}</h2>
+            <div className="flex flex-wrap gap-2 tabular-nums">
+              {pricing.quantity_ranges.map(row => <div key={row.begin_amount} className="rounded-lg bg-soft px-3 py-2 text-[13px]">
+                {row.begin_amount} 件起 <b>¥{row.unit_price}</b>
+              </div>)}
+            </div>
+          </section>}
       </Card>
     </div>
+    {review?.product.category && ((review.product.trade?.lightCustom as { value?: number } | undefined)?.value === 2490754 ||
+      (Array.isArray(review.product.trade?.supplyType) && review.product.trade.supplyType.includes(2)) ||
+      review.product.customization?.enabled) && <Customization review={review} disabled={disabled} path={path} api={api}
+      onSaved={updated => client.setQueryData(reviewKey, updated)} onPending={setCustomizationPending} />}
+    {review?.product.skus?.some(sku => sku.barcode) && <Card className="panel mt-[18px] p-[22px]">
+      <h2>69码 / UPC</h2>
+      <p className="hint">采用聚水潭返回的首个条码，没有条码的规格留空。</p>
+      {review.product.skus.map(sku => <div key={sku.combination_key} className="flex gap-4 text-[13px]">
+        <span>{sku.sku_code}</span><span className="tabular-nums">{sku.barcode || '未填写'}</span>
+      </div>)}
+    </Card>}
+    {(needsPhotos || (logistics?.measuredImageVerify === false && skus.length > 0)) &&
+      <Card className="panel mt-[18px] p-[22px]" role="region" aria-label="实测图验真">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="m-0">实测图验真</h2>
+          <div className="flex items-center gap-2">
+            {photos && <Button className="btn ghost" isDisabled={disabled} onPress={() => {
+              setPhotos(undefined)
+              upload.reset()
+              savePhotos.reset()
+            }}>取消修改</Button>}
+            <Button className="btn" isDisabled={disabled || !photos || !sku || !evidence.weight || !evidence.dimensions}
+              onPress={() => savePhotos.mutate()}>保存实测图</Button>
+          </div>
+        </div>
+        <p className="hint">选择一个规格，上传商品连同销售包装的称重照片和尺量照片。长宽高任选一边实测即可。</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <label>实测规格 <select className="shop-select" value={sku ? evidence.sku_key : ''} disabled={disabled}
+            onChange={event => setPhotos({ sku_key: event.target.value, weight: '', dimensions: '' })}>
+            {!sku && <option value="" disabled>请选择规格</option>}
+            {skus.map(item => <option key={item.combination_key} value={item.combination_key}>
+              {item.sku_code || item.combination_key}</option>)}
+          </select></label>
+          {sku?.weight_g && <span className="sub">{sku.weight_g} g · {sku.length_cm} × {sku.width_cm} × {sku.height_cm} cm</span>}
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-3 max-[761px]:grid-cols-1">
+          {(['weight', 'dimensions'] as const).map(field => {
+            const label = field === 'weight' ? '重量实测图' : '长宽高实测图'
+            return <label key={field} className="flex min-w-0 items-center gap-3 rounded-xl bg-soft p-3">
+              {evidence[field] && <img className="size-20 rounded-lg object-contain" alt={label}
+                src={scopedApiUrl(path + '/media/' + evidence[field])} />}
+              <span className="min-w-0 text-[14px]"><strong>{label}</strong>
+                <input className="mt-2 block w-full text-[13px]" type="file" accept="image/jpeg,image/png"
+                  aria-label={label} disabled={disabled || !sku} onChange={event => {
+                    const file = event.target.files?.[0]
+                    event.target.value = ''
+                    if (file) upload.mutate({ file, field })
+                  }} /></span>
+            </label>
+          })}
+        </div>
+        <p className="hint" role="status">{upload.isPending ? '正在上传…' : photos ? '修改后请保存实测图' :
+          saved && sku ? '两张实测图已保存，发布时提交验真' : '请补齐同一规格的两张实测图后再确认'}</p>
+        {(upload.error || savePhotos.error) && <p role="alert" className="text-fail">{upload.error?.message ?? savePhotos.error?.message}</p>}
+      </Card>}
     <Card className="panel mt-[18px] p-[22px]" data-product-images="">
       {task.data && <>
         <h2>商品图片</h2>
-        <p className="hint">上传自制图片替换指定图位，在生图审核中保存后会进入最终商品图片。</p>
+        {review?.image_generation?.status === 'pending' && <p className="hint" role="status">
+          {images?.remote?.status === 'done'
+            ? `图片生成与审核已完成，正在同步到商品资料${images.files && images.remote.progress
+              ? `（已下载 ${Object.keys(images.files).length}/${images.remote.progress.finalized_images} 张）` : ''}。同步完成后本页自动更新。`
+            : '图片尚在生成、审核或同步中，完成后会自动更新商品资料。'}
+        </p>}
+        {images?.last_error && <p className="hint">{images.last_error}</p>}
+        {review?.image_generation?.status === 'awaiting_adoption' && <>
+          <p className="hint">图片生成与审核已完成。商品规格曾人工修改，请采用图片成品后更新到商品资料；已上传的运营替换图会一并保留。</p>
+          <Button className="btn ghost" isDisabled={disabled || adoptImages.isPending}
+            onPress={() => adoptImages.mutate()}>采用图片成品</Button>
+        </>}
+        {adoptImages.error && <p className="hint" role="alert">{adoptImages.error.message}</p>}
+        {review?.issues.filter(issue => issue.field.startsWith('images.')).map((issue, index) => {
+          if (['pending', 'awaiting_adoption'].includes(review.image_generation?.status ?? '') &&
+            issue.field === 'images.main_images') return null
+          return <div className={candidate} key={index}><b>{issue.message}</b>
+            <Chip className="tag warn">图片待处理</Chip></div>
+        })}
         <Link className="btn ghost" to={href('images')}>打开图片替换</Link>
         {task.data.state === 'WORKFLOW_STOPPED' && <p className="hint">此任务已停止，图片仅供查看。</p>}
       </>}
@@ -163,9 +297,10 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
 
 function Attributes({ review, disabled, onAdopt }: { review: Review; disabled: boolean; onAdopt: () => void }) {
   const { href } = usePageRoute()
-  const { failures, issues } = review
+  const { failures } = review
+  const issues = review.issues.filter(issue => issue.field !== 'measurement' && !issue.field.startsWith('images.'))
   const pending = review.pending_candidates.includes('attributes')
-  const attributes = pending ? review.candidates.attributes?.output?.cat_prop : review.product.attributes
+  const attributes = pending ? review.candidates.attributes?.output?.cat_prop : {}
   const entries = Object.entries(attributes ?? {}).map(([id, attr]) => {
     const value = attr.text || attr.value
     if (value == null || value === '') return null
@@ -173,20 +308,24 @@ function Attributes({ review, disabled, onAdopt }: { review: Review; disabled: b
       <b>{attr.label}</b><div className="sub">{Array.isArray(value) ? value.join('、') : value}</div>
     </div></div>
   })
+  const unit = reviewUnit(review)
   const failure = failures.attributes || failures.attribute || failures['属性']
+  const onlyUnit = !pending && unit && review.candidates.attributes?.unresolved_fields?.join() === 'cbuUnit'
+    && failure?.includes('动态 Schema')
   const preparation = failures.preparation || issues.find(issue => issue.field === 'preparation')?.message
   const authorization = preparation && categoryAuthorizationError(preparation)
-  if (!pending && !entries.some(Boolean) && !failure && !issues.length && !failures.operations && !preparation) {
-    return <p className="hint">当前没有待处理的属性问题。</p>
+  if (!pending && !failure && !issues.length && !failures.operations && !preparation) {
+    return unit || Object.keys(review.product.attributes).length ? null : <p className="hint">暂无属性</p>
   }
 
   return <>
     {pending && <div className={candidate}>
-      <div><b>属性候选已返回，待采用</b><div className="sub">采用后写入当前商品资料。</div></div>
+      <b>待采用</b>
       <Button className="btn ghost" data-adopt-attributes="" isDisabled={disabled} onPress={onAdopt}>采用属性候选</Button>
     </div>}
     {entries}
-    {failure && <div className={candidate}><div><b>{cleanError(failure)}</b></div><Chip className="tag warn">属性待处理</Chip></div>}
+    {onlyUnit ? <p className="hint">{unit.value.trim() ? '已补填计量单位，确认资料时将重新校验。' : '请补填计量单位并保存属性。'}</p>
+      : failure && <div className={candidate}><div><b>{cleanError(failure)}</b></div><Chip className="tag warn">属性待处理</Chip></div>}
     {(issues.length > 0 || failures.operations) && <h3 className="mt-5">商品资料待处理</h3>}
     {failures.operations && <div className={candidate}>
       <div><b>{failures.operations}</b><Link to={href('ops')}>查看运营配置</Link></div>

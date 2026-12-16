@@ -9,9 +9,11 @@ from hashlib import sha256
 from time import monotonic
 from typing import cast
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from auto_listing.application.feishu import FeishuAPIError, FeishuRecord, FeishuRecordSource
+from auto_listing.application.feishu import (
+    SHOP_DETAIL_FIELD, FeishuAPIError, FeishuAttachment, FeishuRecord, FeishuRecordSource,
+)
 from auto_listing.application.ports import (
     AgentSessionRepository,
     SessionAssetRepository,
@@ -31,6 +33,7 @@ from auto_listing.domain.image_generation import (
     ImageGenerationRecord,
     ImageVariant,
 )
+from auto_listing.domain.listing_shop import ListingShop
 from auto_listing.domain.session_asset import SessionAsset
 from auto_listing.domain.task import TaskState
 from auto_listing.domain.task_input import InputSlot
@@ -44,27 +47,20 @@ _SESSION_PREFIX = "sess_feishu_"
 _TASK_PREFIX = "FEISHU-"
 
 
-class _Attachment(BaseModel):
-    """验证下载所需的文件标识和名称。"""
-
-    file_token: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
-    name: str = Field(min_length=1)
-
-
 class _ListingRow(BaseModel):
     """飞书商品字段验证在入队边界完成。"""
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    product_name: str = Field(alias="名称", min_length=1)
-    product_images: list[_Attachment] = Field(alias="产品图", min_length=1, max_length=1)
-    detail_images: list[_Attachment] = Field(alias="细节图", min_length=1)
+    product_name: str = Field(
+        validation_alias=AliasChoices("名称", "名称（聚水潭款式编码）"), min_length=1
+    )
+    product_images: list[FeishuAttachment] = Field(alias="产品图", min_length=1, max_length=1)
+    detail_images: list[FeishuAttachment] = Field(alias="细节图", min_length=1)
     colors: list[str] = Field(alias="sku", min_length=1)
-    sku_images: list[_Attachment] = Field(alias="sku图片", min_length=1)
+    sku_images: list[FeishuAttachment] = Field(alias="sku图片", min_length=1)
     category: str = Field(alias="类目", min_length=1)
     specs: str = Field(alias="参数规格", min_length=1)
-    main_videos: list[_Attachment] = Field(alias="主图视频", min_length=1, max_length=1)
-    intro_videos: list[_Attachment] = Field(alias="详情视频", min_length=1, max_length=1)
     main_color: str | None = Field(alias="主规格", default=None)
 
     @field_validator("colors", mode="before")
@@ -89,6 +85,7 @@ class FeishuIntakeService:
         received_field: str,
         poll_seconds: float,
         max_active_tasks: int,
+        shop_id: str = "jumiao",
     ) -> None:
         """保存入队所需的读取、存储、调度和配额配置。"""
         self.source = source
@@ -100,6 +97,7 @@ class FeishuIntakeService:
         self.received_field = received_field
         self.poll_seconds = poll_seconds
         self.max_active_tasks = max_active_tasks
+        self.shop_id = shop_id
 
     async def run(self) -> None:
         """在 API 服务存续期间轮询，临时故障留到下一轮。"""
@@ -116,7 +114,11 @@ class FeishuIntakeService:
         finally:
             await self.source.aclose()
 
-    async def sync_once(self) -> CommandResult | None:
+    async def sync_once(
+        self,
+        *,
+        reserved_task_ids: set[str] | None = None,
+    ) -> CommandResult | None:
         """按队列配额恢复一次未完成入队，或接收下一条有效记录。"""
         automatic_images = {
             image.task_id
@@ -125,12 +127,18 @@ class FeishuIntakeService:
             and image.phase not in {"create_failed", "stopped"}
             and (image.remote is None or image.remote.status in {"queued", "running", "stopping"})
         }
-        can_receive = len(automatic_images) < self.max_active_tasks and not any(
+        active_shop_runs = any(
             run.session_id.startswith(_SESSION_PREFIX)
-            for run in self.sessions.list_runnable_agent_runs()
+            for run in self.sessions.list_runnable_agent_runs(shop_id=self.shop_id)
+        )
+        can_receive = (
+            len(automatic_images | (reserved_task_ids or set())) < self.max_active_tasks
+            and not active_shop_runs
         )
         if can_receive:
-            for session in self.sessions.list_unstarted_source_sessions("feishu"):
+            for session in self.sessions.list_unstarted_source_sessions(
+                "feishu", shop_id=self.shop_id
+            ):
                 if session.session_id != self._session_id(session.metadata["source_record_id"]):
                     continue
                 if session.active_task_id:
@@ -147,11 +155,16 @@ class FeishuIntakeService:
             unchecked_records += 1
             session_id = self._session_id(record.record_id)
             if self.sessions.exists(session_id):
-                task_id = self.sessions.load(session_id).active_task_id
+                session = self.sessions.load(session_id)
+                if session.shop_id != self.shop_id:
+                    continue
+                task_id = session.active_task_id
                 if task_id:
                     await self._mark_received(record.record_id, task_id)
                 continue
-            if not can_receive or not any(record.fields.values()):
+            if not can_receive or not any(
+                value for key, value in record.fields.items() if key != SHOP_DETAIL_FIELD
+            ):
                 continue
             try:
                 session = await self._prepare(session_id, record)
@@ -207,7 +220,7 @@ class FeishuIntakeService:
         return result
 
     async def _prepare(self, session_id: str, record: FeishuRecord) -> AgentSession:
-        """先校验完整商品字段，再保存图片与两个视频槽位。"""
+        """校验飞书商品资料，只接收产品图、细节图和 SKU 图片。"""
         row = _ListingRow.model_validate(record.fields)
         if len(row.colors) != len(row.sku_images):
             raise ValueError("SKU 颜色与 SKU 图片数量必须相同，按表内顺序对应")
@@ -217,7 +230,7 @@ class FeishuIntakeService:
         by_token: dict[str, SessionAsset] = {}
         by_digest: dict[str, SessionAsset] = {}
 
-        async def save_image(attachment: _Attachment, slot: InputSlot) -> SessionAsset:
+        async def save_image(attachment: FeishuAttachment, slot: InputSlot) -> SessionAsset:
             """优先复用同一附件，下载后也复用相同字节的图片。"""
             if attachment.file_token not in by_token:
                 content = await self.source.download(attachment.file_token)
@@ -265,17 +278,6 @@ class FeishuIntakeService:
         )
         # 未提交记录修正后重试时，快照只纳入这次实际引用的素材。
         used_asset_ids = {asset.asset_id for asset in by_digest.values()}
-        for slot, attachment in (
-            ("main_video", row.main_videos[0]),
-            ("intro_video", row.intro_videos[0]),
-        ):
-            video = self.assets.add(
-                session_id,
-                slot=slot,
-                filename=attachment.name,
-                content=await self.source.download(attachment.file_token),
-            )
-            used_asset_ids.add(video.asset_id)
         for asset in self.assets.list(session_id):
             if asset.asset_id not in used_asset_ids:
                 self.assets.delete(session_id, asset.asset_id)
@@ -285,6 +287,7 @@ class FeishuIntakeService:
             instruction += f"类目为{row.category}。"
         return AgentSession(
             session_id=session_id,
+            shop_id=self.shop_id,
             goal=ListingGoal(
                 action=ListingAction.CREATE_LISTING,
                 publish_policy=PublishPolicy.CONFIRM_BEFORE_PUBLISH,
@@ -296,5 +299,92 @@ class FeishuIntakeService:
                 sku_colors=row.colors,
                 image_generation=image_input,
             ),
-            metadata={"source": "feishu", "source_record_id": record.record_id},
+            metadata={
+                "source": "feishu",
+                "source_record_id": record.record_id,
+            },
         )
+
+
+class MultiShopIntakeService:
+    """轮流扫描启用的店铺，各店来源与未完成任务保持独立。"""
+
+    def __init__(
+        self,
+        list_shops: Callable[[], list[ListingShop]],
+        source_factory: Callable[[ListingShop], FeishuRecordSource],
+        sessions: AgentSessionRepository,
+        assets: SessionAssetRepository,
+        tasks: TaskRepository,
+        list_images: Callable[[], list[ImageGenerationRecord]],
+        commands: AgentSessionCommandService,
+        *,
+        poll_seconds: float,
+        max_active_tasks: int,
+    ) -> None:
+        """按轮次读取动态店铺配置，共用任务仓储和生图配额。"""
+        self.list_shops = list_shops
+        self.source_factory = source_factory
+        self.sessions = sessions
+        self.assets = assets
+        self.tasks = tasks
+        self.list_images = list_images
+        self.commands = commands
+        self.poll_seconds = poll_seconds
+        self.max_active_tasks = max_active_tasks
+        self._next_shop = 0
+
+    async def run(self) -> None:
+        """按固定间隔轮询所有店铺，单店异常留待下一轮。"""
+        while True:
+            next_scan = monotonic() + self.poll_seconds
+            try:
+                await self.sync_once()
+            except Exception:
+                logger.exception("飞书店铺配置读取失败，本轮暂缓接收")
+            await asyncio.sleep(max(0.0, next_scan - monotonic()))
+
+    async def sync_once(self) -> list[CommandResult]:
+        """轮流处理各店已有恢复任务并新接收商品，飞书故障按店隔离。"""
+        shops = self.list_shops()
+        if not shops:
+            return []
+        start = self._next_shop % len(shops)
+        ordered_shops = shops[start:] + shops[:start]
+        self._next_shop = (start + 1) % len(shops)
+        results: list[CommandResult] = []
+        accepted_task_ids: set[str] = set()
+
+        for shop in ordered_shops:
+            source: FeishuRecordSource | None = None
+            try:
+                source = self.source_factory(shop)
+                intake = FeishuIntakeService(
+                    source,
+                    self.sessions,
+                    self.assets,
+                    self.tasks,
+                    self.list_images,
+                    self.commands,
+                    received_field=shop.feishu_ready_field,
+                    poll_seconds=self.poll_seconds,
+                    max_active_tasks=self.max_active_tasks,
+                    shop_id=shop.shop_id,
+                )
+                result = await intake.sync_once(reserved_task_ids=accepted_task_ids)
+                if result is not None:
+                    results.append(result)
+                    if result.task_id:
+                        accepted_task_ids.add(result.task_id)
+            except FeishuAPIError as exc:
+                logger.warning("店铺 %s 飞书自动接收：%s", shop.shop_id, exc)
+            except Exception:
+                logger.exception("店铺 %s 飞书自动接收执行失败", shop.shop_id)
+            finally:
+                if source is not None:
+                    try:
+                        await source.aclose()
+                    except Exception:
+                        logger.exception("关闭店铺 %s 飞书连接失败", shop.shop_id)
+
+        return results

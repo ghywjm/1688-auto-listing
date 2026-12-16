@@ -12,6 +12,7 @@ def test_async_api_upload_and_status_keep_same_task_id():
         if request.method == "POST":
             body = json.loads(request.content)
             assert body["target_leaf_category"] == "橡皮擦"
+            assert body["minimum_comment_count"] == 0
             assert body["image_url"] == "https://example.org/image.jpg"
             return httpx.Response(202, json={"task_id": "task1", "status": "pending"})
         assert request.url.path == "/api/v1/tasks/task1"
@@ -22,6 +23,25 @@ def test_async_api_upload_and_status_keep_same_task_id():
         assert ref == "task1"
         assert adapter.poll(ref)["status"] == "COMPLETED"
         assert len(calls) == 2
+
+
+@pytest.mark.parametrize(("options", "expected"), [({}, 0), ({"minimum_comment_count": 10}, 10)])
+def test_main_image_upload_defaults_to_no_comment_filter(tmp_path, options, expected):
+    """验证主图上传默认不启用评价筛选。"""
+    from auto_listing.adapters.peer_attribute_http import PeerAttributeHttpAdapter
+
+    image = tmp_path / "main.png"
+    image.write_bytes(b"sample")
+
+    def handle(request):
+        assert request.headers["content-type"].startswith("multipart/form-data")
+        assert f'name="minimum_comment_count"\r\n\r\n{expected}\r\n'.encode() in request.content
+        assert b'name="target_product_count"\r\n\r\n10\r\n' in request.content
+        return httpx.Response(202, json={"task_id": "task1"})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        adapter = PeerAttributeHttpAdapter("http://peer", "test", client=client)
+        assert adapter.submit(image_url=str(image), category_name="捏捏乐", **options) == "task1"
 
 
 def test_unknown_status_is_not_silently_polled_forever():

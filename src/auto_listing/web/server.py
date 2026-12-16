@@ -3,7 +3,7 @@
 from contextlib import asynccontextmanager, suppress
 import asyncio
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from auto_listing.application.ports import TaskRepository
 from auto_listing.config import DEFAULT_MAX_REQUEST_BODY_BYTES
@@ -40,6 +40,8 @@ from auto_listing.web.logistics_routes import (
 )
 from auto_listing.web.operations_config_routes import create_operations_config_router
 from auto_listing.web.shop_routes import create_shop_router
+from auto_listing.web.listing_shop_routes import create_listing_shop_router
+from auto_listing.web.shop_scope import require_image_shop, require_shop
 from auto_listing.web.oauth_routes import create_oauth_router
 from auto_listing.web.customization_routes import create_customization_router
 from auto_listing.web.agent_routes import router as agent_router
@@ -65,6 +67,9 @@ def create_app(
     draft_video_workflow: DraftVideoWorkflowProtocol | None = None,
     intelligent_detail_workflow: IntelligentDetailProtocol | None = None,
     shop_credential_manager: object | None = None,
+    listing_shop_service=None,
+    shop_accounts=None,
+    shop_runtime_factory=None,
     settings: object | None = None,
     api_key: str | None = None,
     max_request_body_bytes: int = DEFAULT_MAX_REQUEST_BODY_BYTES,
@@ -133,6 +138,9 @@ def create_app(
     app.state.draft_video_workflow = draft_video_workflow
     app.state.intelligent_detail_workflow = intelligent_detail_workflow
     app.state.shop_credential_manager = shop_credential_manager
+    app.state.listing_shop_service = listing_shop_service
+    app.state.shop_accounts = shop_accounts
+    app.state.shop_runtime_factory = shop_runtime_factory
     app.state.settings = settings
     app.state.agent_session_repository = agent_session_repository
     app.state.session_asset_store = session_asset_store
@@ -161,17 +169,20 @@ def create_app(
     app.state.agent_session_command_service = agent_session_command_service
     app.state.session_assistant_service = session_assistant_service
     app.include_router(create_api_router())
-    app.include_router(create_workflow_router())
-    app.include_router(create_jushuitan_workflow_router())
-    app.include_router(create_logistics_workflow_router())
-    app.include_router(create_customization_router())
+    shop_scope = [Depends(require_shop)]
+    app.include_router(create_workflow_router(), dependencies=shop_scope)
+    app.include_router(create_jushuitan_workflow_router(), dependencies=shop_scope)
+    app.include_router(create_logistics_workflow_router(), dependencies=shop_scope)
+    app.include_router(create_customization_router(), dependencies=shop_scope)
     app.include_router(create_task_v2_router())
     app.include_router(create_operations_config_router())
     app.include_router(create_shop_router())
+    if listing_shop_service is not None:
+        app.include_router(create_listing_shop_router())
     app.include_router(create_oauth_router())
     app.include_router(agent_router)  # Agent API routes
-    app.include_router(create_listing_review_router())
-    app.include_router(create_image_generation_router())
+    app.include_router(create_listing_review_router(), dependencies=shop_scope)
+    app.include_router(create_image_generation_router(), dependencies=[Depends(require_image_shop)])
 
     app.add_middleware(SecurityHeadersMiddleware)
     if api_key:

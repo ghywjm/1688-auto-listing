@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
@@ -73,6 +73,7 @@ class AttributeSkuResultV2(StrictAttributeModel):
     """保存工作流返回的真实 SKU、商业字段和最终打包件重尺。"""
 
     source_pic: str = ""
+    barcode: str = ""
     image_url: str = ""
     length_cm: Decimal | None = Field(default=None, validation_alias="length", ge=0)
     image_binding_key: str = Field(min_length=1)
@@ -153,6 +154,11 @@ class PricingResultV2(StrictAttributeModel):
     decision_source: str = Field(min_length=1)
     decision_reason_code: str = ""
 
+    @property
+    def by_quantity(self) -> bool:
+        """有 1688 报价选项时以选项值为准，兼容仅返回模式的属性结果。"""
+        return self.quotation_type.value == 2 if self.quotation_type else self.mode == "quantity"
+
 
 class AttributeWorkflowOutputV2(StrictAttributeModel):
     """定义百炼属性工作流真实结果的 V2 根契约。"""
@@ -173,6 +179,18 @@ class AttributeWorkflowOutputV2(StrictAttributeModel):
     cat_prop: dict[str, CategoryPropertyResultV2]
     pricing_values: PricingResultV2
     customization: CustomizationDraft | None = None
+
+    @property
+    def quantity_cost(self) -> Decimal | None:
+        """只使用数量报价选定的同一组真实成本，旧结果可能没有成本。"""
+        if not self.pricing_values.by_quantity:
+            return None
+        costs = {
+            sku.cost_price.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            if sku.cost_price is not None else None
+            for sku in self.sku_table
+        }
+        return next(iter(costs)) if len(costs) == 1 else None
 
     @model_validator(mode="after")
     def validate_unique_skus(self) -> Self:

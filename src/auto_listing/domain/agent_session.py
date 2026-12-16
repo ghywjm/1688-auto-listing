@@ -194,6 +194,7 @@ class AgentSession(BaseModel):
     """
 
     session_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    shop_id: str = Field(default="jumiao", frozen=True)
     status: AgentSessionStatus = AgentSessionStatus.ACTIVE
     revision: int = Field(default=0, ge=0)  # CAS 版本控制
 

@@ -8,10 +8,12 @@ from auto_listing.domain.draft import DraftCategory, DraftValidationIssue, Produ
 
 
 class WorkingProduct(ProductDraft):
+    """保存允许缺失字段的待审核商品资料。"""
     category: DraftCategory | None = None
 
 
 class ListingReview(BaseModel):
+    """记录商品资料版本、候选结果和审核状态。"""
     task_id: str
     revision: int = 0
     publish_policy: str = "CONFIRM_BEFORE_PUBLISH"

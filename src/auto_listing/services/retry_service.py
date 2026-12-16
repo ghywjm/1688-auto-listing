@@ -162,6 +162,8 @@ def is_model_failover_error(error: Exception) -> bool:
     """主模型超时、额度不足、模型不可用或拒绝当前客户端时启用备用。"""
     if isinstance(error, TimeoutError):
         return True
+    if getattr(error, "status_code", None) in (500, 502, 503, 504, 524):
+        return True
 
     details = getattr(error, "body", None)
     if isinstance(details, dict):

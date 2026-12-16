@@ -16,17 +16,20 @@ from auto_listing.web.server import create_app
 
 
 class State(TypedDict):
+    """定义测试工作流的节点状态。"""
     value: str
 
 
 @pytest.mark.asyncio
 async def test_nested_node_failure_is_persisted_and_retry_keeps_history(tmp_path):
+    """验证嵌套节点失败后重试保留历史。"""
     repo = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
     repo.save(AgentSession(session_id="node-test"))
     checkpoint = CheckpointConfig(tmp_path / "checkpoints.sqlite3")
     failing = True
 
     def plan(state):
+        """模拟规划节点。"""
         if failing:
             raise RuntimeError("关键词服务超时")
         return {"value": "ok"}
@@ -48,6 +51,7 @@ async def test_nested_node_failure_is_persisted_and_retry_keeps_history(tmp_path
     parent.add_edge("execute_title", END)
 
     async def execute(_input):
+        """运行带事件记录的测试图。"""
         async with create_checkpointed_graph(parent, "main", checkpoint_config=checkpoint) as (
             app,
             config,
@@ -88,11 +92,13 @@ async def test_nested_node_failure_is_persisted_and_retry_keeps_history(tmp_path
 
 @pytest.mark.asyncio
 async def test_graph_interrupt_records_waiting_node(tmp_path):
+    """验证中断记录等待中的节点。"""
     repo = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
     repo.save(AgentSession(session_id="waiting-test"))
     graph = StateGraph(State)
 
     def wait(state):
+        """模拟等待外部输入的节点。"""
         interrupt({"type": "WAITING_FOR_HUMAN", "message": "请完成同行登录"})
         return state
 
@@ -101,6 +107,7 @@ async def test_graph_interrupt_records_waiting_node(tmp_path):
     graph.add_edge("poll_peer_data", END)
 
     async def execute(_input):
+        """运行带事件记录的测试图。"""
         async with create_checkpointed_graph(
             graph, "waiting", checkpoint_config=CheckpointConfig(tmp_path / "cp.db")
         ) as (app, config):
@@ -119,6 +126,7 @@ async def test_graph_interrupt_records_waiting_node(tmp_path):
 
 
 def test_event_api_cursor_replays_later_events_without_crossing_sessions(tmp_path):
+    """验证游标续读仅返回本会话事件。"""
     repo = SQLiteAgentSessionRepository(tmp_path / "sessions.sqlite3")
     for session_id in ("first", "second"):
         repo.save(AgentSession(session_id=session_id))

@@ -92,6 +92,8 @@ class TitleCapabilityResult(BaseModel):
         description="所有轮次中长度合格的去重候选，交运营选择，不代表自动审核通过",
     )
 
+    selling_points: list[str] = Field(default_factory=list, description="复用标题流程提取的可用卖点")
+
     # 质量信息
     valid_count: int = Field(default=0, ge=0, description="通过质量检查的候选数量")
     iterations: int = Field(default=0, ge=0, description="总迭代次数")

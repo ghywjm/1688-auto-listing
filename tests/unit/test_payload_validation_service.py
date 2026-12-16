@@ -6,6 +6,7 @@ from auto_listing.domain.marketplace import NormalizedSchema, SchemaComponent
 
 
 def test_optional_schema_enum_arrays_and_platform_title_length():
+    """验证可选枚举数组和平台标题长度约束。"""
     schema = NormalizedSchema(
         category_id=1001, scene="popular", context_path="/popular",
         active_component_ids=["title", "options"], schema_hash="a" * 64,

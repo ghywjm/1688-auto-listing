@@ -26,6 +26,9 @@ def inputs(tmp_path, *, policy=PublishPolicy.AUTO):
         goal=ListingGoal(action=ListingAction.CREATE_LISTING, publish_policy=policy),
     )
     review = Mock()
+    review.get.return_value = SimpleNamespace(
+        manual_fields=[], product=SimpleNamespace(category=None)
+    )
     review.assemble_confirmed.return_value = SimpleNamespace(assembled_revision=2, revision=2)
     review.prepare_confirmed.return_value = SimpleNamespace(
         prepared_revision=3,
