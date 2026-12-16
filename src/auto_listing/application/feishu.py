@@ -34,6 +34,10 @@ class FeishuRecordSource(Protocol):
     base_token: str
     table_id: str
 
+    async def detail_images(self) -> list[FeishuAttachment]:
+        """按表内顺序读取本店唯一一格通用详情图。"""
+        ...
+
     def unreceived_records(self, received_field: str) -> AsyncIterator[FeishuRecord]:
         """产出接收复选框尚未勾选的记录。"""
         ...

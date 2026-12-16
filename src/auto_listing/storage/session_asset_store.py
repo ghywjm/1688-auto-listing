@@ -11,7 +11,7 @@ from pathlib import Path
 
 from auto_listing.domain.errors import WorkflowInputError
 from auto_listing.domain.session_asset import SessionAsset
-from auto_listing.domain.task_input import INPUT_IMAGE_SLOTS, InputSlot
+from auto_listing.domain.task_input import INPUT_IMAGE_SLOTS, MEASUREMENT_SLOTS, InputSlot
 from auto_listing.services.input_upload_service import (
     UploadedInputImage,
     UploadedInputVideo,
@@ -62,6 +62,9 @@ class SessionAssetStore:
 
         digest = hashlib.sha256(validated).hexdigest()
         asset_id = f"{slot}_{digest[:24]}"
+        if slot in MEASUREMENT_SLOTS:
+            # 同一照片可能按不同 SKU 编码命名，快照需保留各自的文件名。
+            asset_id += "_" + hashlib.sha256(Path(filename).name.encode()).hexdigest()[:12]
         stored_name = f"{asset_id}{suffix}"
         metadata_path = directory / f"{asset_id}.json"
         if metadata_path.is_file():

@@ -70,6 +70,8 @@ export type Capability = {
 export type Measurement = { sku_key: string; weight: string; dimensions: string }
 
 export type Review = {
+  measurement_choices?: Partial<Record<'weight' | 'dimensions', { file: string; name: string }[]>>
+  measurement_suggestions?: Measurement[]
   pending_measurement?: Omit<Measurement, 'sku_key'> | null
   task_id: string
   revision: number
@@ -90,7 +92,7 @@ export type Review = {
     custom_attributes?: { propName: string; text: string }[]
     title?: string
     skus?: { combination_key: string; sku_code: string; barcode?: string; weight_g?: string; length_cm?: string; width_cm?: string; height_cm?: string }[]
-    measurement?: Measurement | null
+    measurement?: Measurement | Measurement[] | null
     selected_title: string
     title_candidates: string[]
     attributes: Attributes

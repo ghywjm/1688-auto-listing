@@ -42,7 +42,8 @@ def _row(product="键盘捏捏乐", received=False):
         "sku图片": [_attachment("red-copy"), _attachment("blue")],
         "类目": "解压玩具",
         "参数规格": "重量：50g, 长：12cm, 高1cm",
-        "文本": None,
+        "重量实测图": [_attachment("green")],
+        "长宽高实测图": [_attachment("yellow")],
         "复选框": received,
     }
 
@@ -60,6 +61,7 @@ class FeishuFeed:
         self.marks = []
         self.mark_response = None
         self.checkbox_type = "checkbox"
+        self.shared = [_attachment("pink")]
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         """根据请求路径返回相应的飞书输入。"""
@@ -85,6 +87,10 @@ class FeishuFeed:
                         row.update(updates[record_id])
             return httpx.Response(200, json={"code": 0, "data": {}})
         if path == "/open-apis/base/v3/bases/base-test/tables/tbl-test/records":
+            if request.url.params.get("field_id") == "店铺通用详情图":
+                return httpx.Response(200, json={"code": 0, "data": {
+                    "field_type_list": ["attachment"], "data": [[self.shared]] if self.shared else []
+                }})
             offset = int(request.url.params["offset"])
             self.offsets.append(offset)
             records, has_more = self.pages[offset]
@@ -243,7 +249,7 @@ async def test_unchecked_row_is_ingested_once_and_exposed_through_task_api(setup
     assert await intake.sync_once() is None
     run = await scheduler.wait_for_run(result.run_id)
     assert run.status is AgentRunStatus.COMPLETED
-    assert feed.downloads == ["blue", "blue-copy", "red", "red-copy"]
+    assert feed.downloads == ["blue", "blue-copy", "red", "red-copy", "green", "yellow"]
     assert feed.auth_requests == 1
     session = intake.sessions.load(result.session_id)
     image = session.product_context.image_generation
@@ -263,7 +269,7 @@ async def test_unchecked_row_is_ingested_once_and_exposed_through_task_api(setup
     feed.pages[2] = ([("rec_ready", _row(product="飞书上稍后修改的名称"))], False)
     assert await intake.sync_once() is None
     assert feed.marks == ["rec_ready", "rec_ready"]
-    assert len(feed.downloads) == 4
+    assert len(feed.downloads) == 6
     assert len(intake.sessions.list_agent_runs(result.session_id)) == 1
 
     async with httpx.AsyncClient(
@@ -310,7 +316,7 @@ async def test_retry_after_attachment_failure_and_resume_committed_record(
     (session,) = intake.sessions.list_unstarted_source_sessions("feishu")
     assert session.active_task_id
     assert change["复选框"] is True
-    assert len(intake.assets.list(session.session_id)) == 3
+    assert len(intake.assets.list(session.session_id)) == 5
     assert sum(asset.slot == "main" for asset in intake.assets.list(session.session_id)) == 1
     change["复选框"] = False
     result = await intake.sync_once()
@@ -400,7 +406,7 @@ async def test_blank_row_is_skipped_until_filled_in(setup_intake, caplog):
 
 @pytest.mark.parametrize(
     "field",
-    ["名称", "产品图", "细节图", "sku", "sku图片", "类目", "参数规格"],
+    ["名称", "产品图", "细节图", "sku", "sku图片", "类目", "参数规格", "重量实测图", "长宽高实测图"],
 )
 @pytest.mark.parametrize("empty", [None, "", "   ", []])
 async def test_missing_input_waits_without_claiming_until_completed(setup_intake, field, empty):
@@ -433,7 +439,7 @@ async def test_style_name_column_and_ignored_video_columns(setup_intake, legacy_
     row["名称（聚水潭款式编码）"] = row.pop("名称")
     if legacy_videos:
         row["主图视频"] = [{"file_token": "main-video", "name": "main.mp4"}]
-        row["详情视频"] = None
+        row["详情视频"] = [{"file_token": "intro-video", "name": "detail.mp4"}]
     feed.pages[0] = ([("rec_style", row)], False)
 
     result = await intake.sync_once()
@@ -441,7 +447,7 @@ async def test_style_name_column_and_ignored_video_columns(setup_intake, legacy_
     await scheduler.wait_for_run(result.run_id)
     assert feed.marks == ["rec_style"]
     assert intake.sessions.load(result.session_id).product_context.product_name == "豹纹渔夫帽"
-    assert feed.downloads == ["blue", "blue-copy", "red", "red-copy"]
+    assert feed.downloads == ["blue", "blue-copy", "red", "red-copy", "green", "yellow"]
     assert all(not asset.slot.endswith("_video") for asset in intake.assets.list(result.session_id))
 
 
@@ -549,8 +555,7 @@ async def test_shop_detail_reads_one_cell_and_reuses_album_per_account(setup_int
 
     assert await resolve() == ()
     cells.append([_attachment("blue")])
-    with pytest.raises(FeishuAPIError, match="两张"):
-        await resolve()
+    assert await resolve() == ("img/0.png",)
     cells[0].append(_attachment("red"))
     assert await resolve() == ("img/0.png", "img/1.png")
     cells[0].reverse()
@@ -560,6 +565,8 @@ async def test_shop_detail_reads_one_cell_and_reuses_album_per_account(setup_int
     assert await resolve() == ("img/1.png", "img/2.png")
     assert await resolve("wumai") == ("img/3.png", "img/4.png")
     assert await resolve(member="B") == ("img/5.png", "img/6.png")
+    cells[0].append(_attachment("blue"))
+    assert await resolve() == ("img/1.png", "img/2.png", "img/0.png")
     cells.append(cells[0])
     with pytest.raises(FeishuAPIError, match="一行"):
         await resolve()
@@ -659,10 +666,10 @@ async def test_measurement_from_feishu_to_review(setup_intake, tmp_path, codes, 
 
 
 @pytest.mark.parametrize("weight,dimensions", [
-    (["green"], []), ([], ["yellow"]), (["green", "red"], ["yellow"]),
+    (["green"], []), ([], ["yellow"]), ([], []),
 ])
 async def test_incomplete_measurement_pair_waits_for_correction(setup_intake, weight, dimensions):
-    """半对或多图的商品先留在表里，补齐后再领取。"""
+    """缺少实测图的商品先留在表里，补齐后再领取。"""
     intake, feed, scheduler, _, _ = setup_intake
     row = {**_row(), "重量实测图": [_attachment(i) for i in weight],
            "长宽高实测图": [_attachment(i) for i in dimensions]}
@@ -673,3 +680,90 @@ async def test_incomplete_measurement_pair_waits_for_correction(setup_intake, we
     result = await intake.sync_once()
     assert result and feed.marks == ["rec_partial"]
     await scheduler.wait_for_run(result.run_id)
+
+
+async def test_required_shop_detail_and_extra_product_field(setup_intake):
+    """巨妙内置图片不代替飞书配置，新增商品列也不能留空。"""
+    intake, feed, scheduler, _, _ = setup_intake
+    row = {**_row(), "店铺通用详情图": None, "额外资料": "已填"}
+    feed.pages[0] = ([("rec_ready", row)], False)
+    feed.shared = []
+    assert await intake.sync_once() is None
+    assert not feed.downloads and not feed.marks
+    feed.shared = [_attachment("pink")]
+    row["额外资料"] = "   "
+    assert await intake.sync_once() is None
+    assert not feed.downloads and not feed.marks
+    row["额外资料"] = "补齐"
+    result = await intake.sync_once()
+    await scheduler.wait_for_run(result.run_id)
+    assert feed.marks == ["rec_ready"]
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+async def test_multiple_measurements_match_codes_and_keep_all_choices(setup_intake, tmp_path, ambiguous):
+    """错序两列按编码配对，冲突保留全部，人工选择经过持久化进入对应 SKU 的发布参数。"""
+    from auto_listing.domain.errors import PublishPreconditionError
+    from auto_listing.services.asset_service import build_upload_plan
+    from auto_listing.services.listing_review_service import ListingReviewService
+    from auto_listing.services.payload_service import _build_logistics_weight_values
+    from auto_listing.storage.draft_store import DraftStore
+
+    intake, feed, scheduler, _, app = setup_intake
+    weights = [
+        {"file_token": "purple", "name": "A_重量实测图.png"},
+        {"file_token": "green", "name": "B_重量.png"},
+    ]
+    sizes = [
+        {"file_token": "yellow", "name": "B_尺寸.png"},
+        {"file_token": "pink", "name": "A_长宽高实测图.png"},
+    ]
+    if ambiguous:
+        weights.extend([{"file_token": "orange", "name": "B.png"}, _attachment("black")])
+    row = {**_row(), "重量实测图": weights, "长宽高实测图": sizes}
+    feed.pages[0] = ([("rec_pair", row)], False)
+    result = await intake.sync_once()
+    await scheduler.wait_for_run(result.run_id)
+    assert feed.marks == ["rec_pair"]
+    task = result.task_id
+    output = tmp_path / "output"
+    service = ListingReviewService(
+        app.state.task_repository, DraftStore(output), ArtifactStore(output), input_dir=tmp_path / "inputs"
+    )
+    skus = [
+        {"sku_code": c, "combination_key": "key-" + c, "sale_values": {},
+         "weight_g": 58, "length_cm": 15, "width_cm": 6, "height_cm": 6}
+        for c in ["B", "A"]
+    ]
+    state = {"task_id": task, "draft": {"skus": skus, "trade": {"officialLogistics": {"measuredImageVerify": True}}}}
+    service.capture(state, force=True)
+    review = service.get(task)
+    photos = review.measurement_choices
+    assert [item["name"] for item in photos["weight"]] == [item["name"] for item in weights]
+    assert [item["name"] for item in photos["dimensions"]] == [item["name"] for item in sizes]
+    if ambiguous:
+        assert review.product.measurement is None
+        assert [i.sku_key for i in review.measurement_suggestions] == ["key-A"]
+        with pytest.raises(PublishPreconditionError, match="实测图"):
+            service.confirm(task, review.revision)
+        pick = {"sku_key": "key-B", "weight": photos["weight"][2]["file"],
+                "dimensions": photos["dimensions"][0]["file"]}
+        with pytest.raises(ValueError, match="同一规格"):
+            service.save(task, review.revision, {"measurement": [pick, pick]})
+        pairs = [review.measurement_suggestions[0].model_dump(), pick]
+        service.save(task, review.revision, {"measurement": pairs})
+        service.capture(state, force=True)
+        review = service.get(task)
+        assert review.measurement_choices == photos
+        assert not review.measurement_suggestions
+    assert len(review.product.measurement_pairs) == 2
+    with httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail("不得联网"))) as http:
+        plan = build_upload_plan(task, review.product.images, http,
+                                 measurement=review.product.measurement, local_root=output / task)
+    assert len(plan.entries) == 4
+    urls = {e.source_url: "https://cbu01.alicdn.com/" + Path(e.source_url).name for e in plan.entries}
+    form = _build_logistics_weight_values(review.product, {}, {}, urls)
+    rows = form["officialLogistics"]["skuInfo"]
+    for index, (w, d) in enumerate([(2 if ambiguous else 1, 0), (0, 1)]):
+        assert rows[index]["weightMeasureImageUrl"].endswith(photos["weight"][w]["file"])
+        assert rows[index]["dimensionMeasureImageUrl"].endswith(photos["dimensions"][d]["file"])

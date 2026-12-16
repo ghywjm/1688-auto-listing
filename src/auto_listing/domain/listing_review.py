@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field, JsonValue
 
-from auto_listing.domain.draft import DraftCategory, DraftValidationIssue, MeasurementFiles, ProductDraft
+from auto_listing.domain.draft import DraftCategory, DraftValidationIssue, MeasurementFiles, MeasurementPhotos, ProductDraft
 
 
 class WorkingProduct(ProductDraft):
@@ -30,6 +30,8 @@ class ListingReview(BaseModel):
     assembled_revision: int | None = None
     product: WorkingProduct
     pending_measurement: MeasurementFiles | None = None
+    measurement_choices: dict[str, list[dict[str, str]]] = Field(default_factory=dict)
+    measurement_suggestions: list[MeasurementPhotos] = Field(default_factory=list)
     manual_fields: list[str] = Field(default_factory=list)
     sources: dict[str, str] = Field(default_factory=dict)
     candidates: dict[str, JsonValue] = Field(default_factory=dict)

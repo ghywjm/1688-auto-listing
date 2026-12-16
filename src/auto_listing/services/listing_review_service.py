@@ -155,7 +155,8 @@ class ListingReviewService:
         path = Path(self.input_dir) / review.task_id / "input_snapshot.v2.json"
         if not path.is_file():
             return
-        entries = {e["slot"]: e for e in json.loads(path.read_text(encoding="utf-8"))["files"]}
+        files = json.loads(path.read_text(encoding="utf-8"))["files"]
+        entries = {e["slot"]: e for e in files if e["slot"] in {"main_video", "intro_video"}}
         if "videos" not in review.manual_fields:
             videos = {k: entries[k]["relative_path"] for k in ("main_video", "intro_video") if k in entries}
             if videos:
@@ -164,31 +165,48 @@ class ListingReviewService:
                     intro_video_local_path=videos.get("intro_video"),
                 )
                 review.sources["videos"] = "automatic"
-        if "measurement" in review.manual_fields or not all(k in entries for k in MEASUREMENT_SLOTS):
+        if "measurement" in review.manual_fields:
             return
-
-        photos = [entries[k] for k in MEASUREMENT_SLOTS]
-        weight, dimensions = [e["sha256"] + Path(e["relative_path"]).suffix for e in photos]
-        files = MeasurementFiles(weight=weight, dimensions=dimensions)
+        groups = [[e for e in files if e["slot"] == slot] for slot in MEASUREMENT_SLOTS]
+        if not all(groups):
+            return
         skus = review.product.skus
-        if len(skus) == 1:
-            matches = skus
-        else:
-            # 只匹配完整编码，避免 NNL-001 误中 NNL-0010。
-            codes = {
-                re.sub(r"[_ -](重量实测图|长宽高实测图|重量|尺寸|长宽高)$", "", Path(e["original_name"]).stem).casefold()
-                for e in photos
-            }
-            matches = [sku for sku in skus if sku.sku_code and codes == {sku.sku_code.casefold()}]
+        choices = {}
+        matches = {}
+        single_pair = all(len(group) == 1 for group in groups)
+        for kind, group in zip(("weight", "dimensions"), groups, strict=True):
+            choices[kind] = []
+            for entry in group:
+                name = entry["original_name"]
+                photo = entry["sha256"] + Path(entry["relative_path"]).suffix
+                choices[kind].append({"file": photo, "name": name})
+                stem = Path(name).stem.casefold()
+                code = re.sub(r"[_ -](重量实测图|长宽高实测图|重量|尺寸|长宽高)$", "", stem)
+                matched = skus if len(skus) == 1 else [
+                    sku for sku in skus if sku.sku_code and sku.sku_code.casefold() in (stem, code)
+                ]
+                if len(matched) == 1:
+                    key = matched[0].combination_key
+                    matches.setdefault(key, {"weight": [], "dimensions": []})[kind].append(photo)
+        pairs = [
+            MeasurementPhotos(sku_key=key, weight=items["weight"][0], dimensions=items["dimensions"][0])
+            for key, items in matches.items()
+            if len(items["weight"]) == len(items["dimensions"]) == 1
+        ]
+        # 有多余或无法归属的照片时，保留匹配建议，但须人工确认最终组合。
+        complete = all(len(pairs) == len(group) for group in groups)
         review.sources["measurement"] = "input"
-        if len(matches) == 1:
-            review.product.measurement = MeasurementPhotos(
-                sku_key=matches[0].combination_key, **files.model_dump()
-            )
-            review.pending_measurement = None
+        review.pending_measurement = None
+        review.measurement_choices = {} if single_pair else choices
+        review.measurement_suggestions = [] if complete else pairs
+        if complete:
+            review.product.measurement = pairs[0] if single_pair else pairs
         else:
             review.product.measurement = None
-            review.pending_measurement = files
+            if single_pair:
+                review.pending_measurement = MeasurementFiles(
+                    weight=choices["weight"][0]["file"], dimensions=choices["dimensions"][0]["file"]
+                )
 
     def capture(self, state, *, force=False):
         """自动结果只填未被人工编辑的区块，原始候选始终保留。"""
@@ -651,9 +669,11 @@ class ListingReviewService:
             review.product = WorkingProduct.model_validate({**data, **changed})
             if "measurement" in changed and review.product.measurement:
                 review.pending_measurement = None
-                for path in review.product.measurement.paths:
-                    if not self.artifacts._resolve_path(task_id, path).is_file():
-                        raise ValueError("实测图片不在本任务中，请重新上传")
+                review.measurement_suggestions = []
+                for pair in review.product.measurement_pairs:
+                    for path in pair.paths:
+                        if not self.artifacts._resolve_path(task_id, path).is_file():
+                            raise ValueError("实测图片不在本任务中，请重新上传")
             if not changed:
                 return review
             for key in changed:
@@ -799,6 +819,8 @@ class ListingReviewService:
                 raise PublishPreconditionError("能力重试尚未结束，暂不能确认继续")
             if not review.collection_complete:
                 raise PublishPreconditionError("自动处理尚未结束")
+            if (review.measurement_choices or review.pending_measurement) and not review.product.measurement:
+                raise PublishPreconditionError("请先选择实测规格并保存实测图")
             if authorize_publish and review.publish_policy == "DRAFT_ONLY":
                 review.publish_policy = "CONFIRM_BEFORE_PUBLISH"
             review.confirmed_revision = revision
@@ -1014,7 +1036,8 @@ class ListingReviewService:
             issue("selected_title", "标题未达到内部自动生成的 60 字单位建议", "warning")
         logistics = draft.trade.get("officialLogistics") or {}
         if draft.measurement:
-            if draft.measurement.sku_key not in {sku.combination_key for sku in draft.skus}:
+            sku_keys = {sku.combination_key for sku in draft.skus}
+            if any(pair.sku_key not in sku_keys for pair in draft.measurement_pairs):
                 issue("measurement", "实测图对应规格已变更，请重新选择规格并上传两张实测图")
         elif logistics.get("measuredImageVerify"):
             issue("measurement", "实测图验真需要同一规格的重量实测图和长宽高实测图")

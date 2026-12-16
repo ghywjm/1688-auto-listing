@@ -36,12 +36,13 @@ def build_upload_plan(
     http_client: httpx.Client,
     *,
     local_images: DraftImages | None = None,
-    measurement: MeasurementPhotos | None = None,
+    measurement: MeasurementPhotos | list[MeasurementPhotos] | None = None,
     local_root: Path | None = None,
 ) -> UploadPlan:
     """优先读取已本地化图片，缺失时才下载远程 URL 并生成上传计划。"""
     entries: list[UploadPlanEntry] = []
-    evidence = list(measurement.paths) if measurement else []
+    pairs = [measurement] if isinstance(measurement, MeasurementPhotos) else measurement or []
+    evidence = list(dict.fromkeys(path for pair in pairs for path in pair.paths))
     for role, urls, local_paths in (
         (ImageRole.MAIN, images.main_images, local_images.main_images if local_images else []),
         (

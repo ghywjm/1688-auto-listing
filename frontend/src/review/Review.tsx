@@ -59,26 +59,36 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
   const title = draft ?? savedTitle
   const dirty = draft !== undefined && draft.trim() !== savedTitle
   const skus = review?.product.skus ?? []
-  const [photos, setPhotos] = useState<Measurement>()
+  const [photos, setPhotos] = useState<Measurement[]>()
+  const [groupIndex, setGroupIndex] = useState(0)
   const saved = review?.product.measurement
+  const choices = review?.measurement_choices
+  const multiple = !!choices?.weight?.length || Array.isArray(saved)
   const unbound = !saved && review?.pending_measurement
-  const evidence = photos ?? saved ?? (unbound
-    ? { sku_key: '', ...unbound }
-    : { sku_key: skus[0]?.combination_key ?? '', weight: '', dimensions: '' })
+  const suggestions = review?.measurement_suggestions ?? []
+  const rows = photos ?? (saved ? (Array.isArray(saved) ? saved : [saved])
+    : suggestions.length ? suggestions : [unbound ? { sku_key: '', ...unbound } : {
+      sku_key: multiple && skus.length !== 1 ? '' : skus[0]?.combination_key ?? '',
+      weight: '', dimensions: '',
+    }])
+  const active = Math.min(groupIndex, rows.length - 1)
+  const evidence = rows[active]
   const sku = skus.find(item => item.combination_key === evidence.sku_key)
+  const complete = rows.every(row => row.weight && row.dimensions && skus.some(item => item.combination_key === row.sku_key))
+  const updatePair = (next: Measurement) => setPhotos(rows.map((row, index) => index === active ? next : row))
   const logistics = review?.product.trade?.officialLogistics as { measuredImageVerify?: boolean } | undefined
-  const needsPhotos = !!logistics?.measuredImageVerify || !!saved || !!unbound || review?.issues.some(issue => issue.field === 'measurement')
+  const needsPhotos = !!logistics?.measuredImageVerify || !!saved || multiple || !!unbound || review?.issues.some(issue => issue.field === 'measurement')
   const upload = useMutation({
     mutationFn: async ({ file }: { file: File; field: 'weight' | 'dimensions' }) => {
       const body = new FormData()
       body.append('file', file)
       return api<{ preview_url: string }>(path + '/media', { method: 'POST', body })
     },
-    onSuccess: (data, { field }) => setPhotos({ ...evidence, [field]: data.preview_url.split('/').pop()! }),
+    onSuccess: (data, { field }) => updatePair({ ...evidence, [field]: data.preview_url.split('/').pop()! }),
   })
   const savePhotos = useMutation({
     mutationFn: () => api<Review>(path, json('PATCH', {
-      expected_revision: review!.revision, changes: { measurement: evidence },
+      expected_revision: review!.revision, changes: { measurement: rows.length === 1 ? evidence : rows },
     })),
     onSuccess: updated => {
       client.setQueryData(reviewKey, updated)
@@ -148,7 +158,7 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
           : review ? <span data-confirm-policy="">{manual ? policyText(review.publish_policy) : '确认并校验通过后将自动发布到 1688'}</span>
             : '正在读取商品资料与发布设置…'}</p>
       </div>
-      <Button className="btn" data-confirm="" isDisabled={disabled || !!photos || (needsPhotos && (!saved || !sku)) || attributesDirty || !!(unit?.required && !unit.value.trim())}
+      <Button className="btn" data-confirm="" isDisabled={disabled || !!photos || (needsPhotos && (!saved || !complete)) || attributesDirty || !!(unit?.required && !unit.value.trim())}
         onPress={() => change.mutate({ kind: 'confirm', title }, {
           // 仅当前审阅页仍在显示时处理跳转和弹窗，切店后不打断新页面。
           onSuccess: () => void navigate(href('assembly')),
@@ -232,29 +242,53 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
           <div className="flex items-center gap-2">
             {photos && <Button className="btn ghost" isDisabled={disabled} onPress={() => {
               setPhotos(undefined)
+              setGroupIndex(0)
               upload.reset()
               savePhotos.reset()
             }}>取消修改</Button>}
-            <Button className="btn" isDisabled={disabled || !photos || !sku || !evidence.weight || !evidence.dimensions}
+            <Button className="btn" isDisabled={disabled || !complete || (!photos && (saved != null || !suggestions.length))}
               onPress={() => savePhotos.mutate()}>保存实测图</Button>
           </div>
         </div>
-        <p className="hint">选择一个规格，上传商品连同销售包装的称重照片和尺量照片。长宽高任选一边实测即可。</p>
+        <p className="hint">每个规格选一张称重照和一张尺量照，均需包含销售包装。长宽高任选一边实测即可。</p>
+        {multiple && <>
+          {!saved && <p className="hint my-2" role="status">有照片未能唯一匹配。请核对每组规格和照片，只提交保存的组合。</p>}
+          <div className="my-3 flex flex-wrap gap-2" role="group" aria-label="实测图分组">
+            {rows.map((row, index) => {
+              const code = skus.find(item => item.combination_key === row.sku_key)?.sku_code
+              return <button key={index} type="button" className="chip" aria-pressed={active === index}
+                disabled={disabled} onClick={() => setGroupIndex(index)}>
+                第 {index + 1} 组 · {code || row.sku_key || '待选规格'}{(!row.weight || !row.dimensions) && ' · 待选图'}
+              </button>
+            })}
+            {rows.length < skus.length && <Button className="chip" isDisabled={disabled || !complete}
+              onPress={() => {
+                setGroupIndex(rows.length)
+                setPhotos([...rows, { sku_key: '', weight: '', dimensions: '' }])
+              }}>添加实测规格</Button>}
+          </div>
+        </>}
         <div className="flex flex-wrap items-center gap-3">
           <label>实测规格 <select className="shop-select" value={sku ? evidence.sku_key : ''} disabled={disabled}
-            onChange={event => setPhotos(unbound && evidence.weight === unbound.weight && evidence.dimensions === unbound.dimensions
+            onChange={event => updatePair(unbound && evidence.weight === unbound.weight && evidence.dimensions === unbound.dimensions
               ? { ...unbound, sku_key: event.target.value }
               : { sku_key: event.target.value, weight: '', dimensions: '' })}>
             {!sku && <option value="" disabled>请选择规格</option>}
-            {skus.map(item => <option key={item.combination_key} value={item.combination_key}>
+            {skus.map(item => <option key={item.combination_key} value={item.combination_key}
+              disabled={rows.some((row, i) => i !== active && row.sku_key === item.combination_key)}>
               {item.sku_code || item.combination_key}</option>)}
           </select></label>
+          {rows.length > 1 && <Button className="chip" isDisabled={disabled} onPress={() => {
+            setPhotos(rows.filter((_, i) => active !== i))
+            setGroupIndex(0)
+          }}>移除本组</Button>}
           {sku?.weight_g && <span className="sub">{sku.weight_g} g · {sku.length_cm} × {sku.width_cm} × {sku.height_cm} cm</span>}
         </div>
         <div className="mt-3 grid grid-cols-2 gap-3 max-[761px]:grid-cols-1">
           {(['weight', 'dimensions'] as const).map(field => {
             const label = field === 'weight' ? '重量实测图' : '长宽高实测图'
-            return <label key={field} className="flex min-w-0 items-center gap-3 rounded-xl bg-soft p-3">
+            return <div key={field} className="min-w-0 rounded-xl bg-soft p-3">
+              <label className="flex min-w-0 items-center gap-3">
               {evidence[field] && <img className="size-20 rounded-lg object-contain" alt={label}
                 src={scopedApiUrl(path + '/media/' + evidence[field])} />}
               <span className="min-w-0 text-[14px]"><strong>{label}</strong>
@@ -264,10 +298,23 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
                     event.target.value = ''
                     if (file) upload.mutate({ file, field })
                   }} /></span>
-            </label>
+              </label>
+              {!!choices?.[field]?.length && <div role="group" aria-label={label + '候选'}
+                className="mt-3 flex gap-2 overflow-x-auto pb-1">
+                {choices[field]!.map(({ file, name }, index) =>
+                  <button type="button" key={index} title={name} aria-label={name}
+                    className="w-24 shrink-0 rounded-lg border-2 border-transparent bg-white p-1 text-left aria-pressed:border-black disabled:opacity-50"
+                    disabled={disabled || !sku} aria-pressed={file === evidence[field]}
+                    onClick={() => updatePair({ ...evidence, [field]: file })}>
+                    <img className="h-16 w-full rounded object-contain" alt="" src={scopedApiUrl(path + '/media/' + file)} />
+                    <span className="block truncate text-xs">{name}</span>
+                  </button>)}
+              </div>}
+            </div>
           })}
         </div>
         <p className="hint" role="status">{upload.isPending ? '正在上传…' : photos ? '修改后请保存实测图' :
+          multiple ? (saved && complete ? `已保存 ${rows.length} 组实测图，可切换规格查看。` : '请按规格核对并保存实测图') :
           unbound ? '已读取飞书两张实测图，未能匹配唯一规格。请核对照片，选择实测规格并保存。' :
           saved && sku ? (review.sources?.measurement === 'input' ? '已从飞书匹配两张实测图，请核对规格和照片。' : '两张实测图已保存，发布时提交验真') :
           '请补齐同一规格的两张实测图后再确认'}</p>

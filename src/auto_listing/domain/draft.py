@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
 
-from pydantic import BaseModel, Field, JsonValue, model_validator
+from pydantic import BaseModel, Field, JsonValue, field_validator, model_validator
 
 from auto_listing.domain.marketplace import SchemaOption
 from auto_listing.domain.customization import CustomizationDraft
@@ -179,7 +179,7 @@ class ProductDraft(BaseModel):
     sale_properties: dict[str, DraftSaleProperty] = Field(default_factory=dict)
     skus: list[DraftSku] = Field(default_factory=list)
     images: DraftImages = Field(default_factory=DraftImages)
-    measurement: MeasurementPhotos | None = None
+    measurement: MeasurementPhotos | list[MeasurementPhotos] | None = None
     videos: DraftVideos = Field(default_factory=DraftVideos)
     intelligent_detail: IntelligentDetailPage | None = None
     logistics: dict[str, JsonValue] = Field(default_factory=dict)
@@ -190,6 +190,21 @@ class ProductDraft(BaseModel):
     confirmed: bool = False
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("measurement")
+    @classmethod
+    def unique_measurement_skus(cls, value):
+        """兼容原单组草稿，多组时每个 SKU 只提交一对照片。"""
+        if isinstance(value, list) and len({pair.sku_key for pair in value}) != len(value):
+            raise ValueError("同一规格只能提交一组实测图")
+        return value or None
+
+    @property
+    def measurement_pairs(self) -> list[MeasurementPhotos]:
+        """将历史单组和多规格照片统一为有序列表。"""
+        if isinstance(self.measurement, MeasurementPhotos):
+            return [self.measurement]
+        return self.measurement or []
 
 
 class DraftValidationIssue(BaseModel):

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from auto_listing.application.feishu import FeishuAPIError, FeishuRecord
+from auto_listing.application.feishu import FeishuAPIError, FeishuAttachment, FeishuRecord
 from auto_listing.domain.agent_run import AgentRunStatus
 from auto_listing.domain.agent_session import (
     AgentEvent,
@@ -58,6 +58,8 @@ def _row() -> dict[str, object]:
         "sku图片": [_attachment("red"), _attachment("main")],
         "类目": "解压玩具",
         "参数规格": "重量50g",
+        "重量实测图": [_attachment("weight")],
+        "长宽高实测图": [_attachment("dimensions")],
         "主图视频": [_attachment("main-video", "mp4")],
         "详情视频": [_attachment("intro-video", "mp4")],
         "复选框": False,
@@ -75,6 +77,11 @@ class MemorySource:
         self.marks: list[str] = []
         self.downloads: list[str] = []
         self.close_count = 0
+        self.shared = [FeishuAttachment.model_validate(_attachment("shared"))]
+
+    async def detail_images(self) -> list[FeishuAttachment]:
+        """返回该测试店铺独立配置的通用图片。"""
+        return self.shared
 
     async def unreceived_records(self, received_field: str) -> AsyncIterator[FeishuRecord]:
         """按店铺配置的勾选字段读取未接收记录。"""
@@ -416,3 +423,18 @@ async def test_active_task_quota_is_shared_across_shops(immediately_visible):
     assert len(images) == 2
     assert sum(source.records["record-1"]["复选框"] is True for source in sources.values()) == 2
     assert len(sessions.values) == 2
+
+
+@pytest.mark.asyncio
+async def test_shop_without_shared_images_does_not_block_other_shops():
+    """每家店单独检查通用图，未配置的店补图后才领取。"""
+    shops = [_shop("jumiao"), _shop("second-shop")]
+    sources = {s.shop_id: MemorySource(s, {"record-1": _row()}) for s in shops}
+    sources["jumiao"].shared = []
+    service, _, _ = _service(shops, sources)
+    assert len(await service.sync_once()) == 1
+    assert sources["second-shop"].marks == ["record-1"]
+    assert sources["jumiao"].marks == sources["jumiao"].downloads == []
+    sources["jumiao"].shared = [FeishuAttachment.model_validate(_attachment("shared"))]
+    assert len(await service.sync_once()) == 1
+    assert sources["jumiao"].marks == ["record-1"]

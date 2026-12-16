@@ -389,9 +389,9 @@ def _build_logistics_weight_values(
         }
         for sku, specs in zip(draft.skus, sku_specs, strict=True)
     ]
-    if draft.measurement:
-        index = [sku.combination_key for sku in draft.skus].index(draft.measurement.sku_key)
-        weight, dimensions = draft.measurement.paths
+    for pair in draft.measurement_pairs:
+        index = [sku.combination_key for sku in draft.skus].index(pair.sku_key)
+        weight, dimensions = pair.paths
         official["measuredImageVerify"] = True
         official["skuInfo"][index].update(
             weightMeasureImageUrl=_absolute_detail_image_url(url_mapping[weight]),

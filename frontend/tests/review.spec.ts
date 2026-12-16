@@ -463,3 +463,59 @@ test('飞书实测图自动绑定后显示匹配结果并允许直接确认', as
   await expect(page.locator('[data-confirm]')).toBeEnabled()
   expect(writes).toEqual([])
 })
+
+test('多规格实测照片手选后保留其他组，可逐组切换、取消和刷新', async ({ page }) => {
+  const choices = {
+    weight: ['A_重量', 'B_重量', 'B_第二张'].map((name, i) => ({ name, file: String(i + 1).repeat(64) + '.jpg' })),
+    dimensions: ['B_尺寸', 'A_尺寸'].map((name, i) => ({ name, file: String(i + 4).repeat(64) + '.jpg' })),
+  }
+  const first = { sku_key: 'A', weight: choices.weight[0].file, dimensions: choices.dimensions[1].file }
+  const second = { sku_key: 'B', weight: choices.weight[2].file, dimensions: choices.dimensions[0].file }
+  const writes = await openReview(page, {
+    pending_candidates: [], measurement_choices: choices, measurement_suggestions: [first],
+    product: { ...product, trade: { officialLogistics: { measuredImageVerify: true } },
+      skus: [{ combination_key: 'A', sku_code: 'A' }, { combination_key: 'B', sku_code: 'B' }] },
+  })
+  const panel = page.getByRole('region', { name: '实测图验真' })
+  const select = panel.getByLabel('实测规格')
+  const confirm = page.locator('[data-confirm]')
+  await expect(panel).toContainText('有照片未能唯一匹配')
+  await expect(confirm).toBeDisabled()
+  await expect(select).toHaveValue('A')
+  await panel.getByRole('button', { name: '添加实测规格' }).click()
+  await expect(select).toHaveValue('')
+  await expect(select.locator('option[value="A"]')).toBeDisabled()
+  await select.selectOption('B')
+  await panel.getByRole('button', { name: 'B_第二张' }).click()
+  const save = panel.getByRole('button', { name: '保存实测图' })
+  await expect(save).toBeDisabled()
+  await panel.getByRole('button', { name: 'B_尺寸' }).click()
+  await save.click()
+  await expect(confirm).toBeEnabled()
+  expect(writes.at(-1)?.body).toMatchObject({ changes: { measurement: [first, second] } })
+  await page.reload()
+  await expect(panel).toContainText('已保存 2 组实测图')
+  await panel.getByRole('button', { name: /第 2 组/ }).click()
+  await expect(panel.getByRole('button', { name: 'B_第二张' })).toHaveAttribute('aria-pressed', 'true')
+  await panel.getByRole('button', { name: '移除本组' }).click()
+  await expect(confirm).toBeDisabled()
+  await panel.getByRole('button', { name: '取消修改' }).click()
+  await expect(panel.getByRole('button', { name: /第 2 组/ })).toBeVisible()
+})
+
+test('同规格实测图多选一时两列独立展示，未保存前不能确认', async ({ page }) => {
+  const writes = await openReview(page, {
+    pending_candidates: [], measurement_choices: {
+      weight: [{ name: '重量1', file: '1.jpg' }, { name: '重量2', file: '2.jpg' }],
+      dimensions: [{ name: '尺寸照', file: '3.png' }],
+    },
+    product: { ...product, skus: [{ combination_key: 'A', sku_code: 'A' }] },
+  })
+  const panel = page.getByRole('region', { name: '实测图验真' })
+  await expect(page.locator('[data-confirm]')).toBeDisabled()
+  await panel.getByRole('button', { name: '重量2' }).click()
+  await panel.getByRole('button', { name: '尺寸照' }).click()
+  await panel.getByRole('button', { name: '保存实测图' }).click()
+  await expect(page.locator('[data-confirm]')).toBeEnabled()
+  expect(writes.at(-1)?.body).toMatchObject({ changes: { measurement: { sku_key: 'A', weight: '2.jpg', dimensions: '3.png' } } })
+})

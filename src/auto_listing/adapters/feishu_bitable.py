@@ -106,8 +106,8 @@ class FeishuBitableClient:
         if len(rows) > 1:
             raise FeishuAPIError(f"「{SHOP_DETAIL_FIELD}」全店只应填写一行")
         cell = rows[0][0]
-        if not isinstance(cell, list) or len(cell) != 2:
-            raise FeishuAPIError(f"「{SHOP_DETAIL_FIELD}」请在同一格按顺序放两张图片")
+        if not isinstance(cell, list) or not cell:
+            raise FeishuAPIError(f"「{SHOP_DETAIL_FIELD}」请在同一格按展示顺序上传至少一张图片")
         try:
             return [FeishuAttachment.model_validate(item) for item in cell]
         except ValidationError:

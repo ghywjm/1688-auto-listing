@@ -62,8 +62,8 @@ class _ListingRow(BaseModel):
     category: str = Field(alias="类目", min_length=1)
     specs: str = Field(alias="参数规格", min_length=1)
     main_color: str | None = Field(alias="主规格", default=None)
-    weights: list[FeishuAttachment] | None = Field(alias="重量实测图", default=None, max_length=1)
-    dimensions: list[FeishuAttachment] | None = Field(alias="长宽高实测图", default=None, max_length=1)
+    weights: list[FeishuAttachment] = Field(alias="重量实测图", min_length=1)
+    dimensions: list[FeishuAttachment] = Field(alias="长宽高实测图", min_length=1)
 
     @field_validator("colors", mode="before")
     @classmethod
@@ -150,8 +150,12 @@ class FeishuIntakeService:
                         continue
                     if task.state is TaskState.WORKFLOW_STOPPED:
                         continue
+                elif not await self.source.detail_images():
+                    logger.info("店铺 %s 尚未配置%s，暂缓领取", self.shop_id, SHOP_DETAIL_FIELD)
+                    return None
                 return await self._submit(session)
 
+        checked_details = False
         unchecked_records = 0
         async for record in self.source.unreceived_records(self.received_field):
             unchecked_records += 1
@@ -168,6 +172,12 @@ class FeishuIntakeService:
                 value for key, value in record.fields.items() if key != SHOP_DETAIL_FIELD
             ):
                 continue
+            if not checked_details:
+                if not await self.source.detail_images():
+                    logger.info("店铺 %s 尚未配置%s，暂缓领取", self.shop_id, SHOP_DETAIL_FIELD)
+                    can_receive = False
+                    continue
+                checked_details = True
             try:
                 session = await self._prepare(session_id, record)
             except ValidationError as exc:
@@ -223,14 +233,18 @@ class FeishuIntakeService:
 
     async def _prepare(self, session_id: str, record: FeishuRecord) -> AgentSession:
         """校验商品行，将验真照片与生图素材分开提交。"""
+        missing = [
+            key for key, value in record.fields.items()
+            if key not in (self.received_field, SHOP_DETAIL_FIELD)
+            and (value is None or value == [] or isinstance(value, str) and not value.strip())
+        ]
+        if missing:
+            raise ValueError("待补字段：" + "、".join(missing))
         row = _ListingRow.model_validate(record.fields)
         if len(row.colors) != len(row.sku_images):
             raise ValueError("SKU 颜色与 SKU 图片数量必须相同，按表内顺序对应")
         if row.main_color and row.main_color not in row.colors:
             raise ValueError("「主规格」必须填写已有的 SKU 颜色")
-
-        if bool(row.weights) != bool(row.dimensions):
-            raise ValueError("重量实测图和长宽高实测图请各上传一张，或同时留空")
 
         by_token: dict[str, SessionAsset] = {}
         by_digest: dict[str, SessionAsset] = {}
@@ -283,8 +297,8 @@ class FeishuIntakeService:
         )
         # 未提交记录修正后重试时，快照只纳入这次实际引用的素材。
         used_asset_ids = {asset.asset_id for asset in by_digest.values()}
-        if row.weights and row.dimensions:
-            for slot, photo in zip(MEASUREMENT_SLOTS, (row.weights[0], row.dimensions[0]), strict=True):
+        for slot, photos in zip(MEASUREMENT_SLOTS, (row.weights, row.dimensions), strict=True):
+            for photo in photos:
                 asset = self.assets.add(
                     session_id, slot=slot, filename=photo.name,
                     content=await self.source.download(photo.file_token),

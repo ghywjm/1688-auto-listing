@@ -144,7 +144,10 @@ class DynamicSchemaClient(FakeAlbumClient):
         raise AssertionError("本测试不应触发完整 reload")
 
 
-@pytest.mark.parametrize("shared", [(), ("img/ibank/shop1.jpg", "img/ibank/shop2.jpg")])
+@pytest.mark.parametrize("shared", [
+    (), ("img/ibank/shop.jpg",), ("img/ibank/shop1.jpg", "img/ibank/shop2.jpg"),
+    ("img/ibank/c.jpg", "img/ibank/a.jpg", "img/ibank/b.jpg"),
+])
 def test_prepare_uploads_images_writes_payload_and_reaches_ready_state(tmp_path: Path, shared) -> None:
     """验证内容确认后上传图片并生成参数，但不会调用商品发布接口。"""
     tasks = _draft_ready_repository(tmp_path)
