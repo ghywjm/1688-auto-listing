@@ -11,7 +11,7 @@ from pathlib import Path
 
 from auto_listing.domain.errors import WorkflowInputError
 from auto_listing.domain.session_asset import SessionAsset
-from auto_listing.domain.task_input import InputSlot
+from auto_listing.domain.task_input import INPUT_IMAGE_SLOTS, InputSlot
 from auto_listing.services.input_upload_service import (
     UploadedInputImage,
     UploadedInputVideo,
@@ -20,7 +20,6 @@ from auto_listing.services.input_upload_service import (
 )
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]+$")
-_IMAGE_SLOTS = frozenset({"sku", "detail_image", "main"})
 _VIDEO_SLOTS = frozenset({"main_video", "intro_video"})
 _IMAGE_SUFFIX = {
     "image/jpeg": ".jpg",
@@ -48,7 +47,7 @@ class SessionAssetStore:
         """校验并原子保存素材；同 Session、槽位和内容保持幂等。"""
         directory = self._session_directory(session_id)
         directory.mkdir(parents=True, exist_ok=True)
-        if slot in _IMAGE_SLOTS:
+        if slot in INPUT_IMAGE_SLOTS:
             validated, media_type = _validate_upload(
                 UploadedInputImage(slot=slot, filename=filename, content=content),
                 0,

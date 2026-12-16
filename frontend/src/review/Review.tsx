@@ -61,10 +61,13 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
   const skus = review?.product.skus ?? []
   const [photos, setPhotos] = useState<Measurement>()
   const saved = review?.product.measurement
-  const evidence = photos ?? saved ?? { sku_key: skus[0]?.combination_key ?? '', weight: '', dimensions: '' }
+  const unbound = !saved && review?.pending_measurement
+  const evidence = photos ?? saved ?? (unbound
+    ? { sku_key: '', ...unbound }
+    : { sku_key: skus[0]?.combination_key ?? '', weight: '', dimensions: '' })
   const sku = skus.find(item => item.combination_key === evidence.sku_key)
   const logistics = review?.product.trade?.officialLogistics as { measuredImageVerify?: boolean } | undefined
-  const needsPhotos = !!logistics?.measuredImageVerify || !!saved || review?.issues.some(issue => issue.field === 'measurement')
+  const needsPhotos = !!logistics?.measuredImageVerify || !!saved || !!unbound || review?.issues.some(issue => issue.field === 'measurement')
   const upload = useMutation({
     mutationFn: async ({ file }: { file: File; field: 'weight' | 'dimensions' }) => {
       const body = new FormData()
@@ -239,7 +242,9 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
         <p className="hint">选择一个规格，上传商品连同销售包装的称重照片和尺量照片。长宽高任选一边实测即可。</p>
         <div className="flex flex-wrap items-center gap-3">
           <label>实测规格 <select className="shop-select" value={sku ? evidence.sku_key : ''} disabled={disabled}
-            onChange={event => setPhotos({ sku_key: event.target.value, weight: '', dimensions: '' })}>
+            onChange={event => setPhotos(unbound && evidence.weight === unbound.weight && evidence.dimensions === unbound.dimensions
+              ? { ...unbound, sku_key: event.target.value }
+              : { sku_key: event.target.value, weight: '', dimensions: '' })}>
             {!sku && <option value="" disabled>请选择规格</option>}
             {skus.map(item => <option key={item.combination_key} value={item.combination_key}>
               {item.sku_code || item.combination_key}</option>)}
@@ -263,7 +268,9 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
           })}
         </div>
         <p className="hint" role="status">{upload.isPending ? '正在上传…' : photos ? '修改后请保存实测图' :
-          saved && sku ? '两张实测图已保存，发布时提交验真' : '请补齐同一规格的两张实测图后再确认'}</p>
+          unbound ? '已读取飞书两张实测图，未能匹配唯一规格。请核对照片，选择实测规格并保存。' :
+          saved && sku ? (review.sources?.measurement === 'input' ? '已从飞书匹配两张实测图，请核对规格和照片。' : '两张实测图已保存，发布时提交验真') :
+          '请补齐同一规格的两张实测图后再确认'}</p>
         {(upload.error || savePhotos.error) && <p role="alert" className="text-fail">{upload.error?.message ?? savePhotos.error?.message}</p>}
       </Card>}
     <Card className="panel mt-[18px] p-[22px]" data-product-images="">

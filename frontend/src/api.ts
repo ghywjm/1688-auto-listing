@@ -70,6 +70,7 @@ export type Capability = {
 export type Measurement = { sku_key: string; weight: string; dimensions: string }
 
 export type Review = {
+  pending_measurement?: Omit<Measurement, 'sku_key'> | null
   task_id: string
   revision: number
   publish_policy: Policy

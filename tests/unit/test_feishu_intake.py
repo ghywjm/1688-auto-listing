@@ -565,3 +565,111 @@ async def test_shop_detail_reads_one_cell_and_reuses_album_per_account(setup_int
         await resolve()
     assert album.upload_photo.call_count == 7
     assert not feed.marks
+
+
+@pytest.mark.parametrize(
+    ("codes", "filenames", "expected"),
+    [
+        (["NNL-001"], ("称重.png", "尺量.png"), "NNL-001"),
+        (["NNL-0010", "NNL-001"], ("NNL-001_重量.png", "NNL-001_尺寸.png"), "NNL-001"),
+        (["NNL-001", "NNL-002"], ("NNL-002.png", "NNL-002.png"), "NNL-002"),
+        (["NNL-001", "NNL-002"], ("NNL-001.png", "NNL-002.png"), None),
+        (["NNL-001", "NNL-002"], ("称重.png", "尺量.png"), None),
+    ],
+)
+async def test_measurement_from_feishu_to_review(setup_intake, tmp_path, codes, filenames, expected):
+    """飞书照片进入专用快照和审核素材，匹配唯一编码且不覆盖人工选择。"""
+    from auto_listing.services.listing_review_service import ListingReviewService
+    from auto_listing.storage.draft_store import DraftStore
+
+    intake, feed, scheduler, _, app = setup_intake
+    row = {
+        **_row(),
+        "重量实测图": [{"file_token": "green", "name": filenames[0]}],
+        "长宽高实测图": [{"file_token": "yellow", "name": filenames[1]}],
+        "店铺通用详情图": [_attachment("pink"), _attachment("gray")],
+    }
+    feed.pages = {0: ([("rec_measure", row)], False)}
+    result = await intake.sync_once()
+    assert result and result.task_id and result.run_id
+    await scheduler.wait_for_run(result.run_id)
+    task = result.task_id
+    assert feed.marks == ["rec_measure"]
+    assert feed.downloads == ["blue", "blue-copy", "red", "red-copy", "green", "yellow"]
+    snapshot = json.loads((tmp_path / "inputs" / task / "input_snapshot.v2.json").read_text())
+    entries = {e["slot"]: e for e in snapshot["files"]}
+    assert {"measure_weight", "measure_dimensions"} <= entries.keys()
+    session = intake.sessions.load(result.session_id)
+    inputs = session.product_context.image_generation.model_dump_json()
+    assert "measure_" not in inputs
+    output = tmp_path / "output"
+    service = ListingReviewService(
+        app.state.task_repository, DraftStore(output), ArtifactStore(output), input_dir=tmp_path / "inputs"
+    )
+    skus = [
+        {"sku_code": c, "combination_key": "key-" + c, "sale_values": {},
+         "weight_g": 58, "length_cm": 15, "width_cm": 6, "height_cm": 6}
+        for c in codes
+    ]
+    state = {"task_id": task, "draft": {"skus": skus, "trade": {"officialLogistics": {"measuredImageVerify": True}}}}
+    service.capture(state, force=True)
+    review = service.get(task)
+    if expected:
+        assert review.product.measurement.sku_key == "key-" + expected
+        assert review.pending_measurement is None
+        assert not any(i.field == "measurement" for i in review.issues)
+        from auto_listing.services.asset_service import build_upload_plan
+        from auto_listing.services.payload_service import _build_logistics_weight_values
+
+        with httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail("不得联网"))) as http:
+            plan = build_upload_plan(
+                task, review.product.images, http, measurement=review.product.measurement,
+                local_root=output / task,
+            )
+        urls = {e.source_url: f"https://cbu01.alicdn.com/local-{i}.jpg" for i, e in enumerate(plan.entries)}
+        assert list(urls) == list(review.product.measurement.paths)
+        result_form = _build_logistics_weight_values(review.product, {}, {}, urls)["officialLogistics"]
+        assert result_form["measuredImageVerify"] is True
+        for code, logistics in zip(codes, result_form["skuInfo"], strict=True):
+            if code == expected:
+                assert logistics["weightMeasureImageUrl"].endswith("local-0.jpg")
+                assert logistics["dimensionMeasureImageUrl"].endswith("local-1.jpg")
+            else:
+                assert "weightMeasureImageUrl" not in logistics
+                assert "dimensionMeasureImageUrl" not in logistics
+    else:
+        assert review.product.measurement is None
+        assert review.pending_measurement
+        assert any(i.field == "measurement" for i in review.issues)
+    pair = review.product.measurement or review.pending_measurement
+    for field in ("weight", "dimensions"):
+        entry = entries["measure_" + field]
+        assert (output / task / "review/media" / getattr(pair, field)).read_bytes() == (
+            tmp_path / "inputs" / task / entry["relative_path"]
+        ).read_bytes()
+    changed = service.upload_image(task, (tmp_path / "inputs" / task / entries["main"]["relative_path"]).read_bytes())
+    manual = {"sku_key": skus[0]["combination_key"], "weight": changed["preview_url"].split("/")[-1],
+              "dimensions": pair.dimensions}
+    service.save(task, review.revision, {"measurement": manual})
+    service.capture(state, force=True)
+    restored = service.get(task)
+    assert restored.product.measurement.model_dump() == manual
+    assert restored.pending_measurement is None
+    assert restored.sources["measurement"] == "manual"
+
+
+@pytest.mark.parametrize("weight,dimensions", [
+    (["green"], []), ([], ["yellow"]), (["green", "red"], ["yellow"]),
+])
+async def test_incomplete_measurement_pair_waits_for_correction(setup_intake, weight, dimensions):
+    """半对或多图的商品先留在表里，补齐后再领取。"""
+    intake, feed, scheduler, _, _ = setup_intake
+    row = {**_row(), "重量实测图": [_attachment(i) for i in weight],
+           "长宽高实测图": [_attachment(i) for i in dimensions]}
+    feed.pages = {0: ([("rec_partial", row)], False)}
+    assert await intake.sync_once() is None
+    assert not feed.marks and not feed.downloads
+    row.update({"重量实测图": [_attachment("green")], "长宽高实测图": [_attachment("yellow")]})
+    result = await intake.sync_once()
+    assert result and feed.marks == ["rec_partial"]
+    await scheduler.wait_for_run(result.run_id)

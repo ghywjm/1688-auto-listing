@@ -29,7 +29,11 @@ from auto_listing.domain.errors import (
     TaskNotFoundError,
 )
 from auto_listing.domain.task import ListingTask, TaskState
-from auto_listing.domain.task_input import build_task_input_snapshot_v2
+from auto_listing.domain.task_input import (
+    INPUT_IMAGE_SLOTS,
+    MEASUREMENT_SLOTS,
+    build_task_input_snapshot_v2,
+)
 from auto_listing.services.input_upload_service import (
     InputUploadService,
     UploadedInputImage,
@@ -157,6 +161,12 @@ class TaskCommitService:
         try:
             materialized = self._materialize_inputs(intent, execution_input)
             self._write_v2_snapshot(intent, execution_input, materialized.snapshot.files)
+            for entry in materialized.snapshot.files:
+                if entry.slot in MEASUREMENT_SLOTS:
+                    source = self.input_upload_service.root / intent.task_id / entry.relative_path
+                    self.artifact_store.write_bytes(
+                        intent.task_id, f"review/media/{entry.sha256}{source.suffix}", source.read_bytes()
+                    )
             task = self._create_or_resume_task(
                 intent, execution_input.publish_policy, persisted_session.shop_id, task
             )
@@ -224,7 +234,7 @@ class TaskCommitService:
                 content=self.asset_store.read(asset),
             )
             for asset in assets
-            if asset.slot in {"sku", "detail_image", "main"}
+            if asset.slot in INPUT_IMAGE_SLOTS
         ]
         videos = [
             UploadedInputVideo(

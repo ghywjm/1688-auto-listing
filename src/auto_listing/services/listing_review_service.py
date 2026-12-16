@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from copy import deepcopy
 import json
+import re
 from pathlib import Path
 
 from auto_listing.domain.attribute_facts import JushuitanProductFacts
@@ -18,6 +19,8 @@ from auto_listing.domain.draft import (
     DraftPricing,
     DraftPricingMode,
     DraftVideos,
+    MeasurementFiles,
+    MeasurementPhotos,
 )
 from auto_listing.domain.errors import (
     AssetPendingError,
@@ -29,6 +32,7 @@ from auto_listing.domain.errors import (
 )
 from auto_listing.domain.listing_review import ListingReview, WorkingProduct
 from auto_listing.domain.task import TaskState
+from auto_listing.domain.task_input import MEASUREMENT_SLOTS
 from auto_listing.services.attribute_result_v2_assembler import build_preflight_data_body
 from auto_listing.services.attribute_form_resolver import AttributeFormResolver
 from auto_listing.services.draft_validation_service import validate_attribute_values
@@ -144,6 +148,48 @@ class ListingReviewService:
         elif task.auto_publish:
             self.tasks.save(task.model_copy(update={"auto_publish": False}), task.revision)
 
+    def _apply_input_media(self, review):
+        """将本次任务快照中的视频与验真图交给审核页，保留人工修改。"""
+        if not self.input_dir:
+            return
+        path = Path(self.input_dir) / review.task_id / "input_snapshot.v2.json"
+        if not path.is_file():
+            return
+        entries = {e["slot"]: e for e in json.loads(path.read_text(encoding="utf-8"))["files"]}
+        if "videos" not in review.manual_fields:
+            videos = {k: entries[k]["relative_path"] for k in ("main_video", "intro_video") if k in entries}
+            if videos:
+                review.product.videos = DraftVideos(
+                    main_video_local_path=videos.get("main_video"),
+                    intro_video_local_path=videos.get("intro_video"),
+                )
+                review.sources["videos"] = "automatic"
+        if "measurement" in review.manual_fields or not all(k in entries for k in MEASUREMENT_SLOTS):
+            return
+
+        photos = [entries[k] for k in MEASUREMENT_SLOTS]
+        weight, dimensions = [e["sha256"] + Path(e["relative_path"]).suffix for e in photos]
+        files = MeasurementFiles(weight=weight, dimensions=dimensions)
+        skus = review.product.skus
+        if len(skus) == 1:
+            matches = skus
+        else:
+            # 只匹配完整编码，避免 NNL-001 误中 NNL-0010。
+            codes = {
+                re.sub(r"[_ -](重量实测图|长宽高实测图|重量|尺寸|长宽高)$", "", Path(e["original_name"]).stem).casefold()
+                for e in photos
+            }
+            matches = [sku for sku in skus if sku.sku_code and codes == {sku.sku_code.casefold()}]
+        review.sources["measurement"] = "input"
+        if len(matches) == 1:
+            review.product.measurement = MeasurementPhotos(
+                sku_key=matches[0].combination_key, **files.model_dump()
+            )
+            review.pending_measurement = None
+        else:
+            review.product.measurement = None
+            review.pending_measurement = files
+
     def capture(self, state, *, force=False):
         """自动结果只填未被人工编辑的区块，原始候选始终保留。"""
         task_id = str(state.get("task_id") or "")
@@ -177,20 +223,6 @@ class ListingReviewService:
                 incoming.update(
                     draft.model_dump(mode="json") if hasattr(draft, "model_dump") else draft
                 )
-            if self.input_dir and "videos" not in review.manual_fields:
-                snapshot_path = Path(self.input_dir) / task_id / "input_snapshot.v2.json"
-                if snapshot_path.is_file():
-                    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
-                    paths = {
-                        entry["slot"]: entry["relative_path"]
-                        for entry in snapshot["files"]
-                        if entry["slot"] in {"main_video", "intro_video"}
-                    }
-                    if paths:
-                        incoming["videos"] = DraftVideos(
-                            main_video_local_path=paths.get("main_video"),
-                            intro_video_local_path=paths.get("intro_video"),
-                        )
             for branch, key in (
                 ("title", "title_result"),
                 ("attributes", "attribute_result"),
@@ -264,6 +296,7 @@ class ListingReviewService:
                     before[field] = value
                     review.sources[field] = "automatic"
             review.product = WorkingProduct.model_validate(before)
+            self._apply_input_media(review)
             if (
                 "pricing" in incoming
                 and "pricing" not in review.manual_fields
@@ -617,6 +650,7 @@ class ListingReviewService:
             changed = {key: value for key, value in changes.items() if value != data.get(key)}
             review.product = WorkingProduct.model_validate({**data, **changed})
             if "measurement" in changed and review.product.measurement:
+                review.pending_measurement = None
                 for path in review.product.measurement.paths:
                     if not self.artifacts._resolve_path(task_id, path).is_file():
                         raise ValueError("实测图片不在本任务中，请重新上传")
@@ -750,6 +784,7 @@ class ListingReviewService:
                         review.manual_fields.append(name)
                     review.sources[name] = "manual_candidate"
             review.product = WorkingProduct.model_validate(product)
+            self._apply_input_media(review)
             review.pending_candidates.remove(capability)
             self._invalidate(review)
             review.issues = self._validate(review.product)

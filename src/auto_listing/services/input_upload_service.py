@@ -14,6 +14,8 @@ from typing import cast
 
 from auto_listing.domain.errors import InputSnapshotConflictError, WorkflowInputError
 from auto_listing.domain.task_input import (
+    INPUT_IMAGE_SLOTS,
+    MEASUREMENT_SLOTS,
     InputSlot,
     TaskInputFile,
     TaskInputSnapshot,
@@ -27,7 +29,6 @@ _MIME_SUFFIXES = {
     "image/png": ".png",
     "image/webp": ".webp",
 }
-_SLOT_DIRECTORIES = ("sku", "detail_image", "main")
 _VIDEO_SLOTS = ("main_video", "intro_video")
 _VIDEO_SUFFIXES = {
     ".mp4": "video/mp4",
@@ -92,21 +93,21 @@ class InputUploadService:
 
         validated: list[tuple[str, str, str, bytes, str]] = []
         for index, image in enumerate(images):
-            if image.slot not in _SLOT_DIRECTORIES:
+            if image.slot not in INPUT_IMAGE_SLOTS:
                 raise WorkflowInputError(f"不支持的图片槽位：{image.slot}")
             content, mime_type = _validate_upload(image, index)
             suffix = _MIME_SUFFIXES[mime_type]
             validated.append((image.slot, suffix, mime_type, content, image.filename))
 
         counts: dict[str, int] = {
-            slot: 0 for slot in (*_SLOT_DIRECTORIES, *_VIDEO_SLOTS)
+            slot: 0 for slot in (*INPUT_IMAGE_SLOTS, *_VIDEO_SLOTS)
         }
         for slot, _, _, _, _ in validated:
             counts[slot] += 1
         if counts["main"] < 1:
             raise WorkflowInputError("商品原图至少需要一张")
 
-        indexes = {slot: 0 for slot in _SLOT_DIRECTORIES}
+        indexes = {slot: 0 for slot in INPUT_IMAGE_SLOTS}
         planned_files: list[tuple[InputSlot, str, str, bytes, str]] = []
         for slot, suffix, media_type, content, original_name in validated:
             relative_path = f"{slot}/{indexes[slot]:04d}{suffix}"
@@ -238,7 +239,16 @@ def _validate_upload(image: UploadedInputImage, index: int) -> tuple[bytes, str]
     """复用目录工作流的图片校验规则，拒绝非图片和空内容。"""
     if not image.content:
         raise WorkflowInputError(f"上传图片为空：{image.filename or index}")
-    return _decode_in_memory(image, index)
+    content, mime = _decode_in_memory(image, index)
+    if image.slot in MEASUREMENT_SLOTS:
+        if mime not in {"image/jpeg", "image/png"}:
+            raise WorkflowInputError("实测图只支持 JPG 或 PNG")
+        from auto_listing.services.image_processing_service import fit_image_to_limit
+
+        content, suffix, _ = fit_image_to_limit(content)
+        if suffix:
+            mime = "image/jpeg"
+    return content, mime
 
 
 def _decode_in_memory(image: UploadedInputImage, index: int) -> tuple[bytes, str]:

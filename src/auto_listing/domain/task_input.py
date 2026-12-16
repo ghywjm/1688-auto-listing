@@ -11,12 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from auto_listing.domain.agent_session import ListingExecutionInput
 
 
+MEASUREMENT_SLOTS = ("measure_weight", "measure_dimensions")
+INPUT_IMAGE_SLOTS = ("sku", "detail_image", "main", *MEASUREMENT_SLOTS)
 InputSlot = Literal[
-    "sku",
-    "detail_image",
-    "main",
-    "main_video",
-    "intro_video",
+    "sku", "detail_image", "main", "measure_weight", "measure_dimensions",
+    "main_video", "intro_video",
 ]
 
 

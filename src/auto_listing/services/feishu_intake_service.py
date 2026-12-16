@@ -27,7 +27,7 @@ from auto_listing.domain.agent_session import (
     PublishPolicy,
     normalize_sku_colors,
 )
-from auto_listing.domain.errors import TaskNotFoundError, WorkflowInputError
+from auto_listing.domain.errors import AssetValidationError, TaskNotFoundError, WorkflowInputError
 from auto_listing.domain.image_generation import (
     ImageGenerationInput,
     ImageGenerationRecord,
@@ -36,7 +36,7 @@ from auto_listing.domain.image_generation import (
 from auto_listing.domain.listing_shop import ListingShop
 from auto_listing.domain.session_asset import SessionAsset
 from auto_listing.domain.task import TaskState
-from auto_listing.domain.task_input import InputSlot
+from auto_listing.domain.task_input import MEASUREMENT_SLOTS, InputSlot
 from auto_listing.services.agent_session_command_service import (
     AgentSessionCommandService,
     CommandResult,
@@ -62,6 +62,8 @@ class _ListingRow(BaseModel):
     category: str = Field(alias="类目", min_length=1)
     specs: str = Field(alias="参数规格", min_length=1)
     main_color: str | None = Field(alias="主规格", default=None)
+    weights: list[FeishuAttachment] | None = Field(alias="重量实测图", default=None, max_length=1)
+    dimensions: list[FeishuAttachment] | None = Field(alias="长宽高实测图", default=None, max_length=1)
 
     @field_validator("colors", mode="before")
     @classmethod
@@ -175,7 +177,7 @@ class FeishuIntakeService:
                 )
                 logger.warning("飞书记录 %s 待补资料：%s", record.record_id, issues)
                 continue
-            except (FeishuAPIError, WorkflowInputError, ValueError) as exc:
+            except (FeishuAPIError, WorkflowInputError, AssetValidationError, ValueError) as exc:
                 logger.warning("飞书记录 %s 暂缓入队：%s", record.record_id, exc)
                 continue
             self.sessions.save(session)
@@ -220,12 +222,15 @@ class FeishuIntakeService:
         return result
 
     async def _prepare(self, session_id: str, record: FeishuRecord) -> AgentSession:
-        """校验飞书商品资料，只接收产品图、细节图和 SKU 图片。"""
+        """校验商品行，将验真照片与生图素材分开提交。"""
         row = _ListingRow.model_validate(record.fields)
         if len(row.colors) != len(row.sku_images):
             raise ValueError("SKU 颜色与 SKU 图片数量必须相同，按表内顺序对应")
         if row.main_color and row.main_color not in row.colors:
             raise ValueError("「主规格」必须填写已有的 SKU 颜色")
+
+        if bool(row.weights) != bool(row.dimensions):
+            raise ValueError("重量实测图和长宽高实测图请各上传一张，或同时留空")
 
         by_token: dict[str, SessionAsset] = {}
         by_digest: dict[str, SessionAsset] = {}
@@ -278,6 +283,13 @@ class FeishuIntakeService:
         )
         # 未提交记录修正后重试时，快照只纳入这次实际引用的素材。
         used_asset_ids = {asset.asset_id for asset in by_digest.values()}
+        if row.weights and row.dimensions:
+            for slot, photo in zip(MEASUREMENT_SLOTS, (row.weights[0], row.dimensions[0]), strict=True):
+                asset = self.assets.add(
+                    session_id, slot=slot, filename=photo.name,
+                    content=await self.source.download(photo.file_token),
+                )
+                used_asset_ids.add(asset.asset_id)
         for asset in self.assets.list(session_id):
             if asset.asset_id not in used_asset_ids:
                 self.assets.delete(session_id, asset.asset_id)

@@ -140,12 +140,17 @@ class IntelligentDetailPage(BaseModel):
         return self
 
 
-class MeasurementPhotos(BaseModel):
-    """同一打包规格的两张实拍图，仅引用本任务审核素材。"""
+class MeasurementFiles(BaseModel):
+    """引用同一任务内的两张实测照片，允许暂未匹配规格。"""
 
-    sku_key: str = Field(min_length=1)
     weight: str = Field(pattern=r"^[a-f0-9]{64}\.(jpg|png)$")
     dimensions: str = Field(pattern=r"^[a-f0-9]{64}\.(jpg|png)$")
+
+
+class MeasurementPhotos(MeasurementFiles):
+    """已经绑定到同一打包规格的实测照片。"""
+
+    sku_key: str = Field(min_length=1)
 
     @property
     def paths(self) -> tuple[str, str]:

@@ -423,3 +423,43 @@ test('定制供货可独立显示，定制项保存失败时恢复已保存的�
   await expect(panel.getByLabel('贴标签')).toBeChecked()
   await expect(panel.getByLabel('礼盒')).not.toBeChecked()
 })
+
+test('飞书实测图未唯一匹配时先选规格，复用原图保存，不默认第一项', async ({ page }) => {
+  const pair = { weight: 'a'.repeat(64) + '.jpg', dimensions: 'b'.repeat(64) + '.png' }
+  const writes = await openReview(page, {
+    pending_candidates: [], pending_measurement: pair, sources: { measurement: 'input' },
+    product: { ...product, trade: { officialLogistics: { measuredImageVerify: true } },
+      skus: [{ combination_key: 'A', sku_code: 'NNL-001' }, { combination_key: 'B', sku_code: 'NNL-002' }] },
+  })
+  const panel = page.getByRole('region', { name: '实测图验真' })
+  const select = panel.getByLabel('实测规格')
+  await expect(select).toHaveValue('')
+  await expect(panel).toContainText('未能匹配唯一规格')
+  await expect(panel.getByRole('img')).toHaveCount(2)
+  await expect(page.locator('[data-confirm]')).toBeDisabled()
+  await select.selectOption('A')
+  await select.selectOption('B')
+  await expect(panel.getByRole('img')).toHaveCount(2)
+  await panel.getByRole('button', { name: '保存实测图' }).click()
+  await expect(page.locator('[data-confirm]')).toBeEnabled()
+  expect(writes).toEqual([{ method: 'PATCH', path: reviewPath, body: {
+    expected_revision: 7, changes: { measurement: { ...pair, sku_key: 'B' } },
+  } }])
+  await page.reload()
+  await expect(select).toHaveValue('B')
+  await expect(panel.getByRole('img')).toHaveCount(2)
+})
+
+test('飞书实测图自动绑定后显示匹配结果并允许直接确认', async ({ page }) => {
+  const writes = await openReview(page, {
+    pending_candidates: [], sources: { measurement: 'input' },
+    product: { ...product, trade: { officialLogistics: { measuredImageVerify: true } },
+      skus: [{ combination_key: 'A', sku_code: 'NNL-001' }],
+      measurement: { sku_key: 'A', weight: 'a'.repeat(64) + '.jpg', dimensions: 'b'.repeat(64) + '.jpg' } },
+  })
+  const panel = page.getByRole('region', { name: '实测图验真' })
+  await expect(panel).toContainText('已从飞书匹配两张实测图')
+  await expect(panel.getByLabel('实测规格')).toHaveValue('A')
+  await expect(page.locator('[data-confirm]')).toBeEnabled()
+  expect(writes).toEqual([])
+})
