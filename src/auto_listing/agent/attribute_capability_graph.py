@@ -151,7 +151,11 @@ def submit_peer_data_node(state, deps):
 
         root = Path(deps.submission_journal_dir)
         root.mkdir(parents=True, exist_ok=True)
-        submission_key = state["session_id"] + (f":retry:{retry}" if resubmit else "")
+        submission_key = state["session_id"]
+        if retry and state.get("review_category") and not state.get("peer_task_id"):
+            submission_key += f":category:{state['category_id']}:retry:{retry}"
+        elif resubmit:
+            submission_key += f":retry:{retry}"
         journal = root / (hashlib.sha256(submission_key.encode()).hexdigest() + ".json")
         if journal.exists():
             record = json.loads(journal.read_text())
@@ -168,7 +172,7 @@ def submit_peer_data_node(state, deps):
             handle.write(json.dumps({"status": "SUBMITTING"}))
     task_id = collector.submit(
         image_url=state["image_urls"][0],
-        category_name=state["category_name"],
+        category_name=state["category_name"].replace("＞", ">").split(">")[-1].strip(),
         candidate_limit=state.get("candidate_limit", 20),
         target_product_count=state.get("target_product_count", 10),
         minimum_comment_count=state.get("minimum_comment_count", 0),
@@ -299,7 +303,16 @@ def resolve_category_node(state, deps):
 
 
 def query_schema_node(state, deps):
-    category, raw = deps.category_service.get_schema_for_category(state["category_id"])
+    choice = state.get("review_category")
+    if choice and choice.get("scene"):
+        from auto_listing.domain.marketplace import CategorySelection
+
+        category = CategorySelection(
+            category_id=choice["category_id"], name=choice["category_name"], scene=choice["scene"]
+        )
+        raw = deps.category_service.get_leaf_schema(category)
+    else:
+        category, raw = deps.category_service.get_schema_for_category(state["category_id"])
     normalized = parse_schema(raw, category_id=category.category_id, scene=category.scene)
     return {
         "schema_bundle": {
@@ -459,7 +472,7 @@ def finalize_node(state):
                 "attributes_form",
                 "customization",
             )
-            if key in state
+            if state.get(key) is not None
         },
         node_failures=failures,
         stop_reason=state.get("failed_node") or ("CONVERGED" if converged else "SCHEMA_INCOMPLETE"),
@@ -567,11 +580,22 @@ def create_attribute_capability_graph(dependencies=None):
             }
         if retry != state["last_retry_count"]:
             completed = list(state.get("completed_nodes", []))
-            # 原类目未解析成功时，直接使用资料页已核验的叶子类目。
-            category = state.get("review_category") if not state.get("category_id") else None
-            if category:
-                completed = [n for n in completed if n != "search_category"]
+            category = state.get("review_category")
+            reset = {}
+            if category and category["category_id"] != state.get("category_id"):
+                # 持久化子图按字段合并。切类目必须同时丢弃旧结果及节点完成标记。
+                completed = [n for n in completed if n in {"prepare_input", "query_jushuitan", "fixed_config"}]
                 completed.extend(["search_category", "resolve_category"])
+                reset = {
+                    "category_id": category["category_id"],
+                    "category_name": category["category_name"],
+                    "category_candidates": [], "selected_category": None,
+                    "schema_bundle": None, "current_schema": None, "normalized_schema": None,
+                    "attributes_form_template": None, "attributes_form": None,
+                    "customization": None, "dynamic_resolution": None,
+                    "peer_task_id": None, "peer_status": {}, "peer_raw": None,
+                    "peer_evidence": None, "attribute_candidates": None, "filtered_candidates": [],
+                }
             if set(state.get("node_failures", {})) & {
                 "submit_peer_data",
                 "poll_peer_data",
@@ -585,7 +609,7 @@ def create_attribute_capability_graph(dependencies=None):
                     if name not in {"submit_peer_data", "fill_attributes", "dynamic_schema"}
                 ]
             return {
-                **(category or {}),
+                **reset,
                 "last_retry_count": retry,
                 "node_failures": {},
                 "failed_node": "",

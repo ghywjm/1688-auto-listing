@@ -2,7 +2,8 @@ import { useState, type ReactNode } from 'react'
 import { Button, Card, Chip } from '@heroui/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
-import { api, ApiError, reviewUnit, taskPath, type Branch, type Capability, type Review, type Task, type TaskPage } from '../api'
+import { api, ApiError, json, reviewUnit, taskPath, type Branch, type Capability, type Review, type Task, type TaskPage } from '../api'
+import AttributeRecovery from './AttributeRecovery'
 import { useShopScope } from '../shops'
 import { hasUnresolvedRequest, type Generation } from '../images/model'
 import ResumeImages from '../images/ResumeImages'
@@ -62,6 +63,7 @@ function CapabilityLane({ branch, task, review, capability, error }: CapabilityL
   const { href } = usePageRoute()
   const { api, shopQueryKey } = useShopScope()
   const [showAuth, setShowAuth] = useState(false)
+  const [recovery, setRecovery] = useState<Review>()
   const client = useQueryClient()
   const name = branch === 'title' ? '标题' : '属性'
   const workflow = task && workflowFor(task, branch)
@@ -88,7 +90,10 @@ function CapabilityLane({ branch, task, review, capability, error }: CapabilityL
   }
 
   const resume = useMutation({
-    mutationFn: (session: string) => api(`/api/v2/agent/sessions/${encodeURIComponent(session)}/capabilities/${branch}/resume`, { method: 'POST' }),
+    mutationFn: (choice?: { category_id: number; expected_revision: number }) =>
+      api(`/api/v2/agent/sessions/${encodeURIComponent(task!.session_id!)}/capabilities/${branch}/resume`,
+        choice ? json('POST', choice) : { method: 'POST' }),
+    onSuccess: () => setRecovery(undefined),
     onSettled: async (_, err) => {
       if (!err || (err instanceof ApiError && err.status === 409)) {
         await Promise.all(['task', 'review', 'capabilities'].map(key =>
@@ -104,17 +109,29 @@ function CapabilityLane({ branch, task, review, capability, error }: CapabilityL
   else if (branch === 'attributes' && business === 'FAILED' && capability?.remaining_attempts === 0) feedback = '本任务的一次人工重试已使用。'
   else if (resume.isSuccess) feedback = `${name}恢复请求已受理。`
 
+  const pending = branch === 'attributes' && review?.pending_candidates?.includes('attributes')
+  const retry = capability?.available_actions.includes('resume') && business !== 'SUCCESS'
+  const manual = branch === 'attributes' && ['FAILED', 'PARTIAL_SUCCESS'].includes(business ?? '') &&
+    capability?.remaining_attempts === 0 && capability.technical_status !== 'RUNNING'
   return <Lane name={name} status={!task ? '读取中' : needsAuth ? '类目未授权' : labelStatus(status)} line={line}>
     <div className="actions mt-3.5 empty:hidden">
       {!!showTitles && <Link className="btn ghost" to={href('review')}>查看候选标题</Link>}
       {needsUnit && <Link className="btn" to={href('review')}>补填计量单位</Link>}
-      {task?.session_id && capability?.available_actions.includes('resume') && business !== 'SUCCESS' &&
-        <Button className="btn ghost" isDisabled={resume.isPending} onPress={() => resume.mutate(task.session_id!)}>恢复{name}</Button>}
+      {pending && <Link className="btn" to={href('review')}>查看并采用属性候选{result?.replacement_category && ` · ${result.replacement_category.category_name}`}</Link>}
+      {!pending && task?.session_id && (retry || manual) &&
+        <Button className="btn ghost" isDisabled={resume.isPending || (branch === 'attributes' && !review)}
+          onPress={() => {
+            if (branch === 'title') resume.mutate(undefined)
+            else { resume.reset(); setRecovery(review) }
+          }}>{retry ? `恢复${name}` : '手动填写属性'}</Button>}
       {needsAuth && <Button className="btn ghost" aria-controls="shop-authorization" aria-expanded={showAuth}
         onPress={() => setShowAuth(!showAuth)}>{showAuth ? '收起授权详情' : '查看授权'}</Button>}
     </div>
     <p className="action-feedback" role="status">{feedback}</p>
     {needsAuth && showAuth && <ShopAuthorization />}
+    {recovery && task && <AttributeRecovery taskId={task.task_id} initial={recovery} reason={line}
+      remaining={retry ? capability?.remaining_attempts ?? 1 : 0} busy={resume.isPending} error={resume.error}
+      onClose={() => setRecovery(undefined)} onSubmit={resume.mutate} />}
   </Lane>
 }
 

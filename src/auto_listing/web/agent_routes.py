@@ -32,6 +32,10 @@ from auto_listing.domain.agent_session import (
     PublishPolicy,
 )
 from auto_listing.domain.errors import (
+    AlibabaApiError,
+    AlibabaResponseError,
+    CategorySelectionError,
+    UnsupportedCategoryTypeError,
     InvalidStateTransitionError,
     PublishPreconditionError,
     RevisionConflictError,
@@ -55,7 +59,8 @@ from auto_listing.services.capability_state_service import (
     CapabilityStateService,
     CapabilityStates,
 )
-from auto_listing.web.shop_scope import check_body_shop, require_shop
+from auto_listing.web.shop_scope import check_body_shop, require_shop, shop_runtime
+from auto_listing.web.listing_review_routes import ReviewCategoryRequest
 
 router = APIRouter(prefix="/api/v2/agent", tags=["agent"], dependencies=[Depends(require_shop)])
 
@@ -658,13 +663,22 @@ async def resume_capability(
     session_id: str,
     capability: CapabilityName,
     request: Request,
+    body: ReviewCategoryRequest | None = None,
 ) -> CapabilityActionResponse:
     """从同一主 Agent checkpoint 恢复能力汇合，不重建 Session 或素材。"""
     try:
         result = await get_agent_session_command_service(request).resume_capability(
             session_id,
             capability,
+            **(
+                dict(**body.model_dump(), category_service=shop_runtime(request).workflow_category_service)
+                if body else {}
+            ),
         )
+    except (AlibabaApiError, AlibabaResponseError) as exc:
+        raise HTTPException(502, "无法核验 1688 类目，请检查当前店铺授权后重试") from exc
+    except (CategorySelectionError, UnsupportedCategoryTypeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (
         AgentRunAlreadyActiveError,
         AgentSessionCommandError,

@@ -458,6 +458,117 @@ def test_assemble_reports_exact_missing_operations_without_guessing(
     assert result.product.skus[0].style_code == "捏捏乐"
 
 
+@pytest.mark.parametrize("replacement", [False, True])
+def test_failed_retry_without_form_keeps_manual_editing_available(service, replacement):
+    service.begin_retry("recover", "attributes", category_id=3 if replacement else None)
+    service.capture({
+        "task_id": "recover", "retry_target": "attributes", "attribute_retry_count": 1,
+        "attribute_result": {"failure_reason": "表单读取失败"},
+        "review_category": {"category_id": 3, "scene": "popular"} if replacement else None,
+    }, force=True)
+    review = service.get("recover")
+    assert review.pending_candidates == review.retrying_capabilities == []
+    assert review.capability_retries["attributes"] == 1
+    assert review.failures["attributes"] == "表单读取失败"
+    saved = service.save("recover", review.revision, {"trade": {"cbuUnit": {"unit": "件"}}})
+    assert saved.product.trade["cbuUnit"]["unit"] == "件"
+
+
+def test_keep_current_category_releases_confirmation_without_overwriting_product(service):
+    from auto_listing.domain.errors import PublishPreconditionError
+
+    before = service._load("recover")
+    before.product.selected_title = "旧标题"
+    service._write(before)
+    service.begin_retry("recover", "attributes", category_id=3)
+    service.capture({
+        "task_id": "recover", "retry_target": "attributes", "attribute_retry_count": 1,
+        "attribute_result": attribute_candidate(),
+        "review_category": {"previous_id": None, "category_id": 3, "category_name": "测试类目", "scene": "popular"},
+    }, force=True)
+    pending = service.get("recover")
+    with pytest.raises(PublishPreconditionError, match="保留原资料"):
+        service.confirm("recover", pending.revision)
+    kept = service.keep_current_attributes("recover", pending.revision)
+    assert kept.product == before.product
+    assert kept.pending_candidates == []
+    assert kept.candidates == pending.candidates
+    assert service.confirm("recover", kept.revision).confirmed_revision == kept.revision
+
+
+def test_manual_category_change_allows_rebuilding_only_sku_specifications(service):
+    raw = schema()
+    raw["data"]["saleProp"]["fields"]["dataSource"][0].update(
+        customizable=False, uiType="select", dataSource=[{"value": 11, "text": "红色"}],
+    )
+    service.category_service = Mock()
+    service.category_service.get_schema_for_category.return_value = (
+        CategorySelection(category_id=3, name="测试类目", scene="popular"), raw,
+    )
+    review = service._load("recover")
+    review.product.skus = [
+        DraftSku(combination_key=key, sku_code=key, stock=12, price="8.8",
+                 image_url="https://example.test/red.png", sale_values={"old": key})
+        for key in ("A01", "A02")
+    ]
+    service._write(review)
+    loaded = service.select_category("recover", review.revision, 3)
+    assert all(not sku.sale_values for sku in loaded.product.skus)
+    with pytest.raises(ValueError, match="官方选项"):
+        service.save("recover", loaded.revision, {"sku_specifications": {"p-3216": [10, 11]}})
+    saved = service.save("recover", loaded.revision, {"sku_specifications": {
+        "p-3216": [11, 11], "p-450": ["小", "大"],
+    }})
+    assert [v.text for v in saved.product.sale_properties["p-3216"].values] == ["红色"]
+    for sku, old, size in zip(saved.product.skus, review.product.skus, ["小", "大"], strict=True):
+        assert sku.sale_values == {"p-3216": 11, "p-450": size}
+        assert sku.model_dump(exclude={"sale_values"}) == old.model_dump(exclude={"sale_values"})
+    assert not any("规格" in issue.message for issue in saved.issues)
+
+
+def test_replacement_preserves_current_data_until_adoption(service):
+    from auto_listing.domain.errors import PublishPreconditionError, RevisionConflictError
+
+    review = service._load("recover")
+    review.product.category = DraftCategory(category_id=9, name="旧类目", scene="popular", schema_hash="old")
+    review.product.selected_title = "人工标题"
+    review.product.videos.main_video_url = "https://example.test/movie.mp4"
+    review.product.trade = {"cbuSendAddress": {"value": 123}}
+    service.input_dir = service.artifacts.root
+    service.artifacts.write_json("recover", "input_snapshot.v2.json", {
+        "files": [{"slot": "main_video", "relative_path": "old.mp4"}],
+    })
+    review.product.pricing = DraftPricing(mode="quantity", quantity_ranges=[{"begin_amount": 1, "unit_price": "8.8"}])
+    review.product.skus = [DraftSku(
+        combination_key="retained", sku_code="NNL-001", stock=12, sale_values={"p-old": "旧值"},
+        image_url="https://example.test/banana.png",
+    )]
+    review.manual_fields = ["pricing", "category", "selected_title"]
+    service._write(review)
+    with pytest.raises(RevisionConflictError):
+        service.begin_retry("recover", "attributes", expected_revision=review.revision + 1, category_id=3)
+    with pytest.raises(PublishPreconditionError):
+        service.begin_retry("recover", "attributes", expected_revision=review.revision, category_id=9)
+    service.begin_retry("recover", "attributes", expected_revision=review.revision, category_id=3)
+    service.capture({
+        "task_id": "recover", "attribute_result": attribute_candidate(), "attribute_retry_count": 1,
+        "retry_target": "attributes", "draft": {"videos": {}, "trade": {}},
+        "review_category": {"previous_id": 9, "category_id": 3, "category_name": "测试类目", "scene": "popular"},
+    }, force=True)
+    pending = service.get("recover")
+    assert pending.product == review.product
+    assert pending.pending_candidates == ["attributes"]
+    adopted = service.adopt_capability("recover", pending.revision, "attributes")
+    assert adopted.product.category.category_id == 3
+    assert adopted.product.selected_title == "人工标题"
+    assert adopted.product.videos == review.product.videos
+    assert adopted.product.trade["cbuSendAddress"] == {"value": 123}
+    assert adopted.product.pricing == review.product.pricing
+    assert adopted.product.skus[0].image_url == review.product.skus[0].image_url
+    assert adopted.product.skus[0].combination_key == "retained"
+    assert adopted.product.skus[0].sale_values == {"p-3216": "香蕉", "p-450": "均码"}
+
+
 def test_adopting_attributes_keeps_sku_image_binding_and_manual_fields(service, tmp_path):
     """采纳属性候选后保留人工 SKU 图片绑定和其他锁定字段。"""
     service.operations_workbook = operations_workbook(tmp_path / "operations.xlsx", "捏捏乐")

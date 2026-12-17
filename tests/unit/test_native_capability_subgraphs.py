@@ -210,6 +210,43 @@ async def test_attribute_retry_uses_manually_selected_leaf_after_failed_match(tm
 
 
 @pytest.mark.asyncio
+async def test_replacement_category_restarts_peer_and_schema_only(tmp_path):
+    deps = dependencies()
+    deps.peer_collector.submit.side_effect = ["old", "new"]
+    deps.peer_collector.poll.side_effect = [{"status": "FAILED"}, deps.peer_collector.poll.return_value]
+    deps.category_service.get_leaf_schema.return_value = {
+        **deps.category_service.get_schema_for_category.return_value[1],
+        "global": {"systemParam": {"catIds": "1>2>4"}},
+    }
+    session = AgentSession(
+        session_id="replace", active_task_id="REPLACE",
+        product_context=ProductContext(product_name="商品", category_intent="类目"),
+    )
+    titles = Mock(return_value=TitleCapabilityResult(
+        execution_status="COMPLETED", business_status="SUCCESS", publishable=True, selected_title="保留标题",
+    ))
+    args = dict(
+        checkpoint_config=CheckpointConfig(tmp_path / "cp.sqlite3"), attribute_dependencies=deps,
+        image_urls=["https://example.test/image.jpg"], title_executor=titles, review_handler=Mock(),
+    )
+    first = await run_listing_agent(session, "", **args)
+    assert first["attribute_result"].peer_task_id == "old"
+    result = await run_listing_agent(
+        session, "", resume_capability="attributes",
+        replacement_category={"category_id": 4, "name": "对联/春联", "scene": "popular", "previous_id": 3},
+        **args,
+    )
+    attrs = result["attribute_result"]
+    assert attrs.publishable, attrs.node_failures
+    assert attrs.peer_task_id == "new"
+    assert attrs.partial_artifacts["selected_category"]["category_id"] == 4
+    assert [c.kwargs["category_name"] for c in deps.peer_collector.submit.call_args_list] == ["类目", "对联/春联"]
+    assert deps.category_service.get_leaf_schema.call_args.args[0].category_id == 4
+    deps.jushuitan_gateway.query_product_facts.assert_called_once()
+    titles.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_login_failure_joins_review_and_retry_resumes_original_peer_task(tmp_path):
     """验证码按失败交付其他成果，人工重试继续原同行任务，仍只提交一次。"""
     deps = dependencies()

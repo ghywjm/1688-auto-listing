@@ -12,6 +12,7 @@ from auto_listing.domain.draft import (
     DraftAttribute,
     DraftCategory,
     DraftSaleProperty,
+    DraftSaleValue,
     DraftSku,
     DraftValidationIssue,
     ProductDraft,
@@ -84,6 +85,7 @@ class ListingReviewService:
         publish_workflow=None,
         input_dir=None,
         operations_workbook=None,
+        peer_collector=None,
     ):
         """接入任务、草稿、产物和资料预检依赖。"""
         self.tasks, self.drafts, self.artifacts = tasks, drafts, artifacts
@@ -91,6 +93,7 @@ class ListingReviewService:
         self.payload_workflow, self.publish_workflow = payload_workflow, publish_workflow
         self.input_dir = input_dir
         self.operations_workbook = operations_workbook
+        self.peer_collector = peer_collector
         self.image_generation_repository = None
 
     def _load(self, task_id):
@@ -148,7 +151,7 @@ class ListingReviewService:
         elif task.auto_publish:
             self.tasks.save(task.model_copy(update={"auto_publish": False}), task.revision)
 
-    def _apply_input_media(self, review):
+    def _apply_input_media(self, review, *, measurements_only=False):
         """将本次任务快照中的视频与验真图交给审核页，保留人工修改。"""
         if not self.input_dir:
             return
@@ -157,7 +160,7 @@ class ListingReviewService:
             return
         files = json.loads(path.read_text(encoding="utf-8"))["files"]
         entries = {e["slot"]: e for e in files if e["slot"] in {"main_video", "intro_video"}}
-        if "videos" not in review.manual_fields:
+        if not measurements_only and "videos" not in review.manual_fields:
             videos = {k: entries[k]["relative_path"] for k in ("main_video", "intro_video") if k in entries}
             if videos:
                 review.product.videos = DraftVideos(
@@ -231,8 +234,9 @@ class ListingReviewService:
                     else goal.publish_policy
                 )
             incoming = {}
-            draft = state.get("draft")
-            if draft is None:
+            retry_target = state.get("retry_target")
+            draft = None if retry_target else state.get("draft")
+            if not retry_target and draft is None:
                 try:
                     draft = self.drafts.load(task_id)
                 except DraftNotFoundError:
@@ -251,6 +255,10 @@ class ListingReviewService:
                 raw = result.model_dump(mode="json") if hasattr(result, "model_dump") else result
                 if not isinstance(raw, dict):
                     continue
+                choice = state.get("review_category")
+                replacing = branch == "attributes" and choice and choice.get("scene")
+                if replacing:
+                    raw = {**raw, "replacement_category": choice}
                 review.candidates[branch] = raw
                 retried = state.get(
                     "title_retry_count" if branch == "title" else "attribute_retry_count", 0
@@ -259,6 +267,15 @@ class ListingReviewService:
                     review.capability_retries[branch] = retried
                     if branch in review.retrying_capabilities:
                         review.retrying_capabilities.remove(branch)
+                    partial = raw.get("partial_artifacts") or {}
+                    if branch == "attributes" and not partial.get("current_schema") and (
+                        replacing or not (
+                            raw.get("output") or raw.get("selected_attributes")
+                            or (partial.get("schema_bundle") or {}).get("raw_schema")
+                        )
+                    ):
+                        review.failures[branch] = raw.get("failure_reason") or "未取得可用的属性表单"
+                        continue
                     if branch not in review.pending_candidates:
                         review.pending_candidates.append(branch)
                     if raw.get("publishable"):
@@ -314,7 +331,8 @@ class ListingReviewService:
                     before[field] = value
                     review.sources[field] = "automatic"
             review.product = WorkingProduct.model_validate(before)
-            self._apply_input_media(review)
+            if not retry_target:
+                self._apply_input_media(review)
             if (
                 "pricing" in incoming
                 and "pricing" not in review.manual_fields
@@ -393,7 +411,10 @@ class ListingReviewService:
                 )
                 self._sync_fields(review.product, schema)
                 self.artifacts.write_json(task_id, "review/schema.raw.json", raw)
-                review.category_resolution = {"status": "ready", "message": "官方类目表单已读取"}
+                review.category_resolution = {
+                    "status": "ready", "message": "官方类目表单已读取",
+                    "unit_fields": raw["data"].get("cbuUnit", {}).get("fields"),
+                }
             except Exception as exc:
                 message = str(exc)
                 reason = (
@@ -405,7 +426,7 @@ class ListingReviewService:
             review.issues = self._validate(review.product)
             return self._write(review)
 
-    def _collect_attributes(self, task_id, review, raw, incoming):
+    def _collect_attributes(self, task_id, review, raw, incoming, *, adopting=False):
         """合并属性结果和可用的中间资料。"""
         output = raw.get("output")
         result = None
@@ -421,11 +442,12 @@ class ListingReviewService:
         bundle = partial.get("schema_bundle") or {}
         schema_raw = partial.get("current_schema") or bundle.get("raw_schema")
         category = partial.get("selected_category") or bundle.get("category")
-        if schema_raw and category and "category" not in review.manual_fields:
+        if schema_raw and category and (adopting or "category" not in review.manual_fields):
             schema = parse_schema(
                 schema_raw, category_id=category["category_id"], scene=category["scene"]
             )
             incoming["category"] = {**category, "schema_hash": schema.schema_hash}
+            review.category_resolution["unit_fields"] = schema_raw["data"].get("cbuUnit", {}).get("fields")
             self.artifacts.write_json(task_id, "review/schema.raw.json", schema_raw)
             working = WorkingProduct.model_validate(
                 {**review.product.model_dump(mode="json"), **incoming}
@@ -492,8 +514,6 @@ class ListingReviewService:
                     schema_hash=result.workflow_schema_fingerprint,
                 )
             if not schema_raw:
-                from auto_listing.domain.draft import DraftSaleValue
-
                 # 旧任务没有 Schema 快照时只回收已有事实；正式准备仍需获取官方规则。
                 incoming["attributes"] = {
                     name: DraftAttribute(
@@ -659,12 +679,17 @@ class ListingReviewService:
 
     def save(self, task_id, revision, changes):
         """按预期版本保存人工修改。"""
+        changes = dict(changes)
+        specifications = changes.pop("sku_specifications", {})
         if set(changes) - EDITABLE:
             raise ValueError("包含不可编辑的资料字段")
         with self.artifacts.task_lock(task_id):
             review = self._load(task_id)
             self._check(review, revision)
             data = review.product.model_dump(mode="json")
+            if specifications:
+                self._edit_sku_specifications(review.product, specifications)
+                changes.update(skus=review.product.skus, sale_properties=review.product.sale_properties)
             changed = {key: value for key, value in changes.items() if value != data.get(key)}
             review.product = WorkingProduct.model_validate({**data, **changed})
             if "measurement" in changed and review.product.measurement:
@@ -693,11 +718,39 @@ class ListingReviewService:
                 review.failures.pop("operations", None)
             return self._write(review)
 
-    def begin_retry(self, task_id, capability):
+    @staticmethod
+    def _edit_sku_specifications(product, specifications):
+        """按审核版本中的 SKU 顺序更新指定规格列，选项文字来自当前类目。"""
+        if not isinstance(specifications, dict):
+            raise ValueError("请按销售规格提交 SKU 值")
+        for name, values in specifications.items():
+            prop = product.sale_properties.get(name)
+            if not prop or not isinstance(values, list) or len(values) != len(product.skus):
+                raise ValueError("销售规格或 SKU 数量与当前资料不一致")
+            selected = {}
+            for sku, value in zip(product.skus, values, strict=True):
+                if isinstance(value, str):
+                    value = value.strip()
+                if value is None or value == "":
+                    sku.sale_values.pop(name, None)
+                    continue
+                option = next((item for item in prop.options if item.value == value), None)
+                if not option and (not isinstance(value, str) or (prop.options and not prop.customizable)):
+                    raise ValueError(f"{prop.label}不在官方选项中")
+                sku.sale_values[name] = value
+                if value not in selected:
+                    selected[value] = DraftSaleValue(value=value, text=option.text if option else value)
+            prop.values = list(selected.values())
+
+    def begin_retry(self, task_id, capability, *, expected_revision=None, category_id=None):
         """记录一次主动重试，编辑仍可用，确认与组装暂时禁止。"""
         with self.artifacts.task_lock(task_id):
             review = self._load(task_id)
-            self._check(review, review.revision)
+            self._check(review, review.revision if expected_revision is None else expected_revision)
+            if category_id is not None:
+                current = review.product.category
+                if category_id == (current.category_id if current else review.input_context.get("category_id")):
+                    raise PublishPreconditionError("请选择不同的叶子类目，或使用原类目恢复")
             if capability not in {"title", "attributes"}:
                 raise ValueError("仅支持标题、属性重试")
             if review.retrying_capabilities:
@@ -719,6 +772,17 @@ class ListingReviewService:
                     review.capability_retries.pop(capability, None)
                 review.failures[capability] = str(error)
                 self._write(review)
+
+    def keep_current_attributes(self, task_id, revision):
+        """关闭待采用提示，保留本次采集记录和当前商品资料。"""
+        with self.artifacts.task_lock(task_id):
+            review = self._load(task_id)
+            self._check(review, revision)
+            if "attributes" not in review.pending_candidates:
+                raise PublishPreconditionError("没有待处理的属性候选")
+            review.pending_candidates.remove("attributes")
+            self._invalidate(review)
+            return self._write(review)
 
     def adopt_capability(self, task_id, revision, capability):
         """明确采用当前重试候选，只改变对应能力负责的商品字段。"""
@@ -756,14 +820,24 @@ class ListingReviewService:
                 candidate_id = (candidate_category or {}).get("category_id") or (
                     raw.get("output") or {}
                 ).get("category_id")
-                if (
+                replacement = raw.get("replacement_category")
+                if replacement:
+                    current_id = review.product.category.category_id if review.product.category else None
+                    if current_id != replacement["previous_id"]:
+                        raise PublishPreconditionError("当前类目已变更，请核对商品资料")
+                    if candidate_id != replacement["category_id"] or not partial.get("current_schema"):
+                        raise PublishPreconditionError("新类目与表单不一致，无法采用")
+                    self._clear_category_fields(review, partial["current_schema"])
+                elif (
                     candidate_id
                     and review.product.category
                     and int(candidate_id) != review.product.category.category_id
                 ):
                     raise PublishPreconditionError("候选类目与当前商品不同，请人工核对后填写")
-                self._collect_attributes(task_id, review, raw, incoming)
-                if "skus" in review.manual_fields and "skus" in incoming:
+                self._collect_attributes(task_id, review, raw, incoming, adopting=True)
+                if replacement and "trade" in incoming and "cbuSendAddress" in review.product.trade:
+                    incoming["trade"]["cbuSendAddress"] = review.product.trade["cbuSendAddress"]
+                if (replacement or "skus" in review.manual_fields) and "skus" in incoming:
                     by_id = {sku.sku_id: sku for sku in review.product.skus if sku.sku_id}
                     by_code = {sku.sku_code: sku for sku in review.product.skus if sku.sku_code}
                     matched_keys = set()
@@ -773,7 +847,11 @@ class ListingReviewService:
                             continue
                         matched_keys.add(existing.combination_key)
                         preserved = existing.model_dump(exclude={"sale_values"})
-                        if review.sources.get("skus") != "manual_image_binding":
+                        if replacement and "skus" not in review.manual_fields:
+                            preserved = existing.model_dump(include={
+                                "combination_key", "image_url", "image_binding_key", "barcode",
+                            })
+                        elif not replacement and review.sources.get("skus") != "manual_image_binding":
                             preserved["sale_values"] = existing.sale_values
                         for field, value in preserved.items():
                             if value not in (None, "", {}):
@@ -789,7 +867,7 @@ class ListingReviewService:
                     if (
                         capability == "attributes"
                         and name in review.manual_fields
-                        and name not in {"attributes", "sale_properties", "skus"}
+                        and name not in {"attributes", "sale_properties", "skus", "category"}
                     ):
                         continue
                     product[name] = (
@@ -804,7 +882,8 @@ class ListingReviewService:
                         review.manual_fields.append(name)
                     review.sources[name] = "manual_candidate"
             review.product = WorkingProduct.model_validate(product)
-            self._apply_input_media(review)
+            if "skus" in incoming:
+                self._apply_input_media(review, measurements_only=True)
             review.pending_candidates.remove(capability)
             self._invalidate(review)
             review.issues = self._validate(review.product)
@@ -817,6 +896,8 @@ class ListingReviewService:
             self._check(review, revision)
             if review.retrying_capabilities:
                 raise PublishPreconditionError("能力重试尚未结束，暂不能确认继续")
+            if "attributes" in review.pending_candidates and review.candidates["attributes"].get("replacement_category"):
+                raise PublishPreconditionError("请先采用新类目属性候选或保留原资料")
             if not review.collection_complete:
                 raise PublishPreconditionError("自动处理尚未结束")
             if (review.measurement_choices or review.pending_measurement) and not review.product.measurement:
@@ -944,6 +1025,24 @@ class ListingReviewService:
             self._write(review)
             return True
 
+    @staticmethod
+    def _clear_category_fields(review, raw):
+        review.product.attributes = {}
+        review.product.sale_properties = {}
+        for sku in review.product.skus:
+            sku.sale_values = {}
+        fixed = AttributeFormResolver().component_values(raw)
+        for key in ("supplyType", "lightCustom", "cbuUnit"):
+            review.product.trade.pop(key, None)
+            if key in fixed:
+                review.product.trade[key] = fixed[key]
+        review.product.customization = None
+        review.manual_fields = [k for k in review.manual_fields if k != "customization"]
+        review.sources.pop("customization", None)
+        review.category_resolution = {
+            "status": "ready", "unit_fields": raw["data"].get("cbuUnit", {}).get("fields"),
+        }
+
     def select_category(self, task_id, revision, category_id):
         """更新类目并清除不再适用的选择。"""
         if self.category_service is None:
@@ -961,18 +1060,7 @@ class ListingReviewService:
                 **category.model_dump(), schema_hash=schema.schema_hash
             )
             if changed:
-                review.product.attributes = {}
-                review.product.sale_properties = {}
-                for sku in review.product.skus:
-                    sku.sale_values = {}
-                fixed = AttributeFormResolver().component_values(raw)
-                for key in ("supplyType", "lightCustom"):
-                    review.product.trade.pop(key, None)
-                    if key in fixed:
-                        review.product.trade[key] = fixed[key]
-                review.product.customization = None
-                review.manual_fields = [k for k in review.manual_fields if k != "customization"]
-                review.sources.pop("customization", None)
+                self._clear_category_fields(review, raw)
             self._sync_fields(review.product, schema)
             review.manual_fields = list(
                 dict.fromkeys(
@@ -1058,8 +1146,14 @@ class ListingReviewService:
                     issue(f"videos.{kind}", "请输入有效的 HTTP 或 HTTPS 视频地址")
         for name, attribute in draft.attributes.items():
             value = attribute.value
-            if value is None:
+            if value is None or value == "" or value == []:
+                if attribute.required:
+                    issue(f"attributes.{name}", f"请填写{attribute.label}")
                 continue
+            if attribute.options and not attribute.customizable:
+                values = value if isinstance(value, list) else [value]
+                if any(not any(v == option.value for option in attribute.options) for v in values):
+                    issue(f"attributes.{name}", f"{attribute.label}包含平台未提供的选项")
             max_items = attribute.rules.get("maxItems")
             max_length = attribute.rules.get("maxLength")
             if (

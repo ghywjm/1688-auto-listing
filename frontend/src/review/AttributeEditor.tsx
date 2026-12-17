@@ -8,6 +8,10 @@ export default function AttributeEditor({ review, disabled, path, api, onSaved, 
   onSaved: (review: Review) => void; onDirty: (dirty: boolean) => void
 }) {
   const [changes, setChanges] = useState<Attributes>({})
+  const [specs, setSpecs] = useState<Record<string, (string | number | null)[]>>({})
+  const skus = review.product.skus ?? []
+  const columns = Object.entries(review.product.sale_properties ?? {})
+  const specsChanged = Object.keys(specs).length > 0
   const [custom, setCustom] = useState<Review['product']['custom_attributes']>()
   const customRows = custom ?? review.product.custom_attributes ?? []
   const customChanged = custom !== undefined
@@ -17,11 +21,12 @@ export default function AttributeEditor({ review, disabled, path, api, onSaved, 
   const unitValue = editedUnit ?? unit?.value ?? ''
   const unitChanged = !!unit && unitValue !== unit.value
   const attributesChanged = Object.keys(changes).length > 0
-  const dirty = attributesChanged || unitChanged || customChanged
+  const dirty = attributesChanged || unitChanged || customChanged || specsChanged
   const incomplete = customRows.some(row => !row.propName.trim() || !row.text.trim())
   const save = useMutation({
     mutationFn: () => api<Review>(path, json('PATCH', {
       expected_revision: review.revision, changes: {
+        ...(specsChanged && { sku_specifications: specs }),
         ...(customChanged && { custom_attributes: customRows }),
         ...(attributesChanged && { attributes: { ...review.product.attributes, ...changes } }),
         ...(unitChanged && { trade: { ...review.product.trade, cbuUnit: { unit: unitValue.trim() } } }),
@@ -30,6 +35,7 @@ export default function AttributeEditor({ review, disabled, path, api, onSaved, 
     onSuccess: updated => {
       onSaved(updated)
       setChanges({})
+      setSpecs({})
       setCustom(undefined)
       setEditedUnit(undefined)
       setStatus('属性已保存')
@@ -106,6 +112,45 @@ export default function AttributeEditor({ review, disabled, path, api, onSaved, 
           onChange={event => update(id, event.target.value, event.target.value)} />}
       </div>
     })}
+    {columns.length > 0 && skus.length > 0 && <section className="mt-4" aria-label="SKU 销售规格">
+      <h3 className="text-[14px]">SKU 销售规格</h3>
+      <p className="hint">按商家编码填写，每个 SKU 的规格组合需唯一。</p>
+      <div className="max-h-80 overflow-auto">
+        {skus.map((sku, index) => {
+          const code = sku.sku_code || sku.combination_key
+          return <div key={sku.combination_key} className="mt-2 rounded-xl border border-solid border-line p-3">
+            <b className="break-all text-[13px]">{code}</b>
+            <div className="mt-2 grid gap-3 sm:grid-cols-2">{columns.map(([name, prop]) => {
+              const options = prop.options ?? []
+              const value = specs[name] ? specs[name][index] : sku.sale_values?.[name]
+              const selected = options.findIndex(item => item.value === value)
+              const custom = selected < 0 && value != null
+              const label = `${code} ${prop.label}`
+              function edit(next: string | number | null) {
+                const values = specs[name]?.slice() ?? skus.map(row => row.sale_values?.[name] ?? null)
+                values[index] = next
+                setSpecs({ ...specs, [name]: values })
+              }
+              return <div key={name} className="min-w-0 text-[13px]">
+                {prop.label}{prop.required && <span className="ml-2 text-muted">必填</span>}
+                {options.length > 0 && <select className={control} aria-label={label} disabled={disabled || save.isPending}
+                  value={custom ? 'custom' : selected < 0 ? '' : selected} onChange={event => {
+                    const key = event.target.value
+                    edit(key === '' ? null : key === 'custom' ? '' : options[Number(key)].value)
+                  }}>
+                  <option value="">请选择{prop.label}</option>
+                  {options.map((option, i) => <option key={i} value={i}>{option.text}</option>)}
+                  {prop.customizable && <option value="custom">自定义</option>}
+                </select>}
+                {(!options.length || (prop.customizable && custom)) && <input className={control}
+                  aria-label={options.length ? `${label}自定义值` : label} value={value ?? ''}
+                  disabled={disabled || save.isPending} onChange={event => edit(event.target.value)} />}
+              </div>
+            })}</div>
+          </div>
+        })}
+      </div>
+    </section>}
     <section className="mt-4" aria-label="自定义产品属性">
       <h3 className="text-[14px]">自定义产品属性</h3>
       <p className="hint">最多 3 项，内容由运营填写。</p>

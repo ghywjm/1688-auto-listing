@@ -46,6 +46,8 @@ export type UnitFields = {
 type AttributeSchema = { data?: { cbuUnit?: { fields?: UnitFields } } }
 
 export type Candidate = {
+  peer_task_id?: string | null
+  replacement_category?: { category_id: number; category_name: string; previous_id: number | null }
   unresolved_fields?: string[]
   partial_artifacts?: { current_schema?: AttributeSchema; schema_bundle?: { raw_schema?: AttributeSchema } }
   selected_title?: string | null
@@ -70,6 +72,8 @@ export type Capability = {
 export type Measurement = { sku_key: string; weight: string; dimensions: string }
 
 export type Review = {
+  input_context?: { category_id?: number; category_intent?: string }
+  category_resolution?: { status?: string; message?: string; unit_fields?: UnitFields | null }
   measurement_choices?: Partial<Record<'weight' | 'dimensions', { file: string; name: string }[]>>
   measurement_suggestions?: Measurement[]
   pending_measurement?: Omit<Measurement, 'sku_key'> | null
@@ -87,11 +91,15 @@ export type Review = {
   image_replacements?: Record<string, { preview_url: string }>
   image_generation?: { generation_revision: number; status: string }
   product: {
-    category?: { category_id: number; scene: string } | null
+    category?: { category_id: number; scene: string; name?: string } | null
     customization?: { enabled: boolean; snapshot_id: string; selections: { prop_id: number; value_ids: number[] }[] } | null
     custom_attributes?: { propName: string; text: string }[]
     title?: string
-    skus?: { combination_key: string; sku_code: string; barcode?: string; weight_g?: string; length_cm?: string; width_cm?: string; height_cm?: string }[]
+    skus?: { combination_key: string; sku_code: string; sale_values?: Record<string, string | number>; barcode?: string; weight_g?: string; length_cm?: string; width_cm?: string; height_cm?: string }[]
+    sale_properties?: Record<string, {
+      label: string; required?: boolean; customizable?: boolean
+      options?: { value: string | number; text: string }[]
+    }>
     measurement?: Measurement | Measurement[] | null
     selected_title: string
     title_candidates: string[]
@@ -107,12 +115,13 @@ export type Review = {
 
 export function reviewUnit(review: Review) {
   const candidate = review.candidates.attributes
-  const partial = candidate?.partial_artifacts
+  const different = candidate?.replacement_category && candidate.replacement_category.category_id !== review.product.category?.category_id
+  const partial = different ? undefined : candidate?.partial_artifacts
   const schema = partial?.current_schema ?? partial?.schema_bundle?.raw_schema
-  const fields = schema?.data?.cbuUnit?.fields
+  const fields = review.category_resolution?.unit_fields === undefined ? schema?.data?.cbuUnit?.fields : review.category_resolution.unit_fields
   if (fields?.visible === false || fields?.hidden || fields?.readonly || fields?.readOnly || fields?.disabled) return
   const saved = review.product.trade?.cbuUnit
-  const missing = candidate?.unresolved_fields?.includes('cbuUnit')
+  const missing = review.category_resolution?.unit_fields === undefined && !different && candidate?.unresolved_fields?.includes('cbuUnit')
   if (!fields && !missing && !saved) return
   return {
     required: !!(fields?.required || missing),

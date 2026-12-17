@@ -193,7 +193,7 @@ class AgentRunScheduler:
                     run.input_data = {
                         key: value
                         for key, value in run.input_data.items()
-                        if key not in {"resume_capability", "confirm_revision"}
+                        if key not in {"resume_capability", "confirm_revision", "replacement_category"}
                     }
                     run.input_data["resume_external"] = True
                     self.session_repo.save_agent_run(run)

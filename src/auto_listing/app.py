@@ -279,15 +279,9 @@ def build_jushuitan_client(
     )
 
 
-def build_attribute_dependencies(settings, http_client, alibaba_client, *, operations_workbook=None):
-    """装配属性链路的共享平台客户端、独立同行服务和模型筛选器。"""
-    from auto_listing.agent.attribute_capability_graph import AttributeCapabilityDependencies
-    from auto_listing.adapters.jushuitan_facts_gateway import JushuitanFactsGatewayAdapter
+def build_peer_collector(settings, http_client):
     from auto_listing.adapters.peer_attribute_http import PeerAttributeHttpAdapter
-    from auto_listing.services.peer_attribute_relevance import PeerAttributeRelevanceEvaluator
 
-    alibaba = alibaba_client
-    jst = build_jushuitan_client(settings, http_client)
     base, key = (
         settings.peer_attribute_base_url.strip(),
         _secret_value(settings.peer_attribute_api_key),
@@ -296,11 +290,21 @@ def build_attribute_dependencies(settings, http_client, alibaba_client, *, opera
         raise ExternalConfigurationError(
             "同行属性服务需要同时配置 PEER_ATTRIBUTE_BASE_URL 和 PEER_ATTRIBUTE_API_KEY"
         )
+    return PeerAttributeHttpAdapter(base, key, client=http_client) if base else None
+
+
+def build_attribute_dependencies(settings, http_client, alibaba_client, *, operations_workbook=None):
+    """装配属性链路的共享平台客户端、独立同行服务和模型筛选器。"""
+    from auto_listing.agent.attribute_capability_graph import AttributeCapabilityDependencies
+    from auto_listing.adapters.jushuitan_facts_gateway import JushuitanFactsGatewayAdapter
+    from auto_listing.services.peer_attribute_relevance import PeerAttributeRelevanceEvaluator
+
+    jst = build_jushuitan_client(settings, http_client)
     return AttributeCapabilityDependencies(
-        category_service=CategoryService(alibaba) if alibaba else None,
+        category_service=CategoryService(alibaba_client) if alibaba_client else None,
         jushuitan_gateway=JushuitanFactsGatewayAdapter(jst) if jst else None,
-        peer_collector=PeerAttributeHttpAdapter(base, key, client=http_client) if base else None,
-        customization_gateway=alibaba,
+        peer_collector=build_peer_collector(settings, http_client),
+        customization_gateway=alibaba_client,
         peer_relevance_evaluator=PeerAttributeRelevanceEvaluator(),
         poll_interval_seconds=settings.peer_attribute_poll_interval_seconds,
         poll_timeout_seconds=settings.peer_attribute_poll_timeout_seconds,
@@ -522,6 +526,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
                 asset_store=session_asset_store,
                 resume_external=bool(input_data.get("resume_external", False)),
                 resume_capability=retry_capability,
+                replacement_category=input_data.get("replacement_category"),
                 confirm_revision=input_data.get("confirm_revision"),
                 publish_confirmed=bool(input_data.get("publish_confirmed", False)),
                 command_id=input_data.get("command_id"),
@@ -627,6 +632,7 @@ def run_server(settings: Settings, host: str | None, port: int | None) -> None:
                 publish,
                 settings.resolved_input_dir,
                 operations_workbook_for_shop(settings.resolved_operations_workbook, shop_id),
+                peer_collector=build_peer_collector(settings, http_client),
             )
             reviews.image_generation_repository = image_repository
             return ShopRuntime(

@@ -200,6 +200,32 @@ async def test_retry_schedules_only_parent_command_without_peer_id_or_sibling_re
 
 
 @pytest.mark.asyncio
+async def test_category_retry_verifies_shop_leaf_before_consuming_attempt(tmp_path):
+    from unittest.mock import Mock
+    from auto_listing.domain.errors import CategorySelectionError
+    from auto_listing.domain.marketplace import CategorySelection
+
+    service, repo, _, scheduler, _ = _command_service(tmp_path)
+    repo.save(AgentSession(session_id="retry", active_task_id="TASK"))
+    service.available_actions_provider = lambda *_: {"resume"}
+    service.listing_review_service = Mock()
+    begin = service.listing_review_service.begin_retry
+    begin.return_value.product.category.category_id = 3
+    category = Mock()
+    category.resolve_leaf.side_effect = [CategorySelectionError("非叶子"), CategorySelection(category_id=4, name="灯笼", scene="popular")]
+    args = dict(expected_revision=7, category_id=4, category_service=category)
+    with pytest.raises(CategorySelectionError):
+        await service.resume_capability("retry", "attributes", **args)
+    begin.assert_not_called()
+    assert not scheduler.schedule_calls
+    await service.resume_capability("retry", "attributes", **args)
+    begin.assert_called_once_with("TASK", "attributes", expected_revision=7, category_id=4)
+    assert scheduler.schedule_calls[0][1]["replacement_category"] == {
+        "category_id": 4, "name": "灯笼", "scene": "popular", "previous_id": 3,
+    }
+
+
+@pytest.mark.asyncio
 async def test_schedule_failure_releases_retry_flag_and_budget(tmp_path):
     """没有启动执行的调度失败不能永久占用重试标记与人工次数。"""
     from unittest.mock import Mock, AsyncMock

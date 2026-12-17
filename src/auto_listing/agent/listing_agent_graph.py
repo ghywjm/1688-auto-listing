@@ -274,6 +274,7 @@ async def run_listing_agent(
     review_service=None,
     resume_external=False,
     resume_capability=None,
+    replacement_category=None,
     confirm_revision=None,
     publish_confirmed=False,
     command_id=None,
@@ -330,7 +331,14 @@ async def run_listing_agent(
                         "capability": resume_capability,
                         "command_id": command_id,
                     }
-                    if resume_capability == "attributes" and review_service is not None:
+                    if resume_capability == "attributes" and replacement_category:
+                        action["review_category"] = {
+                            "category_id": replacement_category["category_id"],
+                            "category_name": replacement_category["name"],
+                            "scene": replacement_category["scene"],
+                            "previous_id": replacement_category.get("previous_id"),
+                        }
+                    elif resume_capability == "attributes" and review_service is not None:
                         review = review_service.get(snapshot.values["task_id"])
                         category = review.product.category
                         if "category" in review.manual_fields and category:

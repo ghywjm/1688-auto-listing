@@ -107,17 +107,23 @@ class CategoryService:
     ) -> tuple[CategorySelection, dict[str, object]]:
         """直接验证已匹配的类目并获取实时发布 Schema。"""
 
+        selection = self.resolve_leaf(category_id)
+        return selection, self.get_leaf_schema(selection)
+
+    def get_leaf_schema(self, selection: CategorySelection) -> dict[str, object]:
+        return self.gateway.get_schema(selection.category_id, selection.scene)
+
+    def resolve_leaf(self, category_id: int) -> CategorySelection:
+        """从平台核实可发布的叶子类目和场景。"""
         category_info = self.gateway.get_category(category_id)
         if not category_info.is_leaf:
             raise CategorySelectionError(f"类目 {category_id} 不是可发布的叶子类目")
         scene = scene_for_category_type(category_info.category_type)
-        schema = self.gateway.get_schema(category_id, scene)
-        selection = CategorySelection(
+        return CategorySelection(
             category_id=category_id,
             name=category_info.name,
             scene=scene,
         )
-        return selection, schema
 
     def get_sub_schema(
         self,

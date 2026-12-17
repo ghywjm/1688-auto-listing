@@ -272,9 +272,129 @@ test('类目授权按需展开，恢复属性后重新读取能力状态并移�
   await page.getByRole('button', { name: '收起授权详情' }).click()
   await expect(panel).toBeHidden()
   await page.getByRole('button', { name: '恢复属性' }).click()
+  await page.getByRole('button', { name: '按原类目恢复' }).click()
   await expect(page.getByText('正在恢复属性…')).toBeVisible()
   await expect(page.getByRole('button', { name: '恢复属性' })).toHaveCount(0)
   expect(requests.filter(key => key.startsWith('POST '))).toEqual([resume])
+})
+
+test('更换类目先展示同行，关闭不重试，提交仅携带新类目和资料版本', async ({ page }) => {
+  const resume = 'POST /api/v2/agent/sessions/s-2/capabilities/attributes/resume'
+  const base = '/api/v2/tasks/F%2B2/review'
+  const requests = await mockApi(page, {
+    ...detail,
+    [`GET ${base}`]: { json: { ...review, product: { ...review.product, category: { category_id: 3, name: '鞭炮挂件' } },
+      candidates: { attributes: { peer_task_id: 'job' } } } },
+    'GET /api/v2/agent/sessions/s-2/capabilities': { json: { capabilities: [{
+      name: 'attributes', technical_status: 'FAILED', business_status: 'FAILED',
+      available_actions: ['resume'], remaining_attempts: 1, last_error: '类目不匹配',
+    }] } },
+    [`GET ${base}/peers`]: { json: [
+      { rank: 1, category: '对联/春联', title: '新春装饰', sales: '月销128件', url: 'https://detail.1688.com/offer/123.html' },
+      { rank: 2, title: '旧记录' },
+    ] },
+    [`GET ${base}/categories?keyword=${encodeURIComponent('春联')}`]: { json: [
+      { category_id: 3, name: '鞭炮挂件', is_leaf: true }, { category_id: 4, name: '对联/春联', is_leaf: true },
+    ] },
+    [resume]: { status: 409, json: { detail: '资料已被修改' } },
+  })
+  await page.goto('/03-detail.html?task_id=F%2B2')
+  const open = page.getByRole('button', { name: '恢复属性' })
+  await open.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('对联/春联 · 1')
+  await expect(dialog).toContainText('类目未记录 · 1')
+  await dialog.getByText('查看商品链接和销量').click()
+  await expect(dialog.getByRole('link', { name: '新春装饰' })).toHaveAttribute('href', 'https://detail.1688.com/offer/123.html')
+  await expect(dialog.getByText(/月销128件/)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  expect(requests.filter(key => key.startsWith('POST '))).toEqual([])
+  await open.click()
+  await dialog.getByRole('button', { name: '更换类目' }).click()
+  const submit = dialog.getByRole('button', { name: '确认换类目并重新采集' })
+  await expect(submit).toBeDisabled()
+  await dialog.getByLabel('搜索 1688 叶子类目').fill('春联')
+  await dialog.getByRole('button', { name: '搜索' }).click()
+  await expect(dialog.getByRole('radio', { name: /鞭炮挂件/ })).toBeDisabled()
+  await dialog.getByRole('radio', { name: /对联/ }).check()
+  const request = page.waitForRequest(req => req.url().endsWith('/attributes/resume'))
+  await submit.click()
+  expect((await request).postDataJSON()).toEqual({ expected_revision: 3, category_id: 4 })
+  await expect(dialog.getByRole('alert')).toContainText('资料已被修改')
+  expect(requests.filter(key => key.startsWith('POST '))).toEqual([resume])
+})
+
+test('重试用尽后可读取当前类目表单并手填，保存使用新版本且不重新采集', async ({ page }) => {
+  const base = '/api/v2/tasks/F%2B2/review'
+  const loaded = { ...review, revision: 4, product: { ...review.product, attributes: {
+    'p-10': { label: '材质', required: true, value: null, options: [{ text: '纸', value: 2 }] },
+  } } }
+  const requests = await mockApi(page, {
+    ...detail,
+    'GET /api/v2/agent/sessions/s-2/capabilities': { json: { capabilities: [{
+      name: 'attributes', technical_status: 'FAILED', business_status: 'FAILED',
+      available_actions: [], remaining_attempts: 0, last_error: '未采集到同行',
+    }] } },
+    [`POST ${base}/input-category`]: { json: loaded },
+    [`PATCH ${base}`]: { json: { ...loaded, revision: 5 } },
+  })
+  await page.goto('/03-detail.html?task_id=F%2B2')
+  await page.getByRole('button', { name: '手动填写属性' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('button', { name: '原类目恢复' })).toBeDisabled()
+  await dialog.getByRole('button', { name: '读取官方表单' }).click()
+  await dialog.getByLabel(/材质/).selectOption({ label: '纸' })
+  const patch = page.waitForRequest(req => req.method() === 'PATCH')
+  await dialog.getByRole('button', { name: '保存属性' }).click()
+  expect((await patch).postDataJSON()).toMatchObject({ expected_revision: 4, changes: {
+    attributes: { 'p-10': { value: 2, text: '纸' } },
+  } })
+  await expect(dialog.getByText('属性已保存')).toBeVisible()
+  expect(requests.filter(key => key.startsWith('POST '))).toEqual([`POST ${base}/input-category`])
+})
+
+test('重试用尽后切换官方类目并补填 SKU 规格，不触发采集', async ({ page }) => {
+  const base = '/api/v2/tasks/F%2B2/review'
+  const loaded = { ...review, revision: 4, product: { ...review.product,
+    category: { category_id: 4, name: '对联/春联', scene: 'popular' },
+    attributes: {}, skus: [{ sku_code: 'A01', combination_key: 'first', sale_values: {} }],
+    sale_properties: {
+      color: { label: '颜色', required: true, options: [{ text: '红色', value: 11 }], values: [] },
+      size: { label: '尺寸', customizable: true, values: [] },
+    },
+  } }
+  const requests = await mockApi(page, {
+    ...detail,
+    'GET /api/v2/agent/sessions/s-2/capabilities': { json: { capabilities: [{
+      name: 'attributes', technical_status: 'FAILED', business_status: 'FAILED',
+      available_actions: [], remaining_attempts: 0, last_error: '类目不匹配',
+    }] } },
+    [`GET ${base}/categories?keyword=${encodeURIComponent('春联')}`]: { json: [
+      { category_id: 4, name: '对联/春联', is_leaf: true },
+    ] },
+    [`POST ${base}/category`]: { json: loaded },
+    [`PATCH ${base}`]: { json: { ...loaded, revision: 5 } },
+  })
+  await page.goto('/03-detail.html?task_id=F%2B2')
+  await page.getByRole('button', { name: '手动填写属性' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: '更换类目' }).click()
+  await dialog.getByLabel('搜索 1688 叶子类目').fill('春联')
+  await dialog.getByRole('button', { name: '搜索' }).click()
+  await dialog.getByRole('radio', { name: /对联/ }).check()
+  const request = page.waitForRequest(req => req.url().endsWith('/review/category'))
+  await dialog.getByRole('button', { name: '确认切换类目并手填' }).click()
+  expect((await request).postDataJSON()).toEqual({ expected_revision: 3, category_id: 4 })
+  await expect(dialog).toContainText('当前类目 · 对联/春联（4）')
+  await dialog.getByLabel('A01 颜色').selectOption({ label: '红色' })
+  await dialog.getByLabel('A01 尺寸').fill('80cm')
+  const patch = page.waitForRequest(req => req.method() === 'PATCH')
+  await dialog.getByRole('button', { name: '保存属性' }).click()
+  expect((await patch).postDataJSON()).toEqual({ expected_revision: 4, changes: {
+    sku_specifications: { color: [11], size: ['80cm'] },
+  } })
+  expect(requests.filter(key => key.startsWith('POST '))).toEqual([`POST ${base}/category`])
 })
 
 test('审核、能力和生图服务分别报错时仍可读取任务并进入关联页面', async ({ page }) => {

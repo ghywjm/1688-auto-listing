@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -206,6 +207,10 @@ class AgentSessionCommandService:
         self,
         session_id: str,
         capability: CapabilityName,
+        *,
+        expected_revision: int | None = None,
+        category_id: int | None = None,
+        category_service=None,
     ) -> CommandResult:
         """从同一个主 Agent checkpoint 恢复指定能力。"""
         session = self._require_committed_session(session_id)
@@ -215,7 +220,21 @@ class AgentSessionCommandService:
             "user_instruction": "",
             "resume_capability": capability,
         }
-        if self.listing_review_service is not None:
+        if category_id is not None:
+            if capability != "attributes" or self.listing_review_service is None:
+                raise AgentSessionCommandError("只有属性恢复支持更换类目")
+            if category_service is None:
+                raise AgentSessionCommandError("1688 类目服务未配置")
+            leaf = await asyncio.to_thread(category_service.resolve_leaf, category_id)
+            review = self.listing_review_service.begin_retry(
+                session.active_task_id, capability,
+                expected_revision=expected_revision, category_id=category_id,
+            )
+            input_data["replacement_category"] = {
+                **leaf.model_dump(mode="json"),
+                "previous_id": review.product.category.category_id if review.product.category else None,
+            }
+        elif self.listing_review_service is not None:
             self.listing_review_service.begin_retry(session.active_task_id, capability)
         try:
             run_id = await self.agent_run_scheduler.schedule_run(

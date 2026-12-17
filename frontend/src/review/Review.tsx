@@ -12,7 +12,7 @@ import AttributeEditor from './AttributeEditor'
 import Customization from './Customization'
 
 type Feedback = { text: string; kind?: 'ok' | 'error' }
-type Action = { kind: 'adopt' } | { kind: 'save' | 'confirm'; title: string }
+type Action = { kind: 'adopt' | 'keep' } | { kind: 'save' | 'confirm'; title: string }
 
 const candidate = 'mt-2.5 flex items-center justify-between gap-3 rounded-[14px] border border-solid border-line px-3.5 py-3 break-normal wrap-anywhere [&>div]:min-w-0 [&>.tag]:shrink-0'
 
@@ -47,6 +47,7 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
   })
   const task = useQuery({ queryKey: shopQueryKey('task', taskId), queryFn: () => api<Task>(taskPath(taskId)), enabled: !!taskId })
   const review = query.data
+  const pendingReplacement = review?.pending_candidates.includes('attributes') && review.candidates.attributes?.replacement_category
   const unit = review && !review.pending_candidates.includes('attributes') ? reviewUnit(review) : undefined
   const pricing = review?.product.pricing
   const error = taskError ?? query.error ?? task.error
@@ -100,13 +101,13 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
   const change = useMutation({
     mutationFn: async (action: Action) => {
       if (!review) return
-      if (action.kind === 'adopt') {
-        setAttributeStatus({ text: '正在采用属性候选…' })
-        const updated = await api<Review>(`${path}/candidates/attributes/adopt`, json('POST', {
+      if (!('title' in action)) {
+        setAttributeStatus({ text: action.kind === 'adopt' ? '正在采用属性候选…' : '正在保留原资料…' })
+        const updated = await api<Review>(`${path}/candidates/attributes/${action.kind}`, json('POST', {
           expected_revision: review.revision,
         }))
         client.setQueryData(reviewKey, updated)
-        setAttributeStatus({ text: '属性候选已采用', kind: 'ok' })
+        setAttributeStatus({ text: action.kind === 'adopt' ? '属性候选已采用' : '已保留原资料，可继续手动填写', kind: 'ok' })
         return
       }
 
@@ -127,8 +128,8 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
       }
     },
     onError: (err, action) => {
-      if (action.kind === 'adopt') {
-        setAttributeStatus({ text: `属性采用失败：${err.message}`, kind: 'error' })
+      if (action.kind === 'adopt' || action.kind === 'keep') {
+        setAttributeStatus({ text: `${action.kind === 'adopt' ? '属性采用' : '保留原资料'}失败：${err.message}`, kind: 'error' })
       } else {
         const text = `${action.kind === 'save' ? '标题保存失败' : '确认没有成功'}：${err.message}`
         setTitleStatus({ text, kind: 'error' })
@@ -158,7 +159,7 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
           : review ? <span data-confirm-policy="">{manual ? policyText(review.publish_policy) : '确认并校验通过后将自动发布到 1688'}</span>
             : '正在读取商品资料与发布设置…'}</p>
       </div>
-      <Button className="btn" data-confirm="" isDisabled={disabled || !!photos || (needsPhotos && (!saved || !complete)) || attributesDirty || !!(unit?.required && !unit.value.trim())}
+      <Button className="btn" data-confirm="" isDisabled={disabled || !!pendingReplacement || !!photos || (needsPhotos && (!saved || !complete)) || attributesDirty || !!(unit?.required && !unit.value.trim())}
         onPress={() => change.mutate({ kind: 'confirm', title }, {
           // 仅当前审阅页仍在显示时处理跳转和弹窗，切店后不打断新页面。
           onSuccess: () => void navigate(href('assembly')),
@@ -206,8 +207,9 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
         <h2>属性</h2>
         <div data-attrs="">
           {review ? <>
-            <Attributes review={review} disabled={disabled} onAdopt={() => change.mutate({ kind: 'adopt' })} />
-            {!review.pending_candidates.includes('attributes') && (unit || Object.keys(review.product.attributes).length > 0) && <AttributeEditor review={review} disabled={disabled}
+            {review.product.category && <p className="hint">当前类目 · {review.product.category.name}（{review.product.category.category_id}）</p>}
+            <Attributes review={review} disabled={disabled} onChoose={kind => change.mutate({ kind })} />
+            {!review.pending_candidates.includes('attributes') && (unit || Object.keys(review.product.attributes).length > 0 || Object.keys(review.product.sale_properties ?? {}).length > 0) && <AttributeEditor review={review} disabled={disabled}
               path={path} api={api} onSaved={updated => client.setQueryData(reviewKey, updated)} onDirty={setAttributesDirty} />}
             <p className="action-feedback" data-attribute-save-status="" role="status" data-kind={attributeStatus.kind}>{attributeStatus.text}</p>
           </> : <div className={candidate}><b>正在读取属性…</b></div>}
@@ -349,11 +351,12 @@ export default function ReviewPage({ taskId, taskError }: TaskProps) {
   </Page>
 }
 
-function Attributes({ review, disabled, onAdopt }: { review: Review; disabled: boolean; onAdopt: () => void }) {
+function Attributes({ review, disabled, onChoose }: { review: Review; disabled: boolean; onChoose: (kind: 'adopt' | 'keep') => void }) {
   const { href } = usePageRoute()
   const { failures } = review
   const issues = review.issues.filter(issue => issue.field !== 'measurement' && !issue.field.startsWith('images.'))
   const pending = review.pending_candidates.includes('attributes')
+  const replacement = review.candidates.attributes?.replacement_category
   const attributes = pending ? review.candidates.attributes?.output?.cat_prop : {}
   const entries = Object.entries(attributes ?? {}).map(([id, attr]) => {
     const value = attr.text || attr.value
@@ -369,13 +372,17 @@ function Attributes({ review, disabled, onAdopt }: { review: Review; disabled: b
   const preparation = failures.preparation || issues.find(issue => issue.field === 'preparation')?.message
   const authorization = preparation && categoryAuthorizationError(preparation)
   if (!pending && !failure && !issues.length && !failures.operations && !preparation) {
-    return unit || Object.keys(review.product.attributes).length ? null : <p className="hint">暂无属性</p>
+    return unit || Object.keys(review.product.attributes).length || Object.keys(review.product.sale_properties ?? {}).length ? null : <p className="hint">暂无属性</p>
   }
 
   return <>
-    {pending && <div className={candidate}>
-      <b>待采用</b>
-      <Button className="btn ghost" data-adopt-attributes="" isDisabled={disabled} onPress={onAdopt}>采用属性候选</Button>
+    {pending && <div className={`${candidate} flex-wrap`}>
+      <div><b>待采用{replacement && ` · ${replacement.category_name}（${replacement.category_id}）`}</b>
+        {replacement && <p className="hint">请先选择是否切换发布类目。采用后将替换属性、计量单位和定制选项，请复核 SKU 规格和报价。</p>}</div>
+      <div className="actions">
+        <Button className="btn" data-adopt-attributes="" isDisabled={disabled} onPress={() => onChoose('adopt')}>采用属性候选</Button>
+        <Button className="btn ghost" isDisabled={disabled} onPress={() => onChoose('keep')}>保留原资料</Button>
+      </div>
     </div>}
     {entries}
     {onlyUnit ? <p className="hint">{unit.value.trim() ? '已补填计量单位，确认资料时将重新校验。' : '请补填计量单位并保存属性。'}</p>

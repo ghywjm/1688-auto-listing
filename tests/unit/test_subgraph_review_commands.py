@@ -254,6 +254,37 @@ async def test_completed_draft_can_be_explicitly_published_through_real_services
     assert publisher.calls == 1
 
 
+def test_peer_history_uses_linked_task_and_only_returns_public_fields(service):
+    from unittest.mock import Mock
+    from fastapi.testclient import TestClient
+    from auto_listing.web.server import create_app
+
+    review = service._load("recover")
+    review.candidates["attributes"] = {"peer_task_id": "bound"}
+    service._write(review)
+    service.peer_collector = Mock()
+    service.peer_collector.poll.return_value = {"result": {
+        "products": [{"search_rank": 3, "offer_id": "212", "category": {"observed_leaf_category": "灯笼"}}],
+        "skipped_products": [
+            {"search_rank": 2, "offer_id": "111", "message": "内部错误", "sales_display_text": "月销10件",
+             "category": {"observed_leaf_category": "对联/春联", "category_path": "节庆 > 对联/春联"}},
+            {"search_rank": 1, "offer_id": "legacy", "detail_url": "https://example.test"},
+        ],
+    }}
+    app = create_app(task_repository=service.tasks, listing_review_service=service)
+    with TestClient(app) as client:
+        response = client.get("/api/v2/tasks/recover/review/peers?peer_task_id=other")
+    assert response.status_code == 200
+    rows = response.json()
+    assert [row["category"] for row in rows] == [None, "对联/春联", "灯笼"]
+    assert rows[0]["url"] is None
+    assert rows[1]["url"] == "https://detail.1688.com/offer/111.html"
+    assert rows[1]["sales"] == "月销10件"
+    assert "message" not in rows[1]
+    service.peer_collector.poll.assert_called_once_with("bound")
+    service.peer_collector.submit.assert_not_called()
+
+
 def test_review_confirm_api_queues_parent_and_candidate_adoption(service, tmp_path):
     """确认接口要求明确授权，复用父图调度；候选采用沿资料版本保存。"""
     from unittest.mock import AsyncMock

@@ -2,12 +2,16 @@
 
 import re
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request, UploadFile, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, JsonValue
 from auto_listing.web.shop_scope import shop_runtime
 
 from auto_listing.domain.errors import (
+    AlibabaApiError,
+    AlibabaResponseError,
+    CategorySelectionError,
     DraftNotFoundError,
     PublishPreconditionError,
     RevisionConflictError,
@@ -15,6 +19,7 @@ from auto_listing.domain.errors import (
     PublishUnknownError,
     PublishRejectedError,
     AssetValidationError,
+    UnsupportedCategoryTypeError,
 )
 
 
@@ -61,7 +66,12 @@ def create_listing_review_router():
             raise HTTPException(409, str(exc)) from exc
         except PublishUnknownError as exc:
             raise HTTPException(409, str(exc)) from exc
-        except (PublishRejectedError, AssetValidationError) as exc:
+        except (
+            PublishRejectedError,
+            AssetValidationError,
+            CategorySelectionError,
+            UnsupportedCategoryTypeError,
+        ) as exc:
             raise HTTPException(422, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
@@ -106,9 +116,12 @@ def create_listing_review_router():
     @router.post("/category")
     def set_category(task_id: str, body: ReviewCategoryRequest, request: Request):
         """按指定版本切换类目。"""
-        return invoke(
-            service(request).select_category, task_id, body.expected_revision, body.category_id
-        )
+        try:
+            return invoke(
+                service(request).select_category, task_id, body.expected_revision, body.category_id
+            )
+        except (AlibabaApiError, AlibabaResponseError) as exc:
+            raise HTTPException(502, "无法读取 1688 类目表单，请检查当前店铺授权后重试") from exc
 
     @router.post("/input-category")
     def input_category(task_id: str, body: ReviewVersionRequest, request: Request):
@@ -141,6 +154,35 @@ def create_listing_review_router():
                 return {"raw_schema": raw, "normalized_schema": normalized.model_dump(mode="json")}
         return {}
 
+    @router.get("/peers")
+    def peers(task_id: str, request: Request):
+        """仅展示当前任务关联的图搜结果，不触发采集或登录恢复。"""
+        current = service(request)
+        review = invoke(current.get, task_id)
+        peer_id = (review.candidates.get("attributes") or {}).get("peer_task_id")
+        if not peer_id:
+            return []
+        if current.peer_collector is None:
+            raise HTTPException(503, "同行采集服务未配置")
+        try:
+            result = current.peer_collector.poll(peer_id).get("result") or {}
+        except (httpx.HTTPError, ValueError) as exc:
+            raise HTTPException(502, "暂时无法读取本次同行记录") from exc
+        rows = []
+        for item in [*result.get("products", []), *result.get("skipped_products", [])]:
+            category = item.get("category") or {}
+            offer = str(item.get("offer_id") or "")
+            rows.append({
+                "rank": item.get("search_rank"),
+                "title": item.get("title") or offer,
+                "url": f"https://detail.1688.com/offer/{offer}.html" if offer.isdecimal() else None,
+                "sales": item.get("sales_display_text"),
+                "category": category.get("observed_leaf_category"),
+                "path": category.get("category_path"),
+                "reason": item.get("skip_reason"),
+            })
+        return sorted(rows, key=lambda row: row["rank"] or float("inf"))
+
     @router.get("/categories")
     def categories(task_id: str, request: Request, keyword: str = Query(min_length=1)):
         """按关键词查找类目候选。"""
@@ -148,7 +190,10 @@ def create_listing_review_router():
         current.tasks.load(task_id)
         if current.category_service is None:
             raise HTTPException(503, "类目服务未配置")
-        return invoke(current.category_service.search, keyword)
+        try:
+            return invoke(current.category_service.search, keyword)
+        except (AlibabaApiError, AlibabaResponseError) as exc:
+            raise HTTPException(502, "无法搜索 1688 类目，请检查当前店铺授权后重试") from exc
 
     @router.get("/customization")
     def customization(task_id: str, request: Request):
@@ -251,6 +296,11 @@ def create_listing_review_router():
     async def publish(task_id: str, body: PublishReviewRequest, request: Request):
         """明确授权当前资料完成组装和发布。"""
         return await confirm_review(task_id, body, request, publish=True)
+
+    @router.post("/candidates/attributes/keep")
+    def keep_attributes(task_id: str, body: ReviewVersionRequest, request: Request):
+        """保留现有类目和属性，允许继续编辑。"""
+        return invoke(service(request).keep_current_attributes, task_id, body.expected_revision)
 
     @router.post("/candidates/{capability}/adopt")
     def adopt(task_id: str, capability: str, body: ReviewVersionRequest, request: Request):

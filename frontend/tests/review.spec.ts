@@ -36,6 +36,10 @@ async function openReview(page: Page, fields: Partial<Review> = {}, state = 'REV
           product: { ...review.product, attributes: review.candidates.attributes!.output!.cat_prop! } }
         return route.fulfill({ json: review })
       }
+      if (method === 'POST' && path === `${reviewPath}/candidates/attributes/keep`) {
+        review = { ...review, revision: review.revision + 1, pending_candidates: [] }
+        return route.fulfill({ json: review })
+      }
       if (method === 'POST' && path === `${reviewPath}/confirm`) return route.fulfill({ json: {} })
     }
     return route.fulfill({ status: 404, json: { detail: '未配置此接口' } })
@@ -44,6 +48,19 @@ async function openReview(page: Page, fields: Partial<Review> = {}, state = 'REV
   await expect(page.getByRole('heading', { name: '商品图片' })).toBeVisible()
   return writes
 }
+
+test('新类目待选择时阻止确认，保留原资料后可以继续编辑', async ({ page }) => {
+  const writes = await openReview(page, {
+    product: { ...product, category: { category_id: 3, name: '收纳箱', scene: 'popular' } },
+    candidates: { attributes: { replacement_category: { previous_id: 3, category_id: 4, category_name: '收纳袋' } } },
+  })
+  await expect(page.getByText('待采用 · 收纳袋（4）')).toBeVisible()
+  await expect(page.locator('[data-confirm]')).toBeDisabled()
+  await page.getByRole('button', { name: '保留原资料' }).click()
+  await expect(page.getByLabel('容量')).toHaveValue('30L')
+  await expect(page.locator('[data-confirm]')).toBeEnabled()
+  expect(writes).toEqual([{ method: 'POST', path: `${reviewPath}/candidates/attributes/keep`, body: { expected_revision: 7 } }])
+})
 
 test('计量单位缺失时允许单独补填，保留其他交易字段并在刷新后回显', async ({ page }) => {
   const trade = { quotationType: { value: 2, text: '按数量报价' } }
