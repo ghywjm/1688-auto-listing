@@ -169,9 +169,13 @@ class ListingReviewService:
                     intro_video_local_path=videos.get("intro_video"),
                 )
                 review.sources["videos"] = "automatic"
+        groups = [[e for e in files if e["slot"] == slot] for slot in MEASUREMENT_SLOTS]
+        if "measurement" not in review.manual_fields and "trade" not in review.manual_fields:
+            logistics = review.product.trade.get("officialLogistics")
+            if isinstance(logistics, dict):
+                logistics["measuredImageVerify"] = all(groups)
         if "measurement" in review.manual_fields:
             return
-        groups = [[e for e in files if e["slot"] == slot] for slot in MEASUREMENT_SLOTS]
         if not all(groups):
             return
         skus = review.product.skus

@@ -25,6 +25,7 @@ from auto_listing.agent.title_capability_graph import (
 from auto_listing.domain.agent_session import AgentSession, AgentSessionStatus, PublishPolicy
 from auto_listing.domain.attribute_capability import AttributeCapabilityResult
 from auto_listing.domain.errors import AssetPendingError
+from auto_listing.domain.task_input import MEASUREMENT_SLOTS
 from auto_listing.domain.title_capability import (
     BusinessStatus,
     ExecutionStatus,
@@ -44,6 +45,7 @@ class ListingGraphState(TypedDict, total=False):
     review_category: dict | None
     sku_colors: list[str]
     sku_codes: list[str]
+    measured_image_verify: bool
     image_urls: list[str]
     product_info: str
     goal: object
@@ -404,6 +406,10 @@ async def run_listing_agent(
                         )
                         break
             context = session.product_context
+            measurement_slots = (
+                {asset.slot for asset in asset_store.list(session.session_id)}
+                if asset_store is not None else set()
+            )
             initial = {
                 "graph_version": 2,
                 "session_id": session.session_id,
@@ -414,6 +420,7 @@ async def run_listing_agent(
                 "category_intent": context.category_intent,
                 "sku_colors": context.sku_colors,
                 "sku_codes": context.sku_codes,
+                "measured_image_verify": set(MEASUREMENT_SLOTS) <= measurement_slots,
                 "image_urls": images,
                 "product_info": user_instruction,
                 "goal": session.goal,

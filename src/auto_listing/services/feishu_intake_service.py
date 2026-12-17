@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from hashlib import sha256
 from time import monotonic
@@ -63,8 +64,14 @@ class _ListingRow(BaseModel):
     category: str = Field(alias="类目", min_length=1)
     specs: str = Field(alias="参数规格", min_length=1)
     main_color: str | None = Field(alias="主规格", default=None)
-    weights: list[FeishuAttachment] = Field(alias="重量实测图", min_length=1)
-    dimensions: list[FeishuAttachment] = Field(alias="长宽高实测图", min_length=1)
+    weights: list[FeishuAttachment] = Field(alias="重量实测图", default_factory=list)
+    dimensions: list[FeishuAttachment] = Field(alias="长宽高实测图", default_factory=list)
+
+    @field_validator("weights", "dimensions", mode="before")
+    @classmethod
+    def optional_measurement_images(cls, value: object) -> object:
+        """飞书空附件或空文本统一表示未提供实测图。"""
+        return [] if value is None or isinstance(value, str) and not value.strip() else value
 
     @field_validator("colors", mode="before")
     @classmethod
@@ -246,7 +253,7 @@ class FeishuIntakeService:
         """校验商品行，将验真照片与生图素材分开提交。"""
         missing = [
             key for key, value in record.fields.items()
-            if key not in (self.received_field, SHOP_DETAIL_FIELD)
+            if key not in (self.received_field, SHOP_DETAIL_FIELD, "重量实测图", "长宽高实测图")
             and (value is None or value == [] or isinstance(value, str) and not value.strip())
         ]
         if missing:

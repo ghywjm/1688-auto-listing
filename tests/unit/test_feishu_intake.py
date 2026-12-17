@@ -408,7 +408,7 @@ async def test_blank_row_is_skipped_until_filled_in(setup_intake, caplog):
 
 @pytest.mark.parametrize(
     "field",
-    ["名称", "产品图", "细节图", "sku", "商品编码", "sku图片", "类目", "参数规格", "重量实测图", "长宽高实测图"],
+    ["名称", "产品图", "细节图", "sku", "商品编码", "sku图片", "类目", "参数规格"],
 )
 @pytest.mark.parametrize("empty", [None, "", "   ", []])
 async def test_missing_input_waits_without_claiming_until_completed(setup_intake, field, empty):
@@ -675,21 +675,55 @@ async def test_measurement_from_feishu_to_review(setup_intake, tmp_path, codes, 
     assert restored.sources["measurement"] == "manual"
 
 
-@pytest.mark.parametrize("weight,dimensions", [
-    (["green"], []), ([], ["yellow"]), ([], []),
-])
-async def test_incomplete_measurement_pair_waits_for_correction(setup_intake, weight, dimensions):
-    """缺少实测图的商品先留在表里，补齐后再领取。"""
-    intake, feed, scheduler, _, _ = setup_intake
-    row = {**_row(), "重量实测图": [_attachment(i) for i in weight],
-           "长宽高实测图": [_attachment(i) for i in dimensions]}
+@pytest.mark.parametrize("present", [[], ["重量实测图"], ["长宽高实测图"]])
+@pytest.mark.parametrize("empty", [None, "", "   ", [], "missing"])
+async def test_optional_measurements_are_claimed_without_verification(
+    setup_intake, tmp_path, present, empty,
+):
+    """实测图选填，缺任一类时正常领取，审核和发布参数均不要求验真。"""
+    from auto_listing.services.listing_review_service import ListingReviewService
+    from auto_listing.services.payload_service import _build_logistics_weight_values
+    from auto_listing.services.attribute_result_v2_assembler import build_preflight_data_body
+    from auto_listing.storage.draft_store import DraftStore
+
+    intake, feed, scheduler, _, app = setup_intake
+    row = _row()
+    for field in ("重量实测图", "长宽高实测图"):
+        if field not in present:
+            if empty == "missing":
+                row.pop(field)
+            else:
+                row[field] = empty
     feed.pages = {0: ([("rec_partial", row)], False)}
-    assert await intake.sync_once() is None
-    assert not feed.marks and not feed.downloads
-    row.update({"重量实测图": [_attachment("green")], "长宽高实测图": [_attachment("yellow")]})
     result = await intake.sync_once()
-    assert result and feed.marks == ["rec_partial"]
+    assert result and result.run_id and feed.marks == ["rec_partial"]
     await scheduler.wait_for_run(result.run_id)
+    assert ("green" in feed.downloads) == ("重量实测图" in present)
+    assert ("yellow" in feed.downloads) == ("长宽高实测图" in present)
+    output = tmp_path / "output"
+    service = ListingReviewService(
+        app.state.task_repository, DraftStore(output), ArtifactStore(output),
+        input_dir=tmp_path / "inputs",
+    )
+    service.capture({
+        "task_id": result.task_id,
+        "draft": {
+            "skus": [{
+                "sku_code": "001", "combination_key": "001", "sale_values": {},
+                "weight_g": 58, "length_cm": 15, "width_cm": 6, "height_cm": 6,
+            }],
+            "trade": {"officialLogistics": {"measuredImageVerify": True}},
+        },
+    }, force=True)
+    review = service.get(result.task_id)
+    assert review.product.trade["officialLogistics"]["measuredImageVerify"] is False
+    assert review.product.measurement is None and review.pending_measurement is None
+    assert not any(i.field == "measurement" for i in review.issues)
+    preflight = build_preflight_data_body(review.product)["data"]
+    assert preflight["officialLogistics"]["measuredImageVerify"] is False
+    payload = _build_logistics_weight_values(review.product, preflight, {}, {})
+    assert payload["officialLogistics"]["measuredImageVerify"] is False
+    assert payload["officialLogistics"]["skuInfo"][0]["weight"] == 58
 
 
 async def test_required_shop_detail_and_extra_product_field(setup_intake):

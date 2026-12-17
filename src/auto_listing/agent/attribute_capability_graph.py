@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict
@@ -60,6 +61,7 @@ class AttributeGraphInput(TypedDict, total=False):
     product_name: str
     sku_colors: list[str]
     sku_codes: list[str]
+    measured_image_verify: bool
     category_intent: str
     review_category: dict | None
     category_name: str
@@ -368,7 +370,12 @@ def query_customization_node(state, deps):
 
 
 def fixed_config_node(state, deps):
-    return {"fixed_config": deps.policy if deps.policy is not None else load_listing_policy()}
+    """只有输入同时提供称重照和尺量照时才自动开启实测图验真。"""
+    policy = deepcopy(deps.policy) if deps.policy is not None else load_listing_policy()
+    policy["component_values"]["officialLogistics"]["measuredImageVerify"] = state.get(
+        "measured_image_verify", False
+    )
+    return {"fixed_config": policy}
 
 
 def evaluate_peer_relevance_node(state, deps):
