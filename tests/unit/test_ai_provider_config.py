@@ -111,6 +111,9 @@ def test_listing_fallback_has_independent_model_protocol_and_headers(monkeypatch
         "LISTING_MODEL_FALLBACK_BASE_URL", "LISTING_MODEL_FALLBACK_API_KEY",
         "LISTING_MODEL_FALLBACK_MODEL", "LISTING_MODEL_FALLBACK_PROTOCOL",
         "LISTING_MODEL_FALLBACK_HEADERS",
+        "LISTING_MODEL_FALLBACK_2_BASE_URL", "LISTING_MODEL_FALLBACK_2_API_KEY",
+        "LISTING_MODEL_FALLBACK_2_MODEL", "LISTING_MODEL_FALLBACK_2_PROTOCOL",
+        "LISTING_MODEL_FALLBACK_2_HEADERS",
     ):
         monkeypatch.delenv(name, raising=False)
     settings = Settings(
@@ -123,6 +126,9 @@ def test_listing_fallback_has_independent_model_protocol_and_headers(monkeypatch
         listing_model_fallback_model="gpt-6.1-sol",
         listing_model_fallback_protocol="responses",
         listing_model_fallback_headers={"originator": "test-client"},
+        listing_model_fallback_2_base_url="https://second.example/v1",
+        listing_model_fallback_2_api_key="second-key",
+        listing_model_fallback_2_model="gpt-6-luna",
     )
     importlib.import_module("auto_listing.app").configure_model_runtime_environment(settings)
     primary = get_listing_model_provider()
@@ -132,6 +138,12 @@ def test_listing_fallback_has_independent_model_protocol_and_headers(monkeypatch
     assert fallback.model == "gpt-6.1-sol"
     assert fallback.use_responses_api is True
     assert fallback.default_headers == {"originator": "test-client"}
+    second = get_listing_model_provider(fallback=2)
+    assert second.enabled and second.base_url == "https://second.example/v1"
+    assert second.api_key == "second-key"
+    assert second.model == "gpt-6-luna"
+    assert second.use_responses_api is False
+    assert second.default_headers == {}
 
 
 def test_settings_loads_and_applies_fallback_model_configuration(monkeypatch) -> None:

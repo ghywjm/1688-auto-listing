@@ -16,7 +16,54 @@ from auto_listing.services.model_fallback_service import (
     build_title_chain,
     invoke_listing_model,
 )
-from auto_listing.services.retry_service import ModelRetryConfig
+from auto_listing.services.retry_service import ModelFallbackExhaustedError, ModelRetryConfig
+
+
+@pytest.mark.parametrize(
+    ("enabled", "successful", "expected"),
+    [
+        ("abc", "a", "a"),
+        ("abc", "b", "ab"),
+        ("abc", "c", "abc"),
+        ("ac", "c", "ac"),
+        ("bc", "c", "bc"),
+        ("c", "c", "c"),
+        ("abc", "", "abccc"),
+    ],
+)
+def test_listing_provider_order(monkeypatch, enabled, successful, expected):
+    """同名 Luna 也按通道切换，只有末级在持续超时时重试。"""
+    for key, prefix in zip("abc", ("LISTING_MODEL", "LISTING_MODEL_FALLBACK", "LISTING_MODEL_FALLBACK_2")):
+        monkeypatch.setenv(f"{prefix}_BASE_URL", f"https://{key}.example/v1")
+        monkeypatch.setenv(f"{prefix}_API_KEY", key if key in enabled else "")
+        monkeypatch.setenv(f"{prefix}_HEADERS", "{}")
+    monkeypatch.setenv("LISTING_MODEL_FALLBACK_MODEL", "gpt-6.1-sol")
+    monkeypatch.setenv("LISTING_MODEL_FALLBACK_2_MODEL", "gpt-6-luna")
+    monkeypatch.setenv("MODEL_FALLBACK_API_KEY", "assistant-only")
+    calls = []
+
+    def invoke(options):
+        key = options["api_key"]
+        calls.append(key)
+        assert options["base_url"] == f"https://{key}.example/v1"
+        assert options["model"] == ("gpt-6.1-sol" if key == "b" else "gpt-6-luna")
+        if key != successful:
+            raise TimeoutError(f"timeout {key}")
+        return key
+
+    def run():
+        return invoke_listing_model(
+            model_factory=dict, model_name="gpt-6-luna", temperature=0,
+            invoke_model=invoke, retry_config=ModelRetryConfig(initial_delay=0),
+            operation="title_generator",
+        )
+
+    if successful:
+        assert run() == successful
+    else:
+        with pytest.raises(ModelFallbackExhaustedError, match="timeout a.*timeout b.*timeout c"):
+            run()
+    assert "".join(calls) == expected
 
 
 def test_fallback_model_uses_streaming_to_keep_long_requests_alive(monkeypatch) -> None:

@@ -79,7 +79,7 @@ cp .env.example .env
 - 服务：`AUTO_LISTING_API_KEY`、输出目录、输入目录和请求体上限。
 - 代码化标题使用图搜、生意参谋和搜索建议服务。
 - 代码化属性使用同行属性异步服务、聚水潭、1688 类目与 Schema 凭证。
-- `LISTING_MODEL` 统一设置关键词解析、视觉审词、关键词规划、标题生成与质检、槽位修复及同行属性筛选的模型。主通道未启用时，调用 `LISTING_MODEL_FALLBACK_*` 配置的备用通道。
+- `LISTING_MODEL` 统一设置关键词解析、视觉审词、关键词规划、标题生成与质检、槽位修复及同行属性筛选的模型。超时、限流等通道故障依次切到 `LISTING_MODEL_FALLBACK_*`（星池）、`LISTING_MODEL_FALLBACK_2_*`（GalaxyData），跳过缺少地址或密钥的通道。会话助手仍独立使用 `MODEL_FALLBACK_*`。
 - 图片：`AUTO_LISTING_IMAGE_SERVICE_BASE_URL` 与 `AUTO_LISTING_IMAGE_SERVICE_API_TOKEN` 成对配置独立生图服务；后台间隔由 `AUTO_LISTING_IMAGE_SERVICE_POLL_SECONDS` 配置。留空时手动管理图片。
 - 飞书自动入队默认关闭。将 `AUTO_LISTING_FEISHU_ENABLED` 设为 `true` 并配置来源表后，后端启动时立即检查一次，之后默认每 10 分钟检查一次。运营填齐名称（也支持列名「名称（聚水潭款式编码）」）、产品图、细节图、SKU、SKU 图片、类目、参数规格，并留空「复选框」。飞书领取不读取或上传视频。有名额时每店每轮最多接收一件商品，成功创建任务后自动勾选该行。缺资料的行等待补齐，「文本」列可空。[飞书自动入队方案](docs/design/2026-12-10-feishu-auto-intake.md)
 - 发布：1688 App Key、App Secret、Access Token、相册和运营工作簿。

@@ -227,6 +227,21 @@ class Settings(BaseSettings):
     listing_model_fallback_headers: dict[str, str] = Field(
         default_factory=dict, validation_alias="LISTING_MODEL_FALLBACK_HEADERS"
     )
+    listing_model_fallback_2_base_url: str = Field(
+        default="", validation_alias="LISTING_MODEL_FALLBACK_2_BASE_URL"
+    )
+    listing_model_fallback_2_api_key: SecretStr | None = Field(
+        default=None, validation_alias="LISTING_MODEL_FALLBACK_2_API_KEY"
+    )
+    listing_model_fallback_2_model: str = Field(
+        default="", validation_alias="LISTING_MODEL_FALLBACK_2_MODEL"
+    )
+    listing_model_fallback_2_protocol: Literal["chat_completions", "responses"] = Field(
+        default="chat_completions", validation_alias="LISTING_MODEL_FALLBACK_2_PROTOCOL"
+    )
+    listing_model_fallback_2_headers: dict[str, str] = Field(
+        default_factory=dict, validation_alias="LISTING_MODEL_FALLBACK_2_HEADERS"
+    )
     keyword_parser_temperature: float = Field(
         default=0.3,
         validation_alias=AliasChoices("KEYWORD_PARSER_TEMPERATURE"),

@@ -19,7 +19,6 @@ from auto_listing.domain.errors import ExternalConfigurationError
 from auto_listing.services.retry_service import (
     ModelRetryConfig,
     invoke_model_with_fallback,
-    retry_model_call,
 )
 
 TResult = TypeVar("TResult")
@@ -105,7 +104,7 @@ def invoke_listing_model(
     timeout_seconds: float | None = None,
     primary_model: Any | None = None,
 ) -> TResult:
-    """标题和属性优先使用主通道，主通道未启用时直接调用备用。"""
+    """按主通道、第一备用、第二备用的顺序调用，跳过未配置的通道。"""
     build_call = partial(
         build_provider_model_call,
         model_factory=model_factory,
@@ -119,14 +118,15 @@ def invoke_listing_model(
         if primary_model is not None
         else build_call(get_listing_model_provider())
     )
-    fallback_call = build_call(get_listing_model_provider(fallback=True))
-    if primary_call is not None:
-        return invoke_model_with_fallback(
-            primary_call,
-            fallback_call,
-            retry_config,
-            operation=operation,
-        )
-    if fallback_call is not None:
-        return retry_model_call(fallback_call, retry_config, operation=f"{operation}.fallback")
-    raise ExternalConfigurationError("标题和属性模型需要配置至少一个通道的地址和 API Key")
+    fallback_call = build_call(get_listing_model_provider(fallback=1))
+    second_call = build_call(get_listing_model_provider(fallback=2))
+    calls = [call for call in (primary_call, fallback_call, second_call) if call is not None]
+    if not calls:
+        raise ExternalConfigurationError("标题和属性模型需要配置至少一个通道的地址和 API Key")
+    return invoke_model_with_fallback(
+        calls[0],
+        calls[1] if len(calls) > 1 else None,
+        retry_config,
+        second_fallback_func=calls[2] if len(calls) > 2 else None,
+        operation=operation if primary_call else f"{operation}.fallback",
+    )

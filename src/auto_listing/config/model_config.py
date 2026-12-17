@@ -88,9 +88,9 @@ def get_service_temperature(service_name: str) -> float:
     return float(config.get(service_name, {}).get("temperature", 0.3))
 
 
-def get_listing_model_provider(*, fallback: bool = False) -> ModelProviderConfig:
-    """读取标题和属性共用的主通道或备用通道。"""
-    prefix = "LISTING_MODEL_FALLBACK" if fallback else "LISTING_MODEL"
+def get_listing_model_provider(*, fallback: int = 0) -> ModelProviderConfig:
+    """按优先级读取标题和属性的主通道、第一备用或第二备用。"""
+    prefix = ("LISTING_MODEL", "LISTING_MODEL_FALLBACK", "LISTING_MODEL_FALLBACK_2")[fallback]
     return ModelProviderConfig(
         base_url=os.getenv(f"{prefix}_BASE_URL", "").strip().rstrip("/"),
         api_key=os.getenv(f"{prefix}_API_KEY", "").strip(),

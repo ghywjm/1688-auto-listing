@@ -216,6 +216,7 @@ def invoke_model_with_fallback(
     fallback_func: Callable[[], TModel] | None,
     config: ModelRetryConfig | None = None,
     *,
+    second_fallback_func: Callable[[], TModel] | None = None,
     operation: str = "model_call",
     sleep: Callable[[float], None] | None = None,
 ) -> TModel:
@@ -238,8 +239,9 @@ def invoke_model_with_fallback(
                     exc,
                 )
                 try:
-                    return retry_model_call(
+                    return invoke_model_with_fallback(
                         fallback_func,
+                        second_fallback_func,
                         policy,
                         operation=f"{operation}.fallback",
                         sleep=sleep_fn,
