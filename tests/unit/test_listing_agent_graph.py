@@ -61,6 +61,29 @@ def inputs(tmp_path, *, policy=PublishPolicy.AUTO):
     return session, args
 
 
+@pytest.mark.parametrize("slots", [
+    [], ["measure_weight"], ["measure_dimensions"], ["measure_weight", "measure_dimensions"],
+])
+async def test_measurement_assets_control_attribute_subgraph_input(tmp_path, slots):
+    """父图按两类实际素材设置验真开关，并持久化到属性子图。"""
+    from io import BytesIO
+    from PIL import Image
+    from auto_listing.storage.session_asset_store import SessionAssetStore
+
+    session, args = inputs(tmp_path)
+    assets = SessionAssetStore(tmp_path / "assets")
+    image = BytesIO()
+    Image.new("RGB", (3, 3), "blue").save(image, format="PNG")
+    for slot in slots:
+        assets.add(session.session_id, slot=slot, filename="photo.png", content=image.getvalue())
+    state = await run_listing_agent(
+        session, "", asset_store=assets, image_urls=["https://example.test/main.jpg"], **args,
+    )
+    expected = len(slots) == 2
+    assert state["measured_image_verify"] is expected
+    assert args["attribute_executor"].call_args.args[0]["measured_image_verify"] is expected
+
+
 @pytest.mark.parametrize(
     "policy", [PublishPolicy.AUTO, PublishPolicy.CONFIRM_BEFORE_PUBLISH, PublishPolicy.DRAFT_ONLY]
 )

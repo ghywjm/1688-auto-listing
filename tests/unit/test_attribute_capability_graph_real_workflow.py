@@ -14,6 +14,38 @@ from tests.unit.test_phase3_form_and_graph import schema, facts
 from tests.unit.test_attribute_capability_graph import initial
 
 
+@pytest.mark.parametrize("provided", [False, True])
+async def test_measurement_verification_follows_task_input_through_dynamic_schema(provided):
+    """验真开关进入初始填写及动态预检，并保留平台其他物流参数。"""
+    from copy import deepcopy
+    from auto_listing.services.listing_policy import load_listing_policy
+
+    deps = dependencies()
+    deps.policy = load_listing_policy()
+    original = deepcopy(deps.policy)
+    raw = deps.category_service.get_schema_for_category.return_value[1]
+    raw["data"]["officialLogistics"] = {
+        "type": "officialLogistics",
+        "fields": {
+            "label": "件重尺", "uiType": "officialLogistics",
+            "value": {"showLogisticsCategory": "sku", "measuredImageVerify": True},
+        },
+    }
+    raw["hierarchy"]["structure"][raw["hierarchy"]["root"]].append("officialLogistics")
+    state = await create_attribute_capability_graph(deps).compile().ainvoke({
+        **initial(), "measured_image_verify": provided,
+    })
+    result = state["attribute_result"]
+    assert result.publishable, result.failure_reason
+    logistics = result.output.component_values["officialLogistics"]
+    assert logistics["measuredImageVerify"] is provided
+    assert logistics["showLogisticsCategory"] == "sku"
+    assert deps.policy == original
+    assert deps.category_service.get_sub_schema.called
+    for request in deps.category_service.get_sub_schema.call_args_list:
+        assert request.args[2]["data"]["officialLogistics"]["measuredImageVerify"] is provided
+
+
 class CandidateEvaluator:
     """仅验证同行筛选模型的双输入交接，不代替真实调用。"""
 
