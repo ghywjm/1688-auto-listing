@@ -23,7 +23,7 @@
     <string>-R</string><string>127.0.0.1:28500:127.0.0.1:8500</string>
     <string>-R</string><string>127.0.0.1:25432:127.0.0.1:25432</string>
     <string>-R</string><string>127.0.0.1:28088:127.0.0.1:8088</string>
-    <string>listing-collect-mac@121.41.228.16</string>
+    <string>listing-collect-mac@218.244.142.227</string>
   </array>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>

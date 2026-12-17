@@ -59,8 +59,8 @@ MODEL_FALLBACK_BASE_URL=https://gpt.wlc-fyj.asia/v1
 MODEL_FALLBACK_API_KEY=
 MODEL_FALLBACK_MODEL=
 
-# 独立生图 API 配置；不使用时可留空。
-AUTO_LISTING_IMAGE_SERVICE_BASE_URL=
+# 生图客户端自动附加 /v2，源站地址不带路径。
+AUTO_LISTING_IMAGE_SERVICE_BASE_URL=https://218.244.142.227:8088
 AUTO_LISTING_IMAGE_SERVICE_API_TOKEN=
 ALIBABA_APP_KEY=
 ALIBABA_APP_SECRET=
@@ -97,9 +97,15 @@ MODEL_RETRY_MAX_ATTEMPTS=3
 
 不要把 `.env` 上传到 Git、镜像仓库、工单或聊天记录。修改 API Key 后需要同时重启后端与 API 网关容器，Compose 会把同一个值分别交给后端校验和 Nginx 注入。
 
-`deploy/collect/` 中的 Mac LaunchAgent 将本机 3000、5090、8000、8500、25432、8088 分别反向转发到中转机回环端口 23000、25090、28000、28500、25432、28088。生产端 `listing-collect.service` 从 Docker 网桥接入前五个端口。双方独立连接并自动重连，中转机按 `92-listing-collect.conf` 限制两端账号。私钥单独保管。Mac 需保持用户登录、联网、唤醒，且本机服务正常运行。
+`deploy/collect/` 中的 Mac LaunchAgent 将本机 3000、5090、8000、8500、25432、8088 分别反向转发到中转机回环端口 23000、25090、28000、28500、25432、28088。生产端 `listing-collect.service` 从 Docker 网桥接入前五个端口。双方独立连接到 `218.244.142.227` 并自动重连，中转机按 `92-listing-collect.conf` 限制两端账号。私钥单独保管。Mac 需保持用户登录、联网、唤醒，且本机服务正常运行。
 
-中转机 `/etc/nginx/conf.d/listing-superset.conf` 对应 `deploy/collect/superset-https.conf`，将 `https://121.41.228.16:8088/` 代理到 `127.0.0.1:28088`。原 Superset 入口保留。云安全组和主机防火墙均需允许访问 HTTPS 入口。用外部网络验证证书和登录页，不能只检查中转机本机响应。
+上架和生图共用本机 PostgreSQL 的 `bi` 库，分别使用 `listing_agent` 和 `image_agent` 两个 schema。上架通过 25432 双向 TLS 证书代理访问。生图复用 Mac 的 `local.image-agent.collect-218`，由中转机回环端口 25433 经 SSH 接到本机 15432，另由 23020 接到本机采集服务 3020。不要重复绑定这些端口。
+
+新机 `/opt/listing-relay/compose.yaml` 启动 `listing-superset-https`。宿主机 `/opt/listing-relay/superset.conf` 对应 `deploy/collect/superset-https.conf`。`https://218.244.142.227:8088/` 提供 Superset，回源到 `127.0.0.1:28088`。同一源站的 `/v2/` 直接连接新机上的生图服务 `127.0.0.1:8765`，使用 Bearer 令牌鉴权，不转发 BI Cookie。生图 API 无需 Mac 本地端口转发或 cpolar。更新生图源站后重建生产后端容器并重载网关，核验 `/v2/capabilities` 返回协议 `2.0` 并只读查询历史任务。
+
+短期 IP 证书保存在 `/opt/listing-relay/letsencrypt`。系统定时器 `listing-superset-renew.timer` 每日检查两次，使用独立 HTTP 验证，续签成功后调用 `deploy-certificate` 检查并重载 Nginx。中转机安全组的 22 端口仅允许可信来源，保留 80 供证书验证，8088 提供 HTTPS。上述采集、数据库、回环转发端口和明文 8765 均无需向公网放行。通过外部网络检查 `/health` 和登录页及证书。
+
+更换中转机时，先核对新机主机公钥，分别更新 Mac 和生产机的已知主机记录。用临时服务在生产机回环地址验证四个采集接口，并通过双向证书代理只读查询店铺。确认通过后再切换两端正式服务。生产应用仍使用 Docker 网桥地址，无需更换数据库连接串。
 
 Mac 用 `launchctl print gui/$(id -u)/asia.binle.listing-collect` 检查进程，生产机用 `systemctl is-active listing-collect` 检查转发服务。生产机逐项验通后，还应从后端容器复核登录状态和实际查询。
 
@@ -110,7 +116,7 @@ curl --fail http://172.17.0.1:28000/health
 curl --fail http://172.17.0.1:28500/healthz
 ```
 
-回滚时先验证原通道可用，再从切换前的 `.env` 备份恢复上述四个地址，使用生产环境原有 Compose 文件组合重建后端并重载网关。确认实际查询恢复后再停用新转发。无需移动本地采集程序或登录资料。
+清理旧机前，确认采集接口、店铺清单、飞书扫描和生图历史任务读取正常。回滚时先恢复目标中转机的专用账号、转发限制和 HTTPS 服务，核验主机公钥与证书，再恢复两端配置并重新加载转发服务。若生图源站也变更，需重新配置并验证可用的 HTTPS 地址。
 
 标题图搜服务只接受图片 URL 或该服务机器上的本地路径。配置 `AUTO_LISTING_PUBLIC_BASE_URL` 后，标题节点会把云容器中的 Session 主图路径转换成同源素材 URL；本地图搜服务通过该 URL 下载图片。素材接口仍经过 API 网关 的服务端 API Key 注入，不在浏览器或 URL 中暴露密钥。
 
