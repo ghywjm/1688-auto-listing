@@ -18,16 +18,18 @@ from auto_listing.domain.operations import (
     LogisticsProfile,
     QuantityPriceRange,
     QuantityPricingRule,
+    SpecificationPricingRule,
 )
 
 LOGISTICS_COLUMNS = ("款式编码", "运费模板名称", "运费模板ID")
 PRICING_COLUMNS = ("款式编码", "起订量", "单价")
+SKU_PRICING_COLUMNS = ("商品编码", "起订量", "单价")
 SETTINGS_COLUMNS = ("默认起订量",) + tuple(
     f"{minimum}件起订第{tier}档利润率(%)" for minimum in (1, 2) for tier in (1, 2, 3)
 )
 SHEET_COLUMNS = {
     "logistics_profiles": LOGISTICS_COLUMNS,
-    "pricing_rules": PRICING_COLUMNS,
+    "pricing_rules": SKU_PRICING_COLUMNS,
 }
 AUTO_TIERS = {
     1: ((1, Decimal("0.25")), (500, Decimal("0.125")), (2000, Decimal("0.10"))),
@@ -138,8 +140,9 @@ class OperationsProfileResolver:
         category_id: int,
         style_code: str,
         quantity_cost: Decimal | None = None,
-    ) -> QuantityPricingRule | None:
-        """独立读取真实款式的数量阶梯，供资料回收使用。"""
+        sku_codes: set[str] | None = None,
+    ) -> QuantityPricingRule | SpecificationPricingRule | None:
+        """只读取本次选中的商品报价，旧任务仍可读取旧款式表。"""
         # 未保存过运营配置时与运营页的空配置一致，物流仍需单独匹配。
         rows = (
             self.read_rows(workbook_path.resolve())
@@ -147,7 +150,8 @@ class OperationsProfileResolver:
             else {"pricing_rules": [], "minimum_order": 1}
         )
         return self._select_pricing(
-            rows, style_code=style_code.strip(), category_id=category_id, quantity_cost=quantity_cost
+            rows, style_code=style_code.strip(), category_id=category_id, quantity_cost=quantity_cost,
+            sku_codes=sku_codes,
         )
 
     def resolve(
@@ -156,11 +160,12 @@ class OperationsProfileResolver:
         *,
         category_id: int,
         style_codes: set[str],
+        sku_codes: set[str] | None = None,
         explicit_profile_id: str | None = None,
         freight_templates: list[dict[str, object]],
         quantity_cost: Decimal | None = None,
     ) -> EffectiveOperationsProfile:
-        """按款式编码匹配物流和数量报价配置。"""
+        """按款式编码匹配物流，按所选商品编码匹配报价。"""
         path = workbook_path.resolve()
         if not path.is_file():
             raise WorkflowInputError(f"运营工作簿不存在：{workbook_path}")
@@ -179,6 +184,7 @@ class OperationsProfileResolver:
             style_code=style_code,
             category_id=category_id,
             quantity_cost=quantity_cost,
+            sku_codes=sku_codes,
         )
         return EffectiveOperationsProfile(
             pricing=pricing,
@@ -223,6 +229,10 @@ class OperationsProfileResolver:
                 except StopIteration as exc:
                     raise WorkflowInputError(f"运营工作表 {sheet_name} 缺少表头") from exc
                 if sheet_name == "logistics_profiles" and header == LOGISTICS_COLUMNS[:2]:
+                    expected_columns = header
+                elif sheet_name == "pricing_rules" and header in (
+                    PRICING_COLUMNS, (*SKU_PRICING_COLUMNS, "款式编码")
+                ):
                     expected_columns = header
                 elif header != expected_columns:
                     raise WorkflowInputError(f"运营工作表 {sheet_name} 列名或顺序不符合契约")
@@ -271,27 +281,51 @@ class OperationsProfileResolver:
         style_code: str,
         category_id: int,
         quantity_cost: Decimal | None,
-    ) -> QuantityPricingRule | None:
-        """手动报价按款式整组优先，其余同成本商品享用本店默认三档价。"""
+        sku_codes: set[str] | None,
+    ) -> QuantityPricingRule | SpecificationPricingRule | None:
+        """同一商品只能有一组数量阶梯，单价不同时按规格报价。"""
         candidates = [
-            row for row in config["pricing_rules"] if self._text(row, "款式编码") == style_code
+            row for row in config["pricing_rules"]
+            if not sku_codes and self._text(row, "款式编码") == style_code
         ]
-        if not candidates and quantity_cost is None:
-            return None
         try:
-            if candidates:
+            grouped: dict[str, list[QuantityPriceRange]] = {}
+            for row in config["pricing_rules"]:
+                code = self._text(row, "商品编码")
+                if sku_codes and code in sku_codes:
+                    grouped.setdefault(code, []).append(
+                        QuantityPriceRange(begin_amount=row["起订量"], unit_price=row["单价"])
+                    )
+            for steps in grouped.values():
+                steps.sort(key=lambda r: r.begin_amount)
+            if grouped:
+                first = next(iter(grouped.values()))
+                if grouped.keys() != sku_codes or any(steps != first for steps in grouped.values()):
+                    if any(len(steps) != 1 or steps[0].begin_amount != 1 for steps in grouped.values()):
+                        raise WorkflowInputError(
+                            "所选商品编码必须使用同一组数量阶梯，或按规格各填一件起单价，请核对："
+                            + "、".join(sorted(sku_codes))
+                        )
+                    return SpecificationPricingRule(
+                        sku_prices={code: steps[0].unit_price for code, steps in grouped.items()}
+                    )
+                ranges = first
+                key = ",".join(sorted(grouped))
+                rule_id = "SKU-" + hashlib.sha256(key.encode()).hexdigest()[:8].upper()
+            elif candidates:
                 ranges = sorted(
                     (QuantityPriceRange(begin_amount=row["起订量"], unit_price=row["单价"])
                      for row in candidates),
                     key=lambda r: r.begin_amount,
                 )
                 rule_id = "AUTO-" + hashlib.sha256(style_code.encode()).hexdigest()[:8].upper()
-            else:
-                assert quantity_cost is not None
+            elif quantity_cost is not None:
                 ranges = calculate_quantity_ranges(
                     quantity_cost, config["minimum_order"], config.get("profit_margins")
                 )
                 rule_id = f"AUTO-COST-{config['minimum_order']}"
+            else:
+                return None
         except (ValidationError, TypeError, InvalidOperation, ValueError) as exc:
             raise WorkflowInputError(f"数量报价区间不合法：{exc}") from exc
         check_price_steps([(r.begin_amount, r.unit_price) for r in ranges])

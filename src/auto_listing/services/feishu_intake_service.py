@@ -58,6 +58,7 @@ class _ListingRow(BaseModel):
     product_images: list[FeishuAttachment] = Field(alias="产品图", min_length=1, max_length=1)
     detail_images: list[FeishuAttachment] = Field(alias="细节图", min_length=1)
     colors: list[str] = Field(alias="sku", min_length=1)
+    sku_codes: list[str] = Field(alias="商品编码", min_length=1)
     sku_images: list[FeishuAttachment] = Field(alias="sku图片", min_length=1)
     category: str = Field(alias="类目", min_length=1)
     specs: str = Field(alias="参数规格", min_length=1)
@@ -70,6 +71,16 @@ class _ListingRow(BaseModel):
     def split_colors(cls, value: object) -> list[str]:
         """接受运营在文本单元格中常用的颜色分隔符。"""
         return normalize_sku_colors(value.replace("、", ",") if isinstance(value, str) else value)
+
+    @field_validator("sku_codes", mode="before")
+    @classmethod
+    def split_codes(cls, value: str) -> list[str]:
+        if not isinstance(value, str):
+            raise ValueError("商品编码须使用文本列")
+        codes = [part.strip() for part in re.split(r"[,，、;；\n]", value.strip())]
+        if not all(codes) or len(set(codes)) != len(codes):
+            raise ValueError("商品编码不能空缺或重复")
+        return codes
 
 
 class FeishuIntakeService:
@@ -243,6 +254,8 @@ class FeishuIntakeService:
         row = _ListingRow.model_validate(record.fields)
         if len(row.colors) != len(row.sku_images):
             raise ValueError("SKU 颜色与 SKU 图片数量必须相同，按表内顺序对应")
+        if len(row.sku_codes) != len(row.colors):
+            raise ValueError("商品编码、sku 和 sku图片数量必须相同，按表内顺序对应")
         if row.main_color and row.main_color not in row.colors:
             raise ValueError("「主规格」必须填写已有的 SKU 颜色")
 
@@ -323,6 +336,7 @@ class FeishuIntakeService:
                 product_name=row.product_name,
                 category_intent=row.category,
                 sku_colors=row.colors,
+                sku_codes=row.sku_codes,
                 image_generation=image_input,
             ),
             metadata={

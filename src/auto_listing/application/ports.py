@@ -507,8 +507,10 @@ class JushuitanFactsGateway(Protocol):
         product_name: str,
         *,
         exact_match: bool = True,
+        sku_colors: list[str] | None = None,
+        sku_codes: list[str] | None = None,
     ) -> JushuitanProductFacts:
-        """按商品名称读取真实商品和 SKU 事实。"""
+        """指定规格时按款式编码和规格读取，未指定时按商品名称读取。"""
         ...
 
 

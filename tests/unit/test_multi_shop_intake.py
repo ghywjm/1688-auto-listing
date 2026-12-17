@@ -55,6 +55,7 @@ def _row() -> dict[str, object]:
         "产品图": [_attachment("main")],
         "细节图": [_attachment("detail"), _attachment("main-copy")],
         "sku": "红色、蓝色",
+        "商品编码": "001，002",
         "sku图片": [_attachment("red"), _attachment("main")],
         "类目": "解压玩具",
         "参数规格": "重量50g",

@@ -152,15 +152,16 @@ test('运营页切店后复制只加入缺少的款式和整组报价，重选�
     minimum_order: 1,
     logistics_profiles: ['贝雷帽', '捏捏乐'].map(style_code => ({ style_code, freight_template_id: 11, freight_template_name: '同名模板' })),
     pricing_rules: [
-      { style_code: '贝雷帽', begin_amount: 100, unit_price: 1 },
-      { style_code: '捏捏乐', begin_amount: 1, unit_price: 3 },
-      { style_code: '捏捏乐', begin_amount: 10, unit_price: 2 },
+      { sku_code: 'BLM-001', begin_amount: 100, unit_price: 1 },
+      { sku_code: 'NNL-002', begin_amount: 1, unit_price: 3 },
+      { sku_code: 'NNL-002', begin_amount: 10, unit_price: 2 },
+      { style_code: '旧款式', begin_amount: 1, unit_price: 5 },
     ],
   }
   const current = {
     minimum_order: 2,
     logistics_profiles: [{ style_code: '贝雷帽', freight_template_id: 22, freight_template_name: '同名模板' }],
-    pricing_rules: [{ style_code: '贝雷帽', begin_amount: 1, unit_price: 5 }],
+    pricing_rules: [{ sku_code: 'BLM-001', begin_amount: 1, unit_price: 5 }],
   }
   await page.route('**/api/**', route => {
     const req = route.request()
@@ -179,6 +180,7 @@ test('运营页切店后复制只加入缺少的款式和整组报价，重选�
   await page.goto('/06-operations.html?shop_id=jumiao&task_id=old')
   const freight = page.getByLabel('运费模板名称')
   await expect(freight.first()).toHaveValue('11')
+  await expect(page.getByText('旧款式 · 旧款式')).toBeVisible()
   await chooseShop(page, '二号店')
   await expect(page).toHaveURL('/06-operations.html?shop_id=shop_two')
   await expect(freight.first()).toHaveValue('22')
@@ -198,7 +200,7 @@ test('运营页切店后复制只加入缺少的款式和整组报价，重选�
   expect(writes).toEqual([['shop_two', {
     minimum_order: 2,
     logistics_profiles: [...current.logistics_profiles, { ...current.logistics_profiles[0], style_code: '捏捏乐' }],
-    pricing_rules: [{ ...current.pricing_rules[0], unit_price: 8 }, ...source.pricing_rules.slice(1)],
+    pricing_rules: [{ ...current.pricing_rules[0], unit_price: 8 }, ...source.pricing_rules.slice(1, 3)],
   }]])
 })
 

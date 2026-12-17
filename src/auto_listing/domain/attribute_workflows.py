@@ -163,6 +163,7 @@ class PricingResultV2(StrictAttributeModel):
 class AttributeWorkflowOutputV2(StrictAttributeModel):
     """定义百炼属性工作流真实结果的 V2 根契约。"""
 
+    selected_sku_codes: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     sale_prop: dict[str, SalePropertyResultV2]
     images: WorkflowImagesResultV2
     category_name: str = Field(min_length=1)

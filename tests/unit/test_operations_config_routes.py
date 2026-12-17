@@ -261,6 +261,18 @@ def test_get_operations_config(client):
     assert data["pricing_rules"][0]["unit_price"] == 8.24
 
 
+def test_mixed_sku_and_legacy_quotes_roundtrip_without_reinterpreting_codes(client):
+    path = "/api/v2/operations-config"
+    config = {"logistics_profiles": [], "pricing_rules": [
+        {"style_code": "001", "begin_amount": 1, "unit_price": 8},
+        {"sku_code": "001", "begin_amount": 1, "unit_price": 3},
+    ]}
+    assert client.put(path, json=config).is_success
+    assert client.get(path).json()["pricing_rules"] == config["pricing_rules"]
+    config["pricing_rules"][1]["style_code"] = "其他款式"
+    assert client.put(path, json=config).status_code == 422
+
+
 def test_update_operations_config(client, mock_settings):
     """测试在线编辑运营配置。"""
     new_config = {

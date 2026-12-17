@@ -131,10 +131,11 @@ def number(value):
 
 
 class AttributeFormResolver:
-    def __init__(self, policy=None, *, today=None, manual_quantity_pricing=False):
+    def __init__(self, policy=None, *, today=None, manual_quantity_pricing=False, manual_sku_prices=None):
         self.policy = deepcopy(policy) if policy is not None else load_listing_policy()
         self.today = today or date.today()
         self.manual_quantity_pricing = manual_quantity_pricing
+        self.manual_sku_prices = manual_sku_prices or {}
 
     def _item_facts(self, prop, facts):
         if facts is None:
@@ -366,51 +367,54 @@ class AttributeFormResolver:
                 result["crossBorderInfo"] = value
         return result
 
+    def sale_attributes(self, sku, properties, form, *, partial=False):
+        """审核回收与正式组装使用相同的匹配规则，回收时保留已匹配的维度。"""
+        attrs = []
+        for prop in properties:
+            values = form["sale_prop"][prop.name]["values"]
+            requested = sku_text(sku, prop)
+            if not requested:
+                fallback = match_entry(self.policy["sale_prop_values"], prop, self.policy)
+                requested = fallback.get("value_text", "")
+            accepted = next(
+                (v for v in values if canonical(v["text"]) == canonical(requested)), None
+            )
+            if accepted:
+                attrs.append({
+                    "name": prop.name, "property_id": prop.property_id,
+                    "label": prop.label, **accepted,
+                })
+            elif not partial and (prop.required or values):
+                raise ValueError(
+                    f"真实 SKU {sku.sku_id} 的销售属性 {prop.label} 无法匹配最新 Schema"
+                )
+        return attrs
+
     def assemble_output(self, form, raw, facts, category_name, customization=None):
         schema = parse_schema(raw, category_id=form["category_id"], scene=form["scene"])
         if not facts or not facts.skus:
             raise ValueError("缺少聚水潭真实 SKU")
         costs = facts.pricing_costs
-        if not self.manual_quantity_pricing and any(
+        manual = self.manual_quantity_pricing or bool(self.manual_sku_prices)
+        if not manual and any(
             v is None or not v.is_finite() or v <= 0 for v in costs
         ):
             raise ValueError("真实 SKU 采购价或备用成本价缺失或非法")
         distinct = {
             v.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP) for v in costs if v is not None
         }
-        quantity = self.manual_quantity_pricing or len(distinct) == 1
-        decision_source = "operations" if self.manual_quantity_pricing else "jushuitan"
+        quantity = self.manual_quantity_pricing or (not manual and len(distinct) == 1)
+        decision_source = "operations" if manual else "jushuitan"
         stock = self.policy["sku_defaults"]["stock"]
         rows = []
         for sku, cost in zip(facts.skus, costs, strict=True):
-            attrs = []
-            for prop in schema.sale_properties:
-                values = form["sale_prop"][prop.name]["values"]
-                requested = sku_text(sku, prop)
-                if not requested:
-                    fallback = match_entry(self.policy["sale_prop_values"], prop, self.policy)
-                    requested = fallback.get("value_text", "")
-                accepted = next(
-                    (v for v in values if canonical(v["text"]) == canonical(requested)), None
-                )
-                if accepted:
-                    attrs.append(
-                        {
-                            "name": prop.name,
-                            "property_id": prop.property_id,
-                            "label": prop.label,
-                            **accepted,
-                        }
-                    )
-                elif prop.required or values:
-                    raise ValueError(
-                        f"真实 SKU {sku.sku_id} 的销售属性 {prop.label} 无法匹配最新 Schema"
-                    )
+            attrs = self.sale_attributes(sku, schema.sale_properties, form)
             if not attrs:
                 raise ValueError(f"真实 SKU {sku.sku_id} 没有可确认的销售属性，不能猜测组合")
-            if not quantity and (
-                sku.sale_price is None or not sku.sale_price.is_finite() or sku.sale_price <= 0
-            ):
+            price = self.manual_sku_prices.get(sku.sku_code, sku.sale_price)
+            if not quantity and (price is None or not price.is_finite() or price <= 0):
+                if self.manual_sku_prices:
+                    raise ValueError(f"商品编码 {sku.sku_code} 未填手动单价且聚水潭基本售价缺失或非法")
                 raise ValueError(f"真实 SKU {sku.sku_id} 基本售价缺失或非法")
             rows.append(
                 {
@@ -424,9 +428,10 @@ class AttributeFormResolver:
                     "source": "jushuitan",
                     "cost_price": cost,
                     "reference_price": sku.sale_price,
-                    "price": None if quantity else sku.sale_price,
-                    "publish_price": None if quantity else sku.sale_price,
-                    "price_source": "jushuitan_basic_sale_price",
+                    "price": None if quantity else price,
+                    "publish_price": None if quantity else price,
+                    "price_source": "operations" if sku.sku_code in self.manual_sku_prices
+                    else "jushuitan_basic_sale_price",
                     "price_usage": "reference_only_waiting_quantity_ranges"
                     if quantity
                     else "publish_price",
@@ -465,7 +470,7 @@ class AttributeFormResolver:
                     "mode": mode,
                     "cost_price_analysis": {"distinct_count": len(distinct)},
                     "decision_source": decision_source,
-                    "sku_price_source": "jushuitan_basic_sale_price",
+                    "sku_price_source": "operations" if self.manual_sku_prices else "jushuitan_basic_sale_price",
                     "quantity_quotation": {
                         "source": "backend_operations",
                         "status": "pending_backend" if quantity else "not_applicable",

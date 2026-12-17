@@ -39,6 +39,7 @@ def _row(product="键盘捏捏乐", received=False):
         "产品图": [_attachment("blue")],
         "细节图": [_attachment("blue-copy"), _attachment("red")],
         "sku": "红色、蓝色",
+        "商品编码": "001、002",
         "sku图片": [_attachment("red-copy"), _attachment("blue")],
         "类目": "解压玩具",
         "参数规格": "重量：50g, 长：12cm, 高1cm",
@@ -263,6 +264,7 @@ async def test_unchecked_row_is_ingested_once_and_exposed_through_task_api(setup
         (tmp_path / "inputs" / result.task_id / "input_snapshot.v2.json").read_text()
     )
     assert inputs["execution_input"]["publish_policy"] == "CONFIRM_BEFORE_PUBLISH"
+    assert inputs["execution_input"]["sku_codes"] == ["001", "002"]
     assert session.goal.publish_policy.value == "CONFIRM_BEFORE_PUBLISH"
     assert not any(item["slot"].endswith("_video") for item in inputs["files"])
 
@@ -406,7 +408,7 @@ async def test_blank_row_is_skipped_until_filled_in(setup_intake, caplog):
 
 @pytest.mark.parametrize(
     "field",
-    ["名称", "产品图", "细节图", "sku", "sku图片", "类目", "参数规格", "重量实测图", "长宽高实测图"],
+    ["名称", "产品图", "细节图", "sku", "商品编码", "sku图片", "类目", "参数规格", "重量实测图", "长宽高实测图"],
 )
 @pytest.mark.parametrize("empty", [None, "", "   ", []])
 async def test_missing_input_waits_without_claiming_until_completed(setup_intake, field, empty):
@@ -429,6 +431,14 @@ async def test_missing_input_waits_without_claiming_until_completed(setup_intake
     assert result and result.run_id
     await scheduler.wait_for_run(result.run_id)
     assert row["复选框"] is True
+
+
+@pytest.mark.parametrize("codes", ["001", "001,001", "001,,002", "001\n002\n003"])
+async def test_invalid_sku_codes_do_not_claim_or_download(setup_intake, codes):
+    intake, feed, *_ = setup_intake
+    feed.pages[0] = ([("bad_codes", {**_row(), "商品编码": codes})], False)
+    assert await intake.sync_once() is None
+    assert feed.downloads == feed.marks == []
 
 
 @pytest.mark.parametrize("legacy_videos", [False, True])

@@ -544,6 +544,7 @@ class AgentSessionCommandService:
             product_name=context.product_name or "",
             product_code=context.product_code or session.session_id,
             sku_colors=context.sku_colors,
+            sku_codes=context.sku_codes,
             category_id=context.category_id,
             category_intent=context.category_intent or "",
             brand_name=context.brand_name,

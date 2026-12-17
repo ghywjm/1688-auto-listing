@@ -32,6 +32,7 @@ from auto_listing.domain.errors import (
     WorkflowInputError,
 )
 from auto_listing.domain.listing_review import ListingReview, WorkingProduct
+from auto_listing.domain.operations import SpecificationPricingRule
 from auto_listing.domain.task import TaskState
 from auto_listing.domain.task_input import MEASUREMENT_SLOTS
 from auto_listing.services.attribute_result_v2_assembler import build_preflight_data_body
@@ -103,7 +104,7 @@ class ListingReviewService:
             if (
                 review.sources.get("pricing") == "manual_candidate"
                 and review.product.pricing.mode is DraftPricingMode.QUANTITY
-                and review.product.pricing.matched_rule_id.startswith("AUTO-")
+                and review.product.pricing.matched_rule_id.startswith(("AUTO-", "SKU-"))
             ):
                 review.manual_fields = [name for name in review.manual_fields if name != "pricing"]
                 review.sources["pricing"] = "operations"
@@ -221,7 +222,7 @@ class ListingReviewService:
             if task.state in PROTECTED_STATES:
                 return False
             review = self._load(task_id)
-            for key in ("category_intent", "category_id", "product_name", "sku_colors"):
+            for key in ("category_intent", "category_id", "product_name", "sku_colors", "sku_codes"):
                 if state.get(key):
                     review.input_context[key] = state[key]
             if force:
@@ -361,7 +362,7 @@ class ListingReviewService:
         with self.artifacts.task_lock(task_id):
             review = self._load(task_id)
             before = review.model_dump(mode="json")
-            for key in ("category_intent", "category_id", "product_name", "sku_colors"):
+            for key in ("category_intent", "category_id", "product_name", "sku_colors", "sku_codes"):
                 if context.get(key):
                     review.input_context[key] = context[key]
             if collection_complete:
@@ -434,7 +435,11 @@ class ListingReviewService:
             from auto_listing.domain.attribute_workflows import AttributeWorkflowOutputV2
 
             result = AttributeWorkflowOutputV2.model_validate(output)
+            if result.selected_sku_codes:
+                review.input_context["sku_codes"] = result.selected_sku_codes
         partial = raw.get("partial_artifacts") or {}
+        if not result and partial.get("matched_sku_codes"):
+            review.input_context["sku_codes"] = partial["matched_sku_codes"]
         if partial.get("category_id"):
             review.input_context["category_id"] = partial["category_id"]
         if partial.get("category_candidates"):
@@ -464,20 +469,23 @@ class ListingReviewService:
                 _build_sku,
             )
 
-            pricing = _build_pricing(result)
+            rule = None
             if "pricing" in review.manual_fields:
                 pricing = review.product.pricing
                 if pricing.mode is DraftPricingMode.SPECIFICATION or pricing.quantity_ranges:
                     review.failures.pop("operations", None)
-            elif pricing.mode is DraftPricingMode.QUANTITY:
+            else:
+                needs_rule = result.pricing_values.by_quantity
                 style_codes = {sku.style_code.strip() for sku in result.sku_table}
-                rule = None
+                review.failures.pop("operations", None)
                 if len(style_codes) != 1 or not all(style_codes):
-                    review.failures["operations"] = (
-                        "SKU 存在多个或缺少款式编码，无法匹配运营数量阶梯"
-                    )
+                    if needs_rule:
+                        review.failures["operations"] = (
+                            "SKU 存在多个或缺少款式编码，无法匹配运营数量阶梯"
+                        )
                 elif self.operations_workbook is None:
-                    review.failures["operations"] = "数量报价缺少运营工作簿配置"
+                    if needs_rule:
+                        review.failures["operations"] = "数量报价缺少运营工作簿配置"
                 else:
                     style_code = next(iter(style_codes))
                     try:
@@ -485,20 +493,17 @@ class ListingReviewService:
                             self.operations_workbook,
                             category_id=result.category_id,
                             style_code=style_code,
-                            quantity_cost=pricing.quantity_cost,
+                            sku_codes=set(review.input_context.get("sku_codes", [])),
+                            quantity_cost=result.quantity_cost,
                         )
                     except WorkflowInputError as exc:
                         review.failures["operations"] = str(exc)
                     else:
-                        if rule is None:
+                        if rule is None and needs_rule:
                             review.failures["operations"] = (
                                 f"款式“{style_code}”没有可用的统一成本或手动报价，请核对聚水潭成本"
                             )
-                        else:
-                            review.failures.pop("operations", None)
                 pricing = _build_pricing(result, pricing_rule=rule)
-            else:
-                review.failures.pop("operations", None)
             incoming["pricing"] = pricing
 
             if not schema_raw:
@@ -550,9 +555,9 @@ class ListingReviewService:
                         style_code=s.style_code,
                         image_binding_key=s.image_binding_key,
                         stock=s.stock,
-                        price=str(s.publish_price or s.reference_price)
+                        price=str(s.reference_price)
                         if pricing.mode is DraftPricingMode.SPECIFICATION
-                        and (s.publish_price or s.reference_price)
+                        and s.reference_price
                         else None,
                         **{
                             k: getattr(s, k)
@@ -571,7 +576,7 @@ class ListingReviewService:
                 skus = []
                 for sku in result.sku_table:
                     try:
-                        skus.append(_build_sku(sku, sales, pricing, result))
+                        skus.append(_build_sku(sku, sales, pricing, result, rule))
                     except DraftValidationError:
                         sale_values = {}
                         for attr in sku.sale_attributes:
@@ -602,27 +607,45 @@ class ListingReviewService:
                             )
                         )
                 incoming["skus"] = skus
+            if isinstance(rule, SpecificationPricingRule):
+                for sku in incoming["skus"]:
+                    if sku.sku_code in rule.sku_prices:
+                        sku.price = format(rule.sku_prices[sku.sku_code], ".4f")
             incoming.setdefault("trade", result.component_values)
             incoming["customization"] = result.customization
         elif partial.get("jushuitan_facts"):
-            facts = partial["jushuitan_facts"]
+            facts = JushuitanProductFacts.model_validate(partial["jushuitan_facts"])
+            form = partial.get("attributes_form")
+            sales = incoming.get("sale_properties", {})
+            recovered = {}
+            if form and form.get("sale_prop") and sales:
+                resolver = AttributeFormResolver()
+                available = [prop for name, prop in sales.items() if name in form["sale_prop"]]
+                for prop in available:
+                    prop.values = [
+                        DraftSaleValue.model_validate(v)
+                        for v in form["sale_prop"][prop.name]["values"]
+                    ]
+                for sku in facts.skus:
+                    attrs = resolver.sale_attributes(sku, available, form, partial=True)
+                    recovered[sku.sku_id] = {a["name"]: a["value"] for a in attrs}
             incoming["skus"] = [
                 DraftSku(
-                    combination_key=s["sku_code"],
-                    sale_values={},
-                    style_code=facts.get("product_code") or facts["product_name"],
-                    sku_code=s["sku_code"],
-                    barcode=s.get("barcode", ""),
-                    sku_id=s["sku_id"],
-                    stock=s.get("stock"),
-                    price=str(s["sale_price"]) if s.get("sale_price") else None,
-                    **{
-                        k: s[k]
-                        for k in ("weight_g", "length_cm", "width_cm", "height_cm")
-                        if s.get(k)
-                    },
+                    combination_key=s.sku_code,
+                    sale_values=recovered.get(s.sku_id, {}),
+                    image_binding_key=s.properties_value or s.sku_code,
+                    style_code=facts.product_code or facts.product_name,
+                    sku_code=s.sku_code,
+                    barcode=s.barcode,
+                    sku_id=s.sku_id,
+                    stock=s.stock,
+                    price=str(s.sale_price) if s.sale_price else None,
+                    weight_g=s.weight_g or None,
+                    length_cm=s.length_cm or None,
+                    width_cm=s.width_cm or None,
+                    height_cm=s.height_cm or None,
                 )
-                for s in facts.get("skus", [])
+                for s in facts.skus
             ]
             selected = incoming.get("category") or review.product.category
             if selected and self.operations_workbook and "pricing" not in review.manual_fields:
@@ -631,7 +654,7 @@ class ListingReviewService:
                 )
                 skus = review.product.skus if "skus" in review.manual_fields else incoming["skus"]
                 try:
-                    pricing = self._recover_pricing(facts, skus, category_id, review.manual_fields)
+                    pricing = self._recover_pricing(facts, skus, category_id, review)
                 except WorkflowInputError as exc:
                     review.failures["operations"] = str(exc)
                 else:
@@ -847,20 +870,26 @@ class ListingReviewService:
                             continue
                         matched_keys.add(existing.combination_key)
                         preserved = existing.model_dump(exclude={"sale_values"})
-                        if replacement and "skus" not in review.manual_fields:
+                        if review.sources.get("skus") == "manual_image_binding":
+                            preserved = existing.model_dump(include={
+                                "combination_key", "image_url", "image_binding_key",
+                            })
+                        elif replacement and "skus" not in review.manual_fields:
                             preserved = existing.model_dump(include={
                                 "combination_key", "image_url", "image_binding_key", "barcode",
                             })
-                        elif not replacement and review.sources.get("skus") != "manual_image_binding":
+                        elif not replacement:
                             preserved["sale_values"] = existing.sale_values
                         for field, value in preserved.items():
                             if value not in (None, "", {}):
                                 setattr(sku, field, value)
-                    incoming["skus"].extend(
-                        sku
-                        for sku in review.product.skus
-                        if sku.combination_key not in matched_keys
-                    )
+                    if not review.input_context.get("sku_codes") and (
+                        not review.input_context.get("sku_colors") or review.sources.get("skus") == "manual"
+                    ):
+                        incoming["skus"].extend(
+                            sku for sku in review.product.skus
+                            if sku.combination_key not in matched_keys
+                        )
             product = review.product.model_dump(mode="json")
             for name, value in incoming.items():
                 if name in WorkingProduct.model_fields:
@@ -1176,7 +1205,9 @@ class ListingReviewService:
             if sku.stock is None:
                 issue(f"skus.{index}.stock", "请填写 SKU 库存")
             key = json.dumps(sku.sale_values, sort_keys=True, ensure_ascii=False)
-            if key in seen:
+            if not sku.sale_values and len(draft.skus) > 1 and not required:
+                issue(f"skus.{index}.sale_values", "请为该 SKU 选择销售规格")
+            elif sku.sale_values and key in seen:
                 issue(f"skus.{index}", "SKU 规格组合重复")
             seen.add(key)
             if sku.sku_code and sku.sku_code in codes:
@@ -1234,31 +1265,57 @@ class ListingReviewService:
                         issue("pricing", str(item))
         return issues
 
-    def _recover_pricing(self, raw_facts, skus, category_id, manual_fields):
-        """从同款真实 SKU 恢复阶梯报价，保留运营在任务中填写的规格价。"""
-        if "skus" in manual_fields and any(s.price for s in skus):
+    def _recover_pricing(self, facts, skus, category_id, review):
+        """按当前运营配置重算所选 SKU，保留任务中人工填写的规格价。"""
+        if (
+            "skus" in review.manual_fields
+            and review.sources.get("skus") not in {"manual_image_binding", "manual_candidate"}
+            and any(s.price for s in skus)
+        ):
             return None
-        facts = JushuitanProductFacts.model_validate(raw_facts)
-        if {s.sku_code for s in skus} != {s.sku_code for s in facts.skus}:
-            return None
-        style = facts.product_code or facts.product_name
-        if any(s.style_code and s.style_code != style for s in skus):
-            return None
-        for sku in skus:
-            sku.style_code = style
-        cost = facts.uniform_cost
+        cost = None
+        if facts:
+            if {s.sku_code for s in skus} != {s.sku_code for s in facts.skus}:
+                return None
+            style = facts.product_code or facts.product_name
+            if any(s.style_code and s.style_code != style for s in skus):
+                return None
+            for sku in skus:
+                sku.style_code = style
+            cost = facts.uniform_cost
+        else:
+            styles = {s.style_code.strip() for s in skus}
+            if len(styles) != 1 or not all(styles):
+                return None
+            style = styles.pop()
         rule = OperationsProfileResolver().resolve_pricing(
-            self.operations_workbook, category_id=category_id, style_code=style, quantity_cost=cost
+            self.operations_workbook, category_id=category_id, style_code=style, quantity_cost=cost,
+            sku_codes=set(review.input_context.get("sku_codes", [])),
         )
+        if rule is None and facts and review.input_context.get("sku_codes"):
+            # 已删除手动报价且成本不统一时，恢复聚水潭基本售价，缺价交给预检。
+            rule = SpecificationPricingRule(sku_prices={})
         if rule is None:
             return None
+        return self._apply_pricing_rule(skus, rule, cost, facts)
+
+    @staticmethod
+    def _apply_pricing_rule(skus, rule, cost, facts):
+        total = sum(s.stock for s in skus if s.stock is not None)
+        if isinstance(rule, SpecificationPricingRule):
+            prices = {s.sku_code: s.sale_price for s in facts.skus} if facts else {}
+            prices.update(rule.sku_prices)
+            for sku in skus:
+                price = prices.get(sku.sku_code)
+                sku.price = format(price, ".4f") if price else None
+            return DraftPricing(mode=DraftPricingMode.SPECIFICATION, total_sales=total)
         for sku in skus:
             sku.price = None
         return DraftPricing(
             mode=DraftPricingMode.QUANTITY,
             quantity_ranges=rule.ranges,
             quantity_cost=cost,
-            total_sales=sum(s.stock for s in skus if s.stock is not None),
+            total_sales=total,
             matched_rule_id=rule.rule_id,
             rule_version=rule.rule_version,
         )
@@ -1338,18 +1395,19 @@ class ListingReviewService:
                     automatic_pricing = (
                         "pricing" not in review.manual_fields
                         and draft.pricing.mode is DraftPricingMode.QUANTITY
+                        and not review.input_context.get("sku_codes")
                     )
                     automatic_logistics = "logistics" not in review.manual_fields
                     candidate = review.candidates.get("attributes") or {}
                     facts = (candidate.get("partial_artifacts") or {}).get("jushuitan_facts")
                     if (
                         self.operations_workbook
-                        and facts
                         and "pricing" not in review.manual_fields
                         and not automatic_pricing
                     ):
                         pricing = self._recover_pricing(
-                            facts, draft.skus, category.category_id, review.manual_fields
+                            JushuitanProductFacts.model_validate(facts) if facts else None,
+                            draft.skus, category.category_id, review,
                         )
                         if pricing:
                             draft.pricing = pricing
@@ -1366,19 +1424,16 @@ class ListingReviewService:
                                 self.operations_workbook,
                                 category_id=category.category_id,
                                 style_code=style_code,
+                                sku_codes=set(review.input_context.get("sku_codes", [])),
                                 quantity_cost=draft.pricing.quantity_cost,
                             )
                             if rule is None:
                                 raise WorkflowInputError(
                                     f"款式“{style_code}”没有可用的统一成本或手动报价，请核对聚水潭成本"
                                 )
-                            draft.pricing = DraftPricing(
-                                mode=DraftPricingMode.QUANTITY,
-                                quantity_ranges=rule.ranges,
-                                quantity_cost=draft.pricing.quantity_cost,
-                                total_sales=draft.pricing.total_sales,
-                                matched_rule_id=rule.rule_id,
-                                rule_version=rule.rule_version,
+                            draft.pricing = self._apply_pricing_rule(
+                                draft.skus, rule, draft.pricing.quantity_cost,
+                                JushuitanProductFacts.model_validate(facts) if facts else None,
                             )
                             review.sources["pricing"] = "operations"
                         if automatic_logistics:

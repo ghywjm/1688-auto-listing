@@ -55,10 +55,11 @@ class JushuitanClient:
         product_name: str,
         *,
         exact_match: bool = False,
+        by_style: bool = False,
         page_index: int = 1,
         page_size: int = 100,
     ) -> dict[str, object]:
-        """使用聚水潭商品名称查询普通商品资料。"""
+        """按款式编码或商品名称查询普通商品资料。"""
         normalized_name = product_name.strip()
         if not normalized_name:
             raise ValueError("商品名称不能为空")
@@ -67,11 +68,24 @@ class JushuitanClient:
         if not 1 <= page_size <= 100:
             raise ValueError("page_size 必须在 1 到 100 之间")
 
-        name_key = "exactly_name" if exact_match else "name"
+        query = {"i_ids": [normalized_name]} if by_style else {
+            "exactly_name" if exact_match else "name": normalized_name
+        }
+        return self._query_skus(query, page_index, page_size)
+
+    def query_skus_by_codes(self, codes: list[str]) -> dict[str, object]:
+        """商品编码是聚水潭 sku_id，sku_codes 则是条码列表。"""
+        rows = []
+        for start in range(0, len(codes), 20):
+            batch = self._query_skus({"sku_ids": ",".join(codes[start:start + 20])}, 1, 100)
+            rows.extend(batch["datas"])
+        return {"datas": rows}
+
+    def _query_skus(self, query: dict, page_index: int, page_size: int) -> dict[str, object]:
         payload = self._call(
             "/open/sku/query",
             {
-                name_key: normalized_name,
+                **query,
                 "page_index": page_index,
                 "page_size": page_size,
                 "loadSkuBin": True,

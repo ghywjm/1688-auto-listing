@@ -9,6 +9,7 @@ from auto_listing.domain.attribute_facts import (
     JushuitanProductFacts,
     JushuitanSkuFact,
 )
+from auto_listing.services.attribute_form_resolver import canonical
 
 
 class JushuitanFactService:
@@ -18,6 +19,9 @@ class JushuitanFactService:
         self,
         product_name: str,
         raw_result: Mapping[str, object],
+        *,
+        sku_colors: list[str] | None = None,
+        sku_codes: list[str] | None = None,
     ) -> JushuitanProductFacts:
         """把 ``data.datas`` 解析为严格的商品事实。"""
         normalized_name = product_name.strip()
@@ -27,11 +31,52 @@ class JushuitanFactService:
         if not isinstance(raw_datas, list):
             raise ValueError("聚水潭结果缺少 datas 数组")
 
-        skus: list[JushuitanSkuFact] = []
         for index, raw_item in enumerate(raw_datas):
             if not isinstance(raw_item, Mapping):
                 raise ValueError(f"聚水潭第 {index + 1} 条 SKU 不是对象")
-            skus.append(self._parse_sku(raw_item, index))
+        if sku_codes:
+            by_code = {}
+            for row in raw_datas:
+                code = self._text(row, "sku_id", "skuId")
+                if code in by_code:
+                    raise ValueError(f"聚水潭返回重复商品编码 {code}")
+                by_code[code] = row
+            raw_datas = []
+            for index, code in enumerate(sku_codes):
+                if code not in by_code:
+                    raise ValueError(f"聚水潭未找到商品编码 {code}")
+                row = by_code[code]
+                style = self._text(row, "i_id", "product_code")
+                if style != normalized_name:
+                    raise ValueError(f"商品编码 {code} 属于款式“{style}”，与飞书“{normalized_name}”不符")
+                spec = self._text(row, "properties_value", "propertiesValue")
+                if sku_colors and canonical(spec) != canonical(sku_colors[index]):
+                    raise ValueError(
+                        f"商品编码 {code} 的聚水潭规格“{spec}”与飞书“{sku_colors[index]}”不符，请核对顺序"
+                    )
+                raw_datas.append({**row, "sku_code": code})
+        elif sku_colors:
+            # 分页收齐后按飞书顺序选行，未选规格不参与成本和商品属性汇总。
+            by_spec = {}
+            for row in raw_datas:
+                if self._text(row, "i_id", "product_code") != normalized_name:
+                    continue
+                spec = canonical(self._text(row, "properties_value", "propertiesValue"))
+                by_spec.setdefault(spec, []).append(row)
+            selected = {}
+            for color in sku_colors:
+                matches = by_spec.get(canonical(color), [])
+                if not matches:
+                    raise ValueError(f"聚水潭款式“{normalized_name}”未找到飞书 SKU“{color}”")
+                if len(matches) > 1:
+                    ids = "、".join(self._text(row, "sku_id", "skuId") for row in matches)
+                    raise ValueError(f"款式“{normalized_name}”规格“{color}”匹配多条商品编码：{ids}")
+                sku_id = self._text(matches[0], "sku_id", "skuId")
+                if sku_id in selected:
+                    raise ValueError(f"飞书 SKU“{color}”重复匹配聚水潭商品编码 {sku_id}")
+                selected[sku_id] = matches[0]
+            raw_datas = list(selected.values())
+        skus = [self._parse_sku(row, index) for index, row in enumerate(raw_datas)]
         if not skus:
             raise ValueError("聚水潭未返回任何真实 SKU")
 

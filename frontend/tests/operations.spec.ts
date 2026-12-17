@@ -10,7 +10,7 @@ test.beforeEach(async ({ page }) => {
 const config = {
   minimum_order: 1,
   logistics_profiles: [{ style_code: '款式一', freight_template_name: '模板一' }],
-  pricing_rules: [{ style_code: '款式二', begin_amount: 3, unit_price: 2.5 }],
+  pricing_rules: [{ sku_code: 'SKU-002', begin_amount: 3, unit_price: 2.5 }],
 }
 
 test('默认一件起订，试算不保存，切换两件后只选模板就能保存和读回', async ({ page }) => {
@@ -91,7 +91,7 @@ test('空表保持表头，键盘新增后可逐格编辑、校验缺项并保�
   await page.keyboard.press('Shift+Tab')
   await expect(template).toBeFocused()
   await page.getByRole('region', { name: '数量报价' }).getByRole('button', { name: '新增' }).press('Enter')
-  await expect(pricing.getByRole('textbox', { name: '款式编码' })).toBeFocused()
+  await expect(pricing.getByRole('textbox', { name: '商品编码' })).toBeFocused()
   await page.keyboard.type('AB1')
   await page.keyboard.press('Tab')
   await expect(pricing.getByRole('spinbutton', { name: '起订量' })).toBeFocused()
@@ -111,7 +111,7 @@ test('空表保持表头，键盘新增后可逐格编辑、校验缺项并保�
   await expect(page.getByText('运营配置已保存')).toBeVisible()
   expect(saved).toEqual({
     logistics_profiles: [{ style_code: 'AB1', freight_template_name: '3.8运费模板', freight_template_id: 38 }],
-    pricing_rules: [{ style_code: 'AB1', begin_amount: 2, unit_price: 3.5 }],
+    pricing_rules: [{ sku_code: 'AB1', begin_amount: 2, unit_price: 3.5 }],
   })
 })
 
@@ -198,10 +198,10 @@ test('两张表独立增删，提示缺失字段，按接口约定保存并读�
   await shipping.getByLabel('款式编码').fill('款式三')
   await shipping.getByLabel('运费模板名称').selectOption('20')
   await pricing.getByRole('button', { name: '新增' }).click()
-  await pricing.getByLabel('款式编码').last().fill('款式三')
+  await pricing.getByLabel('商品编码').last().fill('SKU-003')
   await pricing.getByLabel('起订量').last().fill('2')
   await page.getByRole('button', { name: '保存' }).click()
-  await expect(page.getByRole('status')).toHaveText('请补齐款式编码、起订量和单价')
+  await expect(page.getByRole('status')).toHaveText('请补齐商品编码、起订量和单价')
   expect(writes).toBe(0)
   await pricing.getByLabel('单价').last().fill('18.5')
   await page.getByRole('button', { name: '保存' }).click()
@@ -209,7 +209,7 @@ test('两张表独立增删，提示缺失字段，按接口约定保存并读�
   expect(saved).toEqual({
     minimum_order: 1,
     logistics_profiles: [{ style_code: '款式三', freight_template_name: '新模板', freight_template_id: 20 }],
-    pricing_rules: [...config.pricing_rules, { style_code: '款式三', begin_amount: 2, unit_price: 18.5 }],
+    pricing_rules: [...config.pricing_rules, { sku_code: 'SKU-003', begin_amount: 2, unit_price: 18.5 }],
   })
   await page.reload()
   await expect(shipping.getByLabel('运费模板名称')).toHaveValue('20')

@@ -12,7 +12,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse
 from openpyxl import Workbook
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from auto_listing.domain.errors import AutoListingError, WorkflowInputError
 from auto_listing.domain.operations import QuantityPriceRange
@@ -51,9 +51,22 @@ class PricingRuleRow(BaseModel):
 
     model_config = {"populate_by_name": True, "str_strip_whitespace": True}
 
-    style_code: str = Field(alias="款式编码", pattern="^[^=]", serialization_alias="style_code")
+    sku_code: str | None = Field(
+        default=None, alias="商品编码", pattern="^[^=]", serialization_alias="sku_code",
+        exclude_if=lambda v: v is None,
+    )
+    style_code: str | None = Field(
+        default=None, alias="款式编码", pattern="^[^=]", serialization_alias="style_code",
+        exclude_if=lambda v: v is None,
+    )
     begin_amount: int = Field(alias="起订量", gt=0, serialization_alias="begin_amount")
     unit_price: float = Field(alias="单价", gt=0, multiple_of=0.0001, serialization_alias="unit_price")
+
+    @model_validator(mode="after")
+    def validate_code(self):
+        if bool(self.sku_code) == bool(self.style_code):
+            raise ValueError("请填写商品编码，不能同时填写旧款式编码")
+        return self
 
 
 class OperationsConfig(BaseModel):
@@ -108,14 +121,15 @@ def _shop_templates(request: Request) -> list[dict[str, object]]:
 def _save_config(request: Request, config: OperationsConfig) -> OperationsConfig:
     """在线保存和导入走同一入口，整表校验通过后才替换本店工作簿。"""
     path = _get_operations_workbook_path(request)
-    prices: dict[str, list[tuple[int, Decimal]]] = defaultdict(list)
+    prices: dict[tuple[str, str], list[tuple[int, Decimal]]] = defaultdict(list)
     for rule in config.pricing_rules:
-        prices[rule.style_code].append((rule.begin_amount, Decimal(str(rule.unit_price))))
-    for code, steps in prices.items():
+        key = ("商品", rule.sku_code) if rule.sku_code else ("款式", rule.style_code)
+        prices[key].append((rule.begin_amount, Decimal(str(rule.unit_price))))
+    for (kind, code), steps in prices.items():
         try:
             check_price_steps(steps)
         except WorkflowInputError as exc:
-            raise HTTPException(422, f"款式“{code}”的报价无效，{exc}") from exc
+            raise HTTPException(422, f"{kind}“{code}”的报价无效，{exc}") from exc
 
     templates = _shop_templates(request) if config.logistics_profiles else []
     seen: set[str] = set()
@@ -163,13 +177,16 @@ def _workbook_bytes(config: OperationsConfig) -> bytes:
 
     # 写入数量报价表
     pricing_sheet = workbook.create_sheet("pricing_rules")
-    pricing_sheet.append(SHEET_COLUMNS["pricing_rules"])
+    legacy = any(row.style_code for row in config.pricing_rules)
+    columns = SHEET_COLUMNS["pricing_rules"]
+    pricing_sheet.append((*columns, "款式编码") if legacy else columns)
     for pricing_row in config.pricing_rules:
         pricing_sheet.append(
             [
-                pricing_row.style_code,
+                pricing_row.sku_code,
                 pricing_row.begin_amount,
                 pricing_row.unit_price,
+                *([pricing_row.style_code] if legacy else []),
             ]
         )
 

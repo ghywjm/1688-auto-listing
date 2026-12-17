@@ -114,7 +114,7 @@ export default function AttributeEditor({ review, disabled, path, api, onSaved, 
     })}
     {columns.length > 0 && skus.length > 0 && <section className="mt-4" aria-label="SKU 销售规格">
       <h3 className="text-[14px]">SKU 销售规格</h3>
-      <p className="hint">按商家编码填写，每个 SKU 的规格组合需唯一。</p>
+      <p className="hint">按商品编码填写，每个 SKU 的规格组合需唯一。</p>
       <div className="max-h-80 overflow-auto">
         {skus.map((sku, index) => {
           const code = sku.sku_code || sku.combination_key

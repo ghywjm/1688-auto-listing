@@ -32,6 +32,12 @@ class QuantityPricingRule(StrictOperationsModel):
     currency: Literal["CNY"] = "CNY"
 
 
+class SpecificationPricingRule(StrictOperationsModel):
+    """不同商品编码各自的一件起单价，未配置的规格沿用聚水潭基本售价。"""
+
+    sku_prices: dict[str, Decimal]
+
+
 class LogisticsProfile(StrictOperationsModel):
     """表示已在当前店铺确认的运费模板，名称用于展示，ID 用于发布。"""
 
@@ -43,6 +49,6 @@ class LogisticsProfile(StrictOperationsModel):
 class EffectiveOperationsProfile(StrictOperationsModel):
     """保存任务匹配成功后可锁定的完整运营配置。"""
 
-    pricing: QuantityPricingRule | None = None
+    pricing: QuantityPricingRule | SpecificationPricingRule | None = None
     logistics: LogisticsProfile
     source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")

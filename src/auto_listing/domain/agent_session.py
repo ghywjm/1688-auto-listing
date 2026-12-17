@@ -118,6 +118,7 @@ class ProductContext(BaseModel):
     product_code: str | None = None
     image_generation: ImageGenerationInput | None = None
     sku_colors: list[str] = Field(default_factory=list)
+    sku_codes: list[str] = Field(default_factory=list)
 
     _normalize_sku_colors = field_validator("sku_colors", mode="before")(
         normalize_sku_colors
@@ -247,6 +248,7 @@ class ListingExecutionInput(BaseModel):
     product_code: str
     image_generation: ImageGenerationInput | None = None
     sku_colors: list[str] = Field(default_factory=list)
+    sku_codes: list[str] = Field(default_factory=list)
 
     _normalize_sku_colors = field_validator("sku_colors", mode="before")(
         normalize_sku_colors

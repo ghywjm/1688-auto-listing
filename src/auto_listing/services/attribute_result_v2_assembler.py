@@ -27,7 +27,9 @@ from auto_listing.domain.draft import (
 )
 from auto_listing.domain.errors import DraftValidationError
 from auto_listing.domain.marketplace import NormalizedSchema, SchemaProperty
-from auto_listing.domain.operations import EffectiveOperationsProfile, QuantityPricingRule
+from auto_listing.domain.operations import (
+    EffectiveOperationsProfile, QuantityPricingRule, SpecificationPricingRule,
+)
 from auto_listing.services.core_selling_point_service import with_core_selling_point
 from auto_listing.services.schema_service import category_property_visibility
 
@@ -51,7 +53,7 @@ def assemble_attribute_result_v2(
     _validate_inventory(attribute_result)
     pricing = _build_pricing(attribute_result, operations_profile)
     skus = [
-        _build_sku(sku, sale_properties, pricing, attribute_result)
+        _build_sku(sku, sale_properties, pricing, attribute_result, operations_profile.pricing)
         for sku in attribute_result.sku_table
     ]
     skus, sale_properties = _bind_sku_images(skus, sale_properties, image_groups)
@@ -402,12 +404,12 @@ def _build_pricing(
     result: AttributeWorkflowOutputV2,
     operations: EffectiveOperationsProfile | None = None,
     *,
-    pricing_rule: QuantityPricingRule | None = None,
+    pricing_rule: QuantityPricingRule | SpecificationPricingRule | None = None,
 ) -> DraftPricing:
     """按工作流报价决策选择规格价格或运营数量阶梯。"""
     total_sales = sum(sku.stock for sku in result.sku_table)
     rule = operations.pricing if operations is not None else pricing_rule
-    if result.pricing_values.by_quantity:
+    if isinstance(rule, QuantityPricingRule) or (rule is None and result.pricing_values.by_quantity):
         return DraftPricing(
             mode=DraftPricingMode.QUANTITY,
             quantity_ranges=rule.ranges if rule else [],
@@ -432,6 +434,7 @@ def _build_sku(
     sale_properties: dict[str, DraftSaleProperty],
     pricing: DraftPricing,
     result: AttributeWorkflowOutputV2,
+    rule: QuantityPricingRule | SpecificationPricingRule | None = None,
 ) -> DraftSku:
     """构造单个 SKU 并原样保留最终打包件重尺。"""
     sale_values: dict[str, JsonValue] = {}
@@ -465,11 +468,12 @@ def _build_sku(
     }
     if not required_names.issubset(sale_values):
         raise DraftValidationError([f"SKU {sku.sku_code} 缺少必填销售属性组合"])
-    price = (
-        _specification_price(result, sku)
-        if pricing.mode is DraftPricingMode.SPECIFICATION
-        else None
-    )
+    price = None
+    if pricing.mode is DraftPricingMode.SPECIFICATION:
+        if isinstance(rule, SpecificationPricingRule) and sku.sku_code in rule.sku_prices:
+            price = format(rule.sku_prices[sku.sku_code], ".4f")
+        else:
+            price = _specification_price(result, sku)
     combination_key = "|".join(f"{name}={sale_values[name]}" for name in sorted(sale_values))
     return DraftSku(
         combination_key=combination_key,

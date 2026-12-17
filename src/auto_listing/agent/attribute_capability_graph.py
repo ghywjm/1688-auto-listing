@@ -20,6 +20,7 @@ from auto_listing.domain.attribute_capability import AttributeCapabilityResult
 from auto_listing.domain.title_capability import BusinessStatus, ExecutionStatus
 from auto_listing.domain.attribute_workflows import AttributeWorkflowOutputV2
 from auto_listing.domain.marketplace import CategoryCandidate
+from auto_listing.domain.operations import QuantityPricingRule, SpecificationPricingRule
 from auto_listing.services.attribute_form_resolver import AttributeFormResolver, canonical
 from auto_listing.services.attribute_dynamic_engine import AttributeDynamicEngine
 from auto_listing.services.peer_attribute_normalizer import PeerAttributeNormalizer
@@ -57,6 +58,8 @@ class AttributeGraphInput(TypedDict, total=False):
     session_id: str
     task_id: str | None
     product_name: str
+    sku_colors: list[str]
+    sku_codes: list[str]
     category_intent: str
     review_category: dict | None
     category_name: str
@@ -85,6 +88,8 @@ class AttributeGraphState(AttributeGraphInput, total=False):
     category_candidates: list[dict]
     selected_category: dict
     jushuitan_facts: dict
+    matched_sku_colors: list[str]
+    matched_sku_codes: list[str]
     current_schema: dict
     normalized_schema: dict
     schema_bundle: dict
@@ -263,8 +268,14 @@ def search_category_node(state, deps):
 
 def query_jushuitan_node(state, deps):
     gateway = _required(deps.jushuitan_gateway, "聚水潭事实网关未配置")
-    facts = gateway.query_product_facts(state["product_name"], exact_match=True)
-    return {"jushuitan_facts": facts.model_dump(mode="json")}
+    colors = state.get("sku_colors", [])
+    codes = state.get("sku_codes", [])
+    facts = gateway.query_product_facts(
+        state["product_name"], exact_match=True, **({"sku_colors": colors} if colors else {}),
+        **({"sku_codes": codes} if codes else {}),
+    )
+    return {"jushuitan_facts": facts.model_dump(mode="json"), "matched_sku_colors": colors,
+            "matched_sku_codes": codes}
 
 
 def resolve_category_node(state, deps):
@@ -403,11 +414,15 @@ def dynamic_schema_node(state, deps):
             deps.operations_workbook,
             category_id=state["category_id"],
             style_code=facts.product_code or facts.product_name,
+            sku_codes=set(state.get("sku_codes", [])),
         )
     engine = AttributeDynamicEngine(
         deps.category_service,
         resolver=AttributeFormResolver(
-            state["fixed_config"], manual_quantity_pricing=manual_rule is not None
+            state["fixed_config"],
+            manual_quantity_pricing=isinstance(manual_rule, QuantityPricingRule),
+            manual_sku_prices=manual_rule.sku_prices
+            if isinstance(manual_rule, SpecificationPricingRule) else None,
         ),
         max_iterations=state.get("max_schema_iterations", 5),
     )
@@ -422,6 +437,8 @@ def dynamic_schema_node(state, deps):
         initial_form=state["attributes_form"],
         on_round=deps.on_schema_round,
     )
+    if state.get("sku_codes") and resolved.get("output"):
+        resolved["output"]["selected_sku_codes"] = state["sku_codes"]
     return {"dynamic_resolution": resolved}
 
 
@@ -467,6 +484,7 @@ def finalize_node(state):
                 "current_schema",
                 "normalized_schema",
                 "jushuitan_facts",
+                "matched_sku_codes",
                 "peer_evidence",
                 "filtered_candidates",
                 "attributes_form",
@@ -596,6 +614,13 @@ def create_attribute_capability_graph(dependencies=None):
                     "peer_task_id": None, "peer_status": {}, "peer_raw": None,
                     "peer_evidence": None, "attribute_candidates": None, "filtered_candidates": [],
                 }
+            if (state.get("matched_sku_colors", []) != state.get("sku_colors", [])
+                    or state.get("matched_sku_codes", []) != state.get("sku_codes", [])):
+                completed = [
+                    n for n in completed
+                    if n not in {"query_jushuitan", "fill_attributes", "dynamic_schema"}
+                ]
+                reset.update(jushuitan_facts=None, attributes_form=None, dynamic_resolution=None)
             if set(state.get("node_failures", {})) & {
                 "submit_peer_data",
                 "poll_peer_data",

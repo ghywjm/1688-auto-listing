@@ -24,12 +24,17 @@ class JushuitanFactsGatewayAdapter:
         product_name: str,
         *,
         exact_match: bool = True,
+        sku_colors: list[str] | None = None,
+        sku_codes: list[str] | None = None,
     ) -> JushuitanProductFacts:
         """查询商品并立即转换为严格 typed facts。"""
-        raw_result = self.client.query_skus_by_name(
-            product_name,
-            exact_match=exact_match,
-        )
+        if sku_codes:
+            return self.fact_service.parse_product_facts(
+                product_name, self.client.query_skus_by_codes(sku_codes),
+                sku_colors=sku_colors, sku_codes=sku_codes,
+            )
+        query = {"by_style": True} if sku_colors else {"exact_match": exact_match}
+        raw_result = self.client.query_skus_by_name(product_name, **query)
         rows = list(raw_result.get("datas", []))
         page = 1
         seen_pages = set()
@@ -39,7 +44,9 @@ class JushuitanFactsGatewayAdapter:
                 raise ValueError("聚水潭分页重复或超出预算，拒绝使用不完整 SKU 集合")
             seen_pages.add(signature)
             page += 1
-            raw_result = self.client.query_skus_by_name(product_name, exact_match=exact_match, page_index=page, page_size=100)
+            raw_result = self.client.query_skus_by_name(
+                product_name, **query, page_index=page, page_size=100
+            )
             rows.extend(raw_result.get("datas", []))
         raw_result = {**raw_result, "datas": rows}
-        return self.fact_service.parse_product_facts(product_name, raw_result)
+        return self.fact_service.parse_product_facts(product_name, raw_result, sku_colors=sku_colors)

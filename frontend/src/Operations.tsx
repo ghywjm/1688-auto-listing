@@ -22,7 +22,7 @@ type Config = {
   profit_margins?: Margins
   minimum_order: MinimumOrder
   logistics_profiles: { style_code: string; freight_template_name: string; freight_template_id?: number | null }[]
-  pricing_rules: { style_code: string; begin_amount: number | string; unit_price: number | string }[]
+  pricing_rules: { sku_code?: string; style_code?: string; begin_amount: number | string; unit_price: number | string }[]
 }
 
 const path = '/api/v2/operations-config'
@@ -84,7 +84,7 @@ function AutomaticPricing({ minimum, disabled, margins, change }: {
       })}
     </div>
     <div className="mt-3 flex items-center justify-between gap-2 text-[13px] text-muted">
-      <span>款式有手动报价时优先采用整组手动价。其余同成本款式按本店利润率计算。</span>
+      <span>优先使用商品编码对应的手动报价。所选规格成本相同且均未手动报价时，按本店利润率计算。</span>
       <Button className="chip shrink-0" isDisabled={disabled || !margins?.[minimum]} onPress={() => {
         const next = { ...margins }
         delete next[minimum]
@@ -110,10 +110,10 @@ function CopyConfig({ current, apply, close }: { current: Config; apply: (value:
     queryFn: () => source.api<Config>(path),
   })
   const mapped = new Set(current.logistics_profiles.map(row => row.style_code.trim()))
-  const priced = new Set(current.pricing_rules.map(row => row.style_code.trim()))
+  const priced = new Set(current.pricing_rules.map(row => row.sku_code?.trim()))
   const styles = new Set(query.data?.logistics_profiles.map(row => row.style_code.trim()))
   const additions = [...styles].filter(code => !mapped.has(code))
-  const prices = query.data?.pricing_rules.filter(row => !priced.has(row.style_code.trim())) ?? []
+  const prices = query.data?.pricing_rules.filter(row => row.sku_code && !priced.has(row.sku_code.trim())) ?? []
   const empty = !additions.length && !prices.length
   return <dialog ref={dialog} className="shop-dialog panel" aria-label="跨店复制" onCancel={close}>
     <h2>复制款式和报价到{shop?.shop_name}</h2>
@@ -129,7 +129,7 @@ function CopyConfig({ current, apply, close }: { current: Config; apply: (value:
             : <div className="max-h-[36vh] overflow-y-auto rounded-lg bg-soft p-3 leading-6">
               <strong>新增 {additions.length} 个物流款式，{prices.length} 条阶梯报价</strong>
               {!!additions.length && <div>待选本店运费模板的款式有{additions.join('、')}</div>}
-              {!!prices.length && <div>新增报价的款式有{[...new Set(prices.map(row => row.style_code))].join('、')}</div>}
+              {!!prices.length && <div>新增报价的商品编码有{[...new Set(prices.map(row => row.sku_code))].join('、')}</div>}
             </div>}
       <p className="shop-help">保留已有配置。新增款式需选择本店运费模板，保存后生效。</p>
       <div className="actions justify-end">
@@ -216,7 +216,7 @@ export default function Operations() {
     const inputs = event.currentTarget.querySelectorAll<HTMLInputElement | HTMLSelectElement>('table input, table select')
     const blank = Array.from(inputs).find(input => !input.value.trim())
     if (blank) {
-      setFlag(blank.closest('[data-logistics]') ? '请补齐款式编码和运费模板名称' : '请补齐款式编码、起订量和单价')
+      setFlag(blank.closest('[data-logistics]') ? '请补齐款式编码和运费模板名称' : '请补齐商品编码、起订量和单价')
       blank.focus()
       return
     }
@@ -224,7 +224,7 @@ export default function Operations() {
   }
 
   const pricing = config?.pricing_rules ?? []
-  const priced = new Set(pricing.map(row => row.style_code.trim()).filter(Boolean))
+  const priced = new Set(pricing.map(row => row.sku_code?.trim()).filter(Boolean))
   return <Page pending={query.isPending} error={query.error} flag={flag}>
     <Form onSubmit={save}>
       <div className="hero min-[962px]:items-center">
@@ -318,30 +318,33 @@ export default function Operations() {
         <Card className="panel min-w-0 overflow-x-auto" role="region" aria-label="数量报价">
           <Card.Header className={header}>
             <h2 className="m-0">手动报价（可选）</h2>
-            <div className="flex flex-wrap items-center gap-3"><span className="sub">已设置 {priced.size} 个款式</span>
+            <div className="flex flex-wrap items-center gap-3"><span className="sub">已设置 {priced.size} 个商品编码</span>
               <Button className="btn ghost" isDisabled={disabled} onPress={() => edit({
-                pricing_rules: [...pricing, { style_code: '', begin_amount: '', unit_price: '' }],
+                pricing_rules: [...pricing, { sku_code: '', begin_amount: '', unit_price: '' }],
               })}>新增</Button>
             </div>
           </Card.Header>
+          <p className="mx-4 mb-2 text-[13px] text-muted">填写聚水潭商品编码。各规格可分别填一件起单价。使用阶梯价时，所选编码需填写相同的整组阶梯。</p>
+          {pricing.some(row => row.style_code) && <p className="mx-4 mb-2 text-[13px] text-warn">旧款式报价仅供历史任务使用。新任务请按商品编码新增报价。</p>}
           <Table>
             <Table.Content className="mb-3 min-w-[420px]" aria-label="数量报价" aria-busy={query.isPending}>
               <Table.Header>
-                <Table.Column isRowHeader>款式编码</Table.Column>
+                <Table.Column isRowHeader>商品编码</Table.Column>
                 <Table.Column>起订量</Table.Column>
                 <Table.Column>单价</Table.Column>
                 <Table.Column className={actions}>操作</Table.Column>
               </Table.Header>
               <Table.Body renderEmptyState={() => query.error ? '没有读到运营配置'
                 : query.isPending ? '正在读取数量报价…' : '没有数量报价'}>
-                {pricing.map((row, index) => <Table.Row key={index} id={index} textValue={row.style_code || '新增数量报价'}>
-                  {(['style_code', 'begin_amount', 'unit_price'] as const).map(field => {
-                    const label = { style_code: '款式编码', begin_amount: '起订量', unit_price: '单价' }[field]
-                    const step = { style_code: undefined, begin_amount: 1, unit_price: 0.0001 }[field]
+                {pricing.map((row, index) => <Table.Row key={index} id={index} textValue={row.sku_code || row.style_code || '新增数量报价'}>
+                  {(['sku_code', 'begin_amount', 'unit_price'] as const).map(field => {
+                    if (row.style_code && field === 'sku_code') return <Table.Cell key={field}>旧款式 · {row.style_code}</Table.Cell>
+                    const label = { sku_code: '商品编码', begin_amount: '起订量', unit_price: '单价' }[field]
+                    const step = { sku_code: undefined, begin_amount: 1, unit_price: 0.0001 }[field]
                     return <Table.Cell key={field} focusMode="child"><Input className={cellInput} {...tableControlProps}
-                      aria-label={label} placeholder={`输入${label}`} type={field === 'style_code' ? 'text' : 'number'}
+                      aria-label={label} placeholder={`输入${label}`} type={field === 'sku_code' ? 'text' : 'number'}
                       min={step} step={step}
-                      disabled={disabled} value={row[field]} autoFocus={!row.style_code && field === 'style_code'}
+                      disabled={disabled || !!row.style_code} value={row[field]} autoFocus={!row.sku_code && field === 'sku_code'}
                       onChange={event => edit({ pricing_rules: pricing.map(item => item === row
                         ? { ...row, [field]: event.target.value } : item) })} /></Table.Cell>
                   })}

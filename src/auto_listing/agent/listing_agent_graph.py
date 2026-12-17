@@ -43,6 +43,7 @@ class ListingGraphState(TypedDict, total=False):
     category_intent: str | None
     review_category: dict | None
     sku_colors: list[str]
+    sku_codes: list[str]
     image_urls: list[str]
     product_info: str
     goal: object
@@ -412,6 +413,7 @@ async def run_listing_agent(
                 "category_id": context.category_id,
                 "category_intent": context.category_intent,
                 "sku_colors": context.sku_colors,
+                "sku_codes": context.sku_codes,
                 "image_urls": images,
                 "product_info": user_instruction,
                 "goal": session.goal,
