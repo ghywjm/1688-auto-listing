@@ -38,6 +38,10 @@ export type Generation = {
   } | null
 }
 
+export function hasUnresolvedRequest(remote: Generation['remote']) {
+  return remote?.status === 'blocked' && remote.reason?.code === 'external_request_unresolved'
+}
+
 export function reviewState(generation: Generation, round: Round, readOnly: boolean, submittedId?: string) {
   const { remote, phase } = generation
   const command = generation.commands?.findLast(item => item.operation === 'review')

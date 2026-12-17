@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import { Button } from '@heroui/react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { json, taskPath } from '../api'
@@ -8,6 +9,7 @@ export default function ResumeImages({ taskId, generation, state }: {
   taskId: string; generation: Generation; state?: string
 }) {
   const { api, shopQueryKey } = useShopScope()
+  const warningId = useId()
   const client = useQueryClient()
   const { remote, generation_revision: revision, commands } = generation
   const actions = remote?.available_actions ?? []
@@ -30,14 +32,14 @@ export default function ResumeImages({ taskId, generation, state }: {
   const fill = remote.reason?.code === 'missing_images' && !replay
   const label = fill ? '补齐缺图' : replay ? '重发并续跑' : remote.reason?.code === 'qc_incomplete' ? '续跑质检' : '续跑生图'
   const queuedLabel = fill ? '补图已排队' : '续跑已排队'
-  return <div>
-    <Button className="btn" isDisabled={busy} onPress={() => {
-      if (replay && !window.confirm('上次生图请求超时，供应商可能已完成处理。重发可能再次计费，确认重发并续跑吗？')) return
+  return <>
+    <Button className={replay ? 'btn ghost' : 'btn'} isDisabled={busy} aria-describedby={replay && !busy ? warningId : undefined} onPress={() => {
+      if (replay && !window.confirm('上次生图结果尚未确认，供应方可能已完成处理。重发可能再次计费，确认重发并续跑吗？')) return
       if (fill && !window.confirm(`${remote.reason?.message}\n只生成未出图的图位，保留已有图片。补图可能计费，完成后请重新核对审核草稿。确认补图吗？`)) return
       resume.mutate(remote.run_no)
     }}>{resume.isPending ? '正在提交…' : command?.status === 'pending' ? queuedLabel : label}</Button>
-    {replay && !busy && <p className="hint">上次请求结果未知，重发可能再次计费。</p>}
+    {replay && !busy && <p id={warningId} className="hint mb-0 w-full break-normal text-warn">重发可能再次计费，请先向供应方核实。</p>}
     {!busy && (resume.error || command?.status === 'rejected') &&
-      <p role="alert" className="hint text-fail">续跑未受理。{resume.error?.message || command?.error}</p>}
-  </div>
+      <p role="alert" className="hint mb-0 w-full break-normal wrap-anywhere text-fail">续跑未受理。{resume.error?.message || command?.error}</p>}
+  </>
 }

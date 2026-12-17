@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { api, ApiError, reviewUnit, taskPath, type Branch, type Capability, type Review, type Task, type TaskPage } from '../api'
 import { useShopScope } from '../shops'
-import type { Generation } from '../images/model'
+import { hasUnresolvedRequest, type Generation } from '../images/model'
 import ResumeImages from '../images/ResumeImages'
 import { categoryAuthorizationError, cleanError, labelState, labelStatus, productName, sourceLabel, tagClass } from '../labels'
 import { Page, usePageRoute, type TaskProps } from '../ui'
@@ -145,8 +145,10 @@ export default function Detail({ taskId, taskError }: TaskProps) {
   const remote = generation?.remote
   const progress = remote?.progress
   const running = task?.state !== 'WORKFLOW_STOPPED' && ['queued', 'running', 'stopping'].includes(remote?.status ?? '')
-  const imageLabel = generations.error ? '读取失败' : task ? imageStatusLabel(task, generation) : '读取中'
-  const imageLine = generations.error?.message || cleanError(generation?.last_error || remote?.reason?.message)
+  const unresolved = hasUnresolvedRequest(remote)
+  const imageLabel = generations.error ? '读取失败' : unresolved ? '待核实' : task ? imageStatusLabel(task, generation) : '读取中'
+  const imageLine = generations.error?.message || (unresolved ? '供应方尚未确认生图结果，暂时无法提交审核。'
+    : cleanError(generation?.last_error || remote?.reason?.message))
     || (progress?.total_images ? `已生成 ${progress.generated_images}/${progress.total_images} 张`
       : remote?.status === 'running' ? '正在分析商品与规划图片，图片数量待方案确定。' : '')
   return <Page error={error} pending={taskQuery.isPending}>
@@ -167,9 +169,11 @@ export default function Detail({ taskId, taskError }: TaskProps) {
       {(['title', 'attributes'] as const).map(branch => <CapabilityLane key={branch} branch={branch} task={task}
         review={review.data} error={capabilities.error} capability={capabilities.data?.capabilities.find(item => item.name === branch)} />)}
       <Lane name="生图" status={imageLabel} line={imageLine}>
-        <div className="actions mt-3.5">
+        <div className="actions mt-3.5 items-center [&_.btn]:h-11">
+          <Link className="btn" to={href('images')}>
+            {unresolved ? progress?.generated_images ? '查看已有图片' : '查看生图进度' : '去审核图片'}
+          </Link>
           {generation && <ResumeImages taskId={taskId} generation={generation} state={task?.state} />}
-          <Link className="btn" to={href('images')}>去审核图片</Link>
         </div>
       </Lane>
     </div>

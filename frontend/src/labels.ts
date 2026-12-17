@@ -28,7 +28,7 @@ export function labelStatus(status?: string | null) {
 
 export function tagClass(text: string) {
   if (/失败|拒绝|未通过|不存在|FAIL|REJECT/i.test(text)) return 'fail'
-  if (/未授权|阻塞|不确定|部分|UNKNOWN|警告/i.test(text)) return 'warn'
+  if (/未授权|阻塞|不确定|待核实|部分|UNKNOWN|警告/i.test(text)) return 'warn'
   if (/成功|完成|通过|已发布|PUBLISHED|已确认|已采用/i.test(text)) return 'ok'
   if (/待|审核|运行|准备|组装|中$|排队/.test(text)) return 'wait'
   return 'mute'

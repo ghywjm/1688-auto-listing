@@ -8,7 +8,7 @@ import { useShopScope } from '../shops'
 import ResumeImages from './ResumeImages'
 import { Page, usePageRoute, type TaskProps } from '../ui'
 import {
-  decisionLabels, imageId, prepareSubmission, readDraft, reviewState, slotName, targetLabels,
+  decisionLabels, hasUnresolvedRequest, imageId, prepareSubmission, readDraft, reviewState, slotName, targetLabels,
   type Decision, type Decisions, type Generation, type Round, type Slot,
 } from './model'
 
@@ -253,6 +253,7 @@ function Editor({ taskId, base, draftKey, generation, round, product, readOnly, 
   let progress = `${prefix} · 已决定 ${count}/${pending.length}`
   if (queued) progress = '审核已在上架后台排队，等待生图服务接收。'
   else if (syncing && remote?.status === 'waiting_review') progress = '本轮审核已受理，正在同步最新候选。'
+  else if (hasUnresolvedRequest(remote)) progress = `${prefix} · 生图结果待核实，暂时无法提交审核。`
   else if (!review_token || refreshing || terminal) {
     const phase = command?.status === 'accepted' && remote?.status === 'running' ? '返工中' : labelStatus(remote?.status || generation.phase)
     progress = `${prefix} · ${phase}`

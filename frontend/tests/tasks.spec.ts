@@ -49,6 +49,39 @@ test('任务详情可补计量单位并对原生图轮次普通续跑，排队�
   await expect(page.getByRole('button', { name: '续跑已排队' })).toBeDisabled()
 })
 
+test('生图未决时先查看已有图片，计费提示独立成行，取消重发不写入', async ({ page }) => {
+  const generation = { selected: true, generation_revision: 1, phase: 'active',
+    remote: { run_no: 1, status: 'blocked', available_actions: ['stop', 'resume_with_replay'],
+      reason: { code: 'external_request_unresolved' }, progress: { generated_images: 20, total_images: 20 } } }
+  const requests = await mockApi(page, { ...detail,
+    'GET /api/v2/tasks/F%2B2/image-generations': { json: [generation] },
+  })
+  await page.goto('/03-detail.html?task_id=F%2B2')
+  const lane = page.locator('.lane').filter({ hasText: '待核实' })
+  const view = lane.getByRole('link', { name: '查看已有图片' })
+  const replay = lane.getByRole('button', { name: '重发并续跑' })
+  await expect(view).toHaveAttribute('href', '/05-image-review.html?task_id=F%2B2')
+  await expect(replay).toHaveAccessibleDescription(/再次计费/)
+  await expect(lane).toContainText('暂时无法提交审核')
+  for (const width of [1440, 768, 375]) {
+    await page.setViewportSize({ width, height: 900 })
+    const [first, second, warning] = await Promise.all([view, replay, lane.getByText(/再次计费/)].map(el => el.boundingBox()))
+    expect(first!.height).toEqual(second!.height)
+    expect(first!.height).toBeLessThan(50)
+    if (width === 1440) {
+      expect(first!.y).toEqual(second!.y)
+      expect(first!.x).toBeLessThan(second!.x)
+    }
+    expect(warning!.y).toBeGreaterThan(second!.y + second!.height)
+    expect(await lane.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  }
+  page.once('dialog', dialog => dialog.dismiss())
+  await replay.click()
+  await view.click()
+  await expect(page).toHaveURL(/05-image-review\.html\?task_id=F%2B2/)
+  expect(requests.filter(key => key.startsWith('POST'))).toEqual([])
+})
+
 test('跨页筛选任务，仅将已完成的手动发布草稿归入已完成，列表可进入详情', async ({ page }) => {
   await mockApi(page, {
     ...detail,
