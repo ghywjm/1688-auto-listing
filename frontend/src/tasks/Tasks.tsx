@@ -1,7 +1,7 @@
 import { Card, Chip, Table, ToggleButton } from '@heroui/react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router'
-import { labelState, productName, sourceLabel, tagClass } from '../labels'
+import { productName, sourceLabel, tagClass } from '../labels'
 import { Page, tableControlProps, taskFilters, usePageRoute } from '../ui'
 import { imageStatusLabel, loadTasks, workflowFor, workflowText } from './model'
 import { useShopScope } from '../shops'
@@ -17,7 +17,12 @@ export default function Tasks() {
   const [params, setParams] = useSearchParams()
   const { href, filter = 'manual' } = usePageRoute()
   const { api, shopQueryKey } = useShopScope()
-  const { data, error, isPending } = useQuery({ queryKey: shopQueryKey('tasks'), queryFn: () => loadTasks(api) })
+  const { data, error, isPending } = useQuery({
+    queryKey: shopQueryKey('tasks'),
+    queryFn: () => loadTasks(api),
+    refetchInterval: query => query.state.data?.some(row => row.group === 'running') ? 5000 : 30000,
+    refetchOnWindowFocus: true,
+  })
   const rows = data?.filter(row => filter === 'all' || row.group === filter)
 
   return <Page pending={isPending} error={error}>
@@ -45,8 +50,7 @@ export default function Tasks() {
           </Table.Header>
           <Table.Body renderEmptyState={() => error ? `任务列表读取失败。${error.message}`
             : isPending ? '正在读取任务列表…' : <div className="py-8 text-center text-muted">{filters[filter][1]}</div>}>
-            {(error ? [] : rows ?? []).map(({ task, draftDone }) => {
-              const state = draftDone ? '草稿已完成' : labelState(task.state)
+            {(rows ?? []).map(({ task, state }) => {
               return <Table.Row key={task.task_id} id={task.task_id} textValue={productName(task)}>
                 <Table.Cell><div className="font-[650]">{productName(task)}</div><div className="sub">{task.task_id}</div></Table.Cell>
                 <Table.Cell><Chip className="tag mute">{sourceLabel(task.source)}</Chip></Table.Cell>

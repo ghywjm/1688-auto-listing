@@ -1,21 +1,35 @@
 import type { api as request, Task, TaskPage } from '../api'
 import type { Generation } from '../images/model'
-import { cleanError, labelStatus } from '../labels'
+import { cleanError, labelState, labelStatus } from '../labels'
 
 const running = new Set(['CONTEXT_READY', 'WORKFLOWS_RUNNING', 'RESULTS_READY', 'ASSET_PREPARING', 'PUBLISHING'])
-const manual = new Set(['REVIEW_REQUIRED', 'WORKFLOW_FAILED', 'DRAFT_READY', 'READY_FOR_PUBLISH', 'PUBLISH_REJECTED', 'PUBLISH_UNKNOWN'])
-
-export function taskGroup(task: Pick<Task, 'state' | 'automation_halted'>, draftDone: boolean) {
-  if (task.state === 'PUBLISHED' || draftDone) return 'done'
-  if (task.automation_halted || manual.has(task.state)) return 'manual'
-  if (running.has(task.state)) return 'running'
-  return 'all'
-}
+const manual = new Set(['REVIEW_REQUIRED', 'WORKFLOW_FAILED', 'DRAFT_READY', 'READY_FOR_PUBLISH'])
 
 const workflowNames = { title: /title|标题/i, attributes: /attr|属性/i, images: /image|生图/i }
+const branchLabels = { title: '标题', attributes: '属性', images: '生图' }
 
-export function workflowFor(task: Task, branch: keyof typeof workflowNames) {
+export function workflowFor(task: Pick<Task, 'workflows'>, branch: keyof typeof workflowNames) {
   return Object.entries(task.workflows).find(([name]) => workflowNames[branch].test(name))?.[1]
+}
+
+export function taskStatus(task: Pick<Task, 'state' | 'automation_halted' | 'workflows'>, draftDone: boolean) {
+  const state = labelState(task.state)
+  if (task.state === 'PUBLISHED' || draftDone) return { group: 'done', state: draftDone ? '草稿已完成' : state }
+  if (task.state === 'WORKFLOW_STOPPED') return { group: 'all', state }
+  if (task.state === 'PUBLISH_UNKNOWN' || task.state === 'PUBLISH_REJECTED') return { group: 'manual', state }
+
+  // 资料待确认期间，生图和单项重试仍可独立运行。
+  const active: string[] = []
+  for (const branch of ['title', 'attributes', 'images'] as const) {
+    const status = workflowFor(task, branch)?.status
+    if (status && ['QUEUED', 'CREATING', 'RUNNING', 'STOPPING'].includes(status)) {
+      active.push(branchLabels[branch] + labelStatus(status))
+    }
+  }
+  if (active.length) return { group: 'running', state: active.length === 1 ? active[0] : '多项运行中' }
+  if (task.automation_halted) return { group: 'manual', state: '自动流程已暂停' }
+  if (manual.has(task.state)) return { group: 'manual', state }
+  return { group: running.has(task.state) ? 'running' : 'all', state }
 }
 
 export function imageStatusLabel(task: Task, generation?: Generation) {
@@ -46,6 +60,6 @@ export async function loadTasks(api: typeof request) {
       ).catch(() => null)
       draftDone = session?.status === 'COMPLETED' && session.goal?.publish_policy === 'DRAFT_ONLY'
     }
-    return { task, draftDone, group: taskGroup(task, draftDone) }
+    return { task, ...taskStatus(task, draftDone) }
   }))
 }

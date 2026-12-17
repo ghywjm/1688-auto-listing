@@ -1,13 +1,35 @@
 import { expect, test } from 'vitest'
-import { taskGroup, workflowText } from './model'
+import { taskStatus, workflowText } from './model'
+
+const task = { state: 'REVIEW_REQUIRED', automation_halted: false, workflows: {} }
+const running = { status: 'RUNNING', last_error: null }
 
 test('暂停的运行任务优先进入待人工，成功和已完成草稿仍归为已完成', () => {
-  expect(taskGroup({ state: 'WORKFLOWS_RUNNING', automation_halted: true }, false)).toBe('manual')
-  expect(taskGroup({ state: 'WORKFLOWS_RUNNING', automation_halted: false }, false)).toBe('running')
-  expect(taskGroup({ state: 'READY_FOR_PUBLISH', automation_halted: false }, false)).toBe('manual')
-  expect(taskGroup({ state: 'READY_FOR_PUBLISH', automation_halted: false }, true)).toBe('done')
-  expect(taskGroup({ state: 'PUBLISHED', automation_halted: true }, false)).toBe('done')
-  expect(taskGroup({ state: 'WORKFLOW_STOPPED', automation_halted: false }, false)).toBe('all')
+  const active = { ...task, state: 'WORKFLOWS_RUNNING' }
+  const ready = { ...task, state: 'READY_FOR_PUBLISH' }
+  expect(taskStatus({ ...active, automation_halted: true }, false)).toEqual({ group: 'manual', state: '自动流程已暂停' })
+  expect(taskStatus(active, false).group).toBe('running')
+  expect(taskStatus(ready, false).group).toBe('manual')
+  expect(taskStatus(ready, true)).toEqual({ group: 'done', state: '草稿已完成' })
+  const previous = { ...task, workflows: { images: running } }
+  expect(taskStatus({ ...previous, state: 'PUBLISHED', automation_halted: true }, false).group).toBe('done')
+  expect(taskStatus({ ...previous, state: 'WORKFLOW_STOPPED' }, false).group).toBe('all')
+  expect(taskStatus({ ...previous, state: 'PUBLISH_UNKNOWN' }, false).group).toBe('manual')
+})
+
+test('资料待确认时按正在执行的环节显示任务状态，审核或阻塞后回到待人工', () => {
+  for (const [name, label] of [['title', '标题'], ['attributes', '属性'], ['images', '生图']]) {
+    expect(taskStatus({ ...task, workflows: { [name]: running } }, false))
+      .toEqual({ group: 'running', state: `${label}运行中` })
+  }
+  expect(taskStatus({ ...task, workflows: { title: running, images: running } }, false))
+    .toEqual({ group: 'running', state: '多项运行中' })
+  for (const status of ['QUEUED', 'CREATING', 'STOPPING']) {
+    expect(taskStatus({ ...task, workflows: { images: { status, last_error: null } } }, false).group).toBe('running')
+  }
+  for (const status of ['WAITING_REVIEW', 'BLOCKED', 'DONE', 'FAILED']) {
+    expect(taskStatus({ ...task, workflows: { images: { status, last_error: null } } }, false).group).toBe('manual')
+  }
 })
 
 test('完成后仍显示业务失败，恢复运行后改用运行状态', () => {

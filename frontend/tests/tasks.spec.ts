@@ -121,6 +121,37 @@ test('跨页筛选任务，仅将已完成的手动发布草稿归入已完成�
   await expect(page.getByRole('button', { name: '全部' })).toHaveAttribute('aria-pressed', 'true')
 })
 
+test('汀宝同名任务按实际生图进度分组，刷新时保留店铺和筛选', async ({ page }) => {
+  await page.clock.install()
+  const hat = { ...task, product_name: '豹纹渔夫帽' }
+  let status = 'RUNNING'
+  const requests = await mockApi(page, {
+    'GET /api/v2/listing-shops': { json: { shops: [{ shop_id: 'tingbao', shop_name: '汀宝', is_active: true }] } },
+    'GET /api/v2/tasks?page=1&page_size=100&shop_id=tingbao': () => ({ json: { total_pages: 1, items: [
+      { ...hat, task_id: 'hat-1', workflows: { images: { status } } },
+      { ...hat, task_id: 'hat-2', workflows: { images: { status: 'WAITING_REVIEW' } } },
+    ] } }),
+  })
+  await page.goto('/01-tasks.html?shop_id=tingbao&filter=manual')
+  const table = page.getByRole('grid', { name: '任务列表' })
+  const filter = (name: string) => page.getByRole('button', { name, exact: true }).click()
+  await expect(table).toContainText('hat-2')
+  await expect(table).not.toContainText('hat-1')
+  await filter('全部')
+  await expect(page.getByText('共 2 条')).toBeVisible()
+  await filter('运行中')
+  await expect(table.getByRole('row').filter({ hasText: 'hat-1' })).toContainText('生图运行中')
+  await expect(table).not.toContainText('hat-2')
+  status = 'WAITING_REVIEW'
+  await page.clock.fastForward(5100)
+  await expect(table).toContainText('暂无运行中的任务')
+  await expect(page).toHaveURL('/01-tasks.html?shop_id=tingbao&filter=running')
+  await filter('待人工')
+  await expect(page.getByText('共 2 条')).toBeVisible()
+  await expect(table).not.toContainText('生图运行中')
+  expect(requests.every(key => key.startsWith('GET ') && !key.includes('image-generations'))).toBe(true)
+})
+
 test('列表直接显示当前生图状态，进入详情再返回后保持一致', async ({ page }) => {
   const done = { ...task, workflows: { images: { status: 'DONE' } } }
   const requests = await mockApi(page, {
